@@ -25,6 +25,11 @@ jobs:
           curl.exe --fail --silent --show-error --output old.exe $old
           if ($LASTEXITCODE -ne 0) { throw 'The pinned 0.4.8 installer could not be read' }
           $candidate = 'verification/browser-sign-in/0.4.11'
+          $extra = @()
+          if (!(Test-Path 'verification/browser-sign-in/require-one-click') -and (Test-Path 'verification/browser-sign-in/0.4.12/release.json')) {
+            $candidate = 'verification/browser-sign-in/0.4.12'
+            $extra = @('--candidate-version', '0.4.12', '--test-installed-versions')
+          }
           $release = Get-Content "$candidate/release.json" -Raw | ConvertFrom-Json
           $click = @()
           if (Test-Path 'verification/browser-sign-in/require-one-click') { $click = @('--require-one-click') }
@@ -35,7 +40,7 @@ jobs:
           New-Item -Path $policy -Force | Out-Null
           try {
             New-ItemProperty -LiteralPath $policy -Name $name -PropertyType String -Value "--remote-debugging-port=$env:OMNILIST_CI_WEBVIEW_PORT --disable-gpu" | Out-Null
-            python tools/stock_windows_browser_sign_in.py --old old.exe --candidate "$candidate/OmniList-Desktop-setup.exe" --candidate-sha256 $release.sha256 --output receipt.json @click
+            python tools/stock_windows_browser_sign_in.py --old old.exe --candidate "$candidate/OmniList-Desktop-setup.exe" --candidate-sha256 $release.sha256 --output receipt.json @click @extra
             if ($LASTEXITCODE -ne 0) { throw 'Installed browser sign-in check failed' }
           } finally {
             Remove-ItemProperty -LiteralPath $policy -Name $name

@@ -126,11 +126,58 @@ def tabs(port):
         return json.load(response)
 
 
+def verify_update_settings(ui, version, newer=None):
+    button(ui, "Settings")
+    wait_text(ui, f"Current version {version}")
+    assert not ui.evaluate("!!document.querySelector('dialog[open]')")
+    button(ui, "Check for updates")
+    wait_text(ui, f"App version {newer} is available." if newer else "No newer app version is available.")
+
+
+def verify_installed_versions(ui, scratch):
+    from installed_version_matrix import make_cases
+
+    kits = Path(os.environ["ProgramFiles(x86)"]) / "Windows Kits/10/bin"
+    vs = [Path(os.environ[var]) / "Microsoft Visual Studio/2022" for var in ("ProgramFiles", "ProgramFiles(x86)")]
+    rc = sorted(kits.glob("*/x64/rc.exe"))[-1]
+    link = sorted(p for directory in vs for p in directory.glob("*/VC/Tools/MSVC/*/bin/Hostx64/x64/link.exe"))[-1]
+    root = scratch / "synthetic-game-library"
+    make_cases(root, scratch, rc, link)
+    ui.evaluate(f"""(() => {{const original = window.fetch;
+      window.fetch = (url, options) => decodeURIComponent(String(url)).endsWith('/plugin:dialog|open')
+       ? Promise.resolve(new Response(JSON.stringify({json.dumps(str(root))}),
+         {{headers:{{'Tauri-Response':'ok','Content-Type':'application/json'}}}})) : original(url, options);
+    }})()""")
+    button(ui, "Library")
+    button(ui, "Set up storage")
+    wait_text(ui, "Storage folder added.")
+
+    for name, version, source in [
+        ("Renamed Package Fixture", "6.2c", "Ren'Py packaged build manifest"),
+        ("Archive Fixture", "Unknown version", "Historical version"),
+        ("Conflict Fixture", "Unknown version", "conflicting installed metadata"),
+        ("Unity Product Fixture", "7.2", "Engine version"),
+        ("Godot Project Fixture", "4.9", "Godot project.godot application version"),
+    ]:
+        ui.wait("!!document.querySelector('[aria-label=\"Search titles and aliases\"]')")
+        ui.input('[aria-label="Search titles and aliases"]', name)
+        heading = json.dumps(name)
+        ui.wait(f"[...document.querySelectorAll('.game-title strong')].some(x=>x.textContent.trim()==={heading})")
+        ui.evaluate(f"[...document.querySelectorAll('.game-title strong')].find(x=>x.textContent.trim()==={heading}).closest('button').click()")
+        button(ui, "Installations")
+        ui.wait(f"[...document.querySelectorAll('.panel h2')].some(h=>h.textContent.trim()==={json.dumps(version)})")
+        wait_text(ui, source)
+        button(ui, "Library")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("old", "candidate", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--candidate-sha256", required=True)
+    parser.add_argument("--candidate-version", default="0.4.11")
+    parser.add_argument("--test-installed-versions", action="store_true")
+    parser.add_argument("--old-offer", default="0.4.10")
     parser.add_argument("--require-one-click", action="store_true")
     args = parser.parse_args()
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_OS") != "Windows":
@@ -177,6 +224,8 @@ def main():
                     button(page, "Allow connection")
                 wait_text(ui, user)
                 ui.evaluate("localStorage.setItem('theme','light')")
+                if args.test_installed_versions:
+                    verify_update_settings(ui, "0.4.8", args.old_offer)
             guest = data / "profiles/guest/library.sqlite3"
             protected = data / "companion-session.dpapi"
             assert protected.is_file() and email.encode() not in protected.read_bytes()
@@ -186,10 +235,10 @@ def main():
 
             install(args.candidate)
             now = registered()
-            assert now["DisplayVersion"] == "0.4.11" and now["InstallLocation"] == old["InstallLocation"]
+            assert now["DisplayVersion"] == args.candidate_version and now["InstallLocation"] == old["InstallLocation"]
             with desktop(exe) as ui:
                 wait_text(ui, user)
-                assert ipc(ui, "app_update_status")["currentVersion"] == "0.4.11"
+                assert ipc(ui, "app_update_status")["currentVersion"] == args.candidate_version
                 assert ui.evaluate("localStorage.getItem('theme') === 'light'")
                 with sqlite3.connect(guest.as_uri() + "?mode=ro", uri=True) as db:
                     assert db.execute("SELECT title FROM media WHERE id='upgrade-fixture'").fetchone() == ("Preserve fixture",)
@@ -209,16 +258,22 @@ def main():
             candidate_sign_in(ui, debug, user, email, password, False, args.require_one_click)
         with desktop(exe) as ui:
             wait_text(ui, user)
+            if args.test_installed_versions:
+                verify_installed_versions(ui, root)
+                verify_update_settings(ui, args.candidate_version)
             button(ui, "Settings")
             button(ui, "Sign out")
             wait_text(ui, "Sign in to OmniList")
         assert not protected.exists()
 
-    report = {"old": "0.4.8", "installed": "0.4.11", "sha256": args.candidate_sha256,
+    report = {"old": "0.4.8", "installed": args.candidate_version, "sha256": args.candidate_sha256,
               "defaultBrowserOpened": True, "oldManualEntryReproduced": True,
               "signedInBrowserApproved": True, "signedOutBrowserApprovedAfterLogin": True,
               "oneClickConsentAndCloseCopy": args.require_one_click,
               "installedLinkedSessionSqliteAndThemePreserved": True, "disposableWindowsAndWebsiteProfiles": True}
+    if args.test_installed_versions:
+        report.update({"nativeInstalledVersionDisplay": True,
+                       "settingsCheckForUpdates": {"0.4.8": args.old_offer, args.candidate_version: "no newer release"}})
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report))
 
