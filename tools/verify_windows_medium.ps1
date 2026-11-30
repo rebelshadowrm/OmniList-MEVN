@@ -37,13 +37,16 @@ try {
     $env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
     $groups = whoami /groups /fo csv /nh
     if (-not ($groups -match 'S-1-16-8192')) { throw 'The disposable user did not start at medium integrity.' }
+    $ErrorActionPreference = 'Continue'
     & $settings.python -u tools/stock_windows_install_over.py `
         --old verification/previous-0.4.3.exe `
         --bootstrap verification/verification-0.4.5.exe `
         --bootstrap-version 0.4.5 `
         --candidate-version 0.4.8 `
         --output receipt.json *> $settings.log
-    $LASTEXITCODE | Set-Content -LiteralPath $settings.result
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    $code | Set-Content -LiteralPath $settings.result
 } catch {
     $_ | Out-File -LiteralPath $settings.log -Append
     1 | Set-Content -LiteralPath $settings.result
