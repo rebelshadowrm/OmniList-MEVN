@@ -14,6 +14,8 @@ import winreg
 from library_ui_smoke import Browser
 from isolated_windows_desktop import choose_window_menu
 
+PRODUCTION_BOOTSTRAP_SHA256 = "92b39126bd1a13dc80ab6325163fa80cb2e7f3f5f8fd08c474c09d971630faf1"
+
 
 def wait_for(check, message, timeout=60):
     deadline = time.monotonic() + timeout
@@ -114,7 +116,6 @@ def verify_without_debugger(args, exe, old, data, webview):
     webview.mkdir(exist_ok=True)
     for path in [save, settings]:
         path.write_bytes(b"independent synthetic state")
-    assert hashlib.sha256(args.bootstrap.read_bytes()).hexdigest() == "92b39126bd1a13dc80ab6325163fa80cb2e7f3f5f8fd08c474c09d971630faf1"
     install(args.bootstrap)
     now = registered()
     assert now["DisplayVersion"] == args.bootstrap_version and now["InstallLocation"] == old["InstallLocation"]
@@ -156,6 +157,8 @@ def main():
     if registered() or data.exists() or webview.exists():
         raise RuntimeError("The disposable VM already contains this application or profile")
     assert hashlib.sha256(args.old.read_bytes()).hexdigest() == "72d3f775c9dc4e80a17f503cacfae57c6d320537aa1c008dedfe0afc1c0d9188"
+    if args.stock_only or args.native_menu:
+        assert hashlib.sha256(args.bootstrap.read_bytes()).hexdigest() == PRODUCTION_BOOTSTRAP_SHA256
     install(args.old)
     old = registered()
     assert old and old["DisplayVersion"] == "0.4.3"

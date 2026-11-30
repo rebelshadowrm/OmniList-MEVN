@@ -16,8 +16,12 @@ jobs:
       - run: python -m pip install --disable-pip-version-check websocket-client==1.9.0
       - name: Verify NSIS upgrade, restart and recovery
         shell: pwsh
+        env:
+          OMNILIST_PUBLIC_BOOTSTRAP: https://raw.githubusercontent.com/rebelshadowrm/OmniList-MEVN/b97f60ec43e1d05ada070184fb07a79915d2b185/windows/x86_64/0.4.7/OmniList-Desktop-setup.exe
         run: |
           if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') { throw 'Use a fresh Windows runner.' }
+          curl.exe --fail --output bootstrap.exe $env:OMNILIST_PUBLIC_BOOTSTRAP
+          if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the pinned production bootstrap' }
           $env:OMNILIST_CI_WEBVIEW_PORT = python -c "import socket; s=socket.socket(); s.bind(('127.0.0.1', 0)); print(s.getsockname()[1])"
           $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
           $exe = 'omnilist-desktop.exe'
@@ -26,7 +30,7 @@ jobs:
           try {
             # WebView2 150 and later require machine policy for CI's elevated host.
             New-ItemProperty -LiteralPath $policy -Name $exe -PropertyType String -Value "--remote-debugging-port=$env:OMNILIST_CI_WEBVIEW_PORT --disable-gpu" | Out-Null
-            python tools/stock_windows_install_over.py --old verification/previous-0.4.3.exe --bootstrap verification/verification-0.4.5.exe --bootstrap-version 0.4.5 --candidate-version 0.4.8 --output receipt.json
+            python tools/stock_windows_install_over.py --old verification/previous-0.4.3.exe --bootstrap bootstrap.exe --bootstrap-version 0.4.7 --candidate-version 0.4.8 --native-menu --output receipt.json
             if ($LASTEXITCODE -ne 0) { throw 'Stock installer or updater verification failed.' }
           } finally {
             Remove-ItemProperty -LiteralPath $policy -Name $exe
