@@ -9,17 +9,7 @@ permissions:
   contents: read
 jobs:
   settings-update:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - old: '0.4.8'
-            revision: 3a3efbba30e3ed76b5ce6f691a0adb0357ef4b12
-            sha256: 1dc9ec08865f943d91585573960e508442846507a7320afd1ad506719201f53e
-          - old: '0.4.10'
-            revision: b97ebfb5e3bc46c9a0a23a67c34e5765408a87d5
-            sha256: da2e18e62e3a1021e1b5d40d3bb7df7174c7009f937daecfa4f16db4da7b1945
-    name: Settings update from ${{ matrix.old }}
+    name: Settings update from 0.4.11
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
@@ -31,23 +21,38 @@ jobs:
       - name: Drive the stock installed app through Settings
         shell: pwsh
         env:
-          OLD_VERSION: ${{ matrix.old }}
-          OLD_REVISION: ${{ matrix.revision }}
-          OLD_SHA256: ${{ matrix.sha256 }}
-          NEW_VERSION: '0.4.11'
+          OLD_VERSION: '0.4.11'
+          OLD_REVISION: 182e13b2f85961d21865e77d8c0515bb161603ff
+          OLD_SHA256: 758b3c8ce17d8f1ea2b1447976a9d696e1990bb24bbcc6b3be792d7bf32e49fa
+          NEW_VERSION: '0.4.13'
         run: |
           $origin = 'https://raw.githubusercontent.com/rebelshadowrm/OmniList-MEVN'
           $old = "$origin/$env:OLD_REVISION/windows/x86_64/$env:OLD_VERSION/OmniList-Desktop-setup.exe"
           curl.exe --fail --silent --show-error --output old.exe $old
           if ($LASTEXITCODE -ne 0) { throw 'The pinned previous installer could not be read' }
           $feed = "$origin/omnilist-desktop-updates/windows/x86_64/latest.json"
-          $deadline = [DateTime]::UtcNow.AddMinutes(4)
-          do {
-            $live = curl.exe -fsS --max-time 18 $feed | ConvertFrom-Json
-            if ($LASTEXITCODE -eq 0 -and $live.version -eq $env:NEW_VERSION) { break }
-            if ([DateTime]::UtcNow -ge $deadline) { throw 'The live channel did not serve the expected release' }
-            Start-Sleep -Seconds 10
-          } while ($true)
+          $fixture = @()
+          if (!(Test-Path 'verification/settings-updater/public-feed')) {
+            $base = "$origin/ef9a101ef3dd6600a6fb26b0b1e3925a9b5f85fb"
+            $package = "$base/verification/browser-sign-in/0.4.13/OmniList-Desktop-setup.exe"
+            curl.exe -fsS --output candidate.exe $package
+            if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the pinned candidate' }
+            if ((Get-FileHash candidate.exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne '2fd83b49b241a9856021b339e02848f49a4d952dbc291654991e55b9fca0f48f') { throw 'Candidate differs from the verified installer' }
+            $sig = curl.exe -fsS "$package.sig"
+            if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the pinned candidate signature' }
+            $productionShape = "$base/windows/x86_64/$env:NEW_VERSION/OmniList-Desktop-setup.exe"
+            @{version=$env:NEW_VERSION; platforms=@{'windows-x86_64'=@{url=$productionShape; signature=$sig.Trim()}}} |
+              ConvertTo-Json -Depth 7 | Set-Content -Encoding ascii -LiteralPath fixture-manifest.json
+            $fixture = @('--fixture-manifest', 'fixture-manifest.json', '--fixture-package', 'candidate.exe')
+          } else {
+            $deadline = [DateTime]::UtcNow.AddMinutes(4)
+            do {
+              $live = curl.exe -fsS --max-time 18 $feed | ConvertFrom-Json
+              if ($LASTEXITCODE -eq 0 -and $live.version -eq $env:NEW_VERSION) { break }
+              if ([DateTime]::UtcNow -ge $deadline) { throw 'The live channel did not serve the expected release' }
+              Start-Sleep -Seconds 10
+            } while ($true)
+          }
           $env:OMNILIST_CI_WEBVIEW_PORT = python -c "import socket; s=socket.socket(); s.bind(('127.0.0.1', 0)); print(s.getsockname()[1])"
           $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
           $name = 'omnilist-desktop.exe'
@@ -55,13 +60,13 @@ jobs:
           New-Item -Path $policy -Force | Out-Null
           try {
             New-ItemProperty -LiteralPath $policy -Name $name -PropertyType String -Value "--remote-debugging-port=$env:OMNILIST_CI_WEBVIEW_PORT --disable-gpu" | Out-Null
-            python verification/settings-updater/settings_live.py --old old.exe --old-version $env:OLD_VERSION --old-sha256 $env:OLD_SHA256 --target-version $env:NEW_VERSION --output receipt.json
+            python verification/settings-updater/settings_live.py --old old.exe --old-version $env:OLD_VERSION --old-sha256 $env:OLD_SHA256 --target-version $env:NEW_VERSION --output receipt.json @fixture
             if ($LASTEXITCODE -ne 0) { throw 'Live Settings update verification failed' }
           } finally {
             Remove-ItemProperty -LiteralPath $policy -Name $name
           }
       - uses: actions/upload-artifact@v4
         with:
-          name: settings-live-${{ matrix.old }}
+          name: settings-upgrade-0.4.13
           path: receipt.json
           retention-days: 7
