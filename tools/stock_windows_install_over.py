@@ -70,6 +70,9 @@ def start(exe):
         return child, browser
     except Exception as error:
         exit_code = child.poll()
+        subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                        "Get-Process omnilist-desktop,msedgewebview2 -ErrorAction SilentlyContinue | "
+                        "Select-Object ProcessName,SessionId,MainWindowHandle,MainWindowTitle"], check=False)
         if exit_code is None:
             child.terminate()
         child.wait(timeout=20)
@@ -101,7 +104,7 @@ def main():
         raise SystemExit("Run this verification on a disposable GitHub-hosted Windows VM.")
     local = Path(os.environ["LOCALAPPDATA"]).resolve(strict=True)
     data = local / "OmniListDesktop"
-    webview = Path(os.environ["RUNNER_TEMP"]) / "omnilist-verification-webview"
+    webview = local / "OmniListVerificationWebView"
     os.environ["WEBVIEW2_USER_DATA_FOLDER"] = str(webview)
     os.environ["NO_PROXY"] = "localhost,127.0.0.1"
     if registered() or data.exists() or webview.exists():

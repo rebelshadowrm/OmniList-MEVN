@@ -6,7 +6,11 @@ permissions:
   contents: read
 jobs:
   verify:
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [windows-2025, windows-2022]
+    runs-on: ${{ matrix.image }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -27,11 +31,11 @@ jobs:
             --old verification/previous-0.4.3.exe `
             --bootstrap verification/verification-0.4.5.exe `
             --bootstrap-version 0.4.5 `
-            --candidate-version 0.4.6 `
+            --candidate-version 0.4.8 `
             --output receipt.json
       - uses: actions/upload-artifact@v4
         if: success()
         with:
-          name: stock-windows-updater-receipt
+          name: stock-windows-updater-receipt-${{ matrix.image }}
           path: receipt.json
           retention-days: 7
