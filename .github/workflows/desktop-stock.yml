@@ -1,63 +1,52 @@
-name: OmniList LocalGen Windows pre-production verification
+name: OmniList stock Windows updater verification
 on:
   push:
     branches: [omnilist-desktop-verification]
 permissions:
   contents: read
 jobs:
-  stock-over:
+  verify:
     runs-on: windows-2025
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
       - run: python -m pip install --disable-pip-version-check websocket-client==1.9.0
-      - name: Upgrade the public 0.4.8 installer to the production-origin candidate
+      - name: Verify NSIS upgrade, restart and recovery
         shell: pwsh
+        env:
+          OMNILIST_PUBLIC_BOOTSTRAP: https://raw.githubusercontent.com/rebelshadowrm/OmniList-MEVN/3a3efbba30e3ed76b5ce6f691a0adb0357ef4b12/windows/x86_64/0.4.8/OmniList-Desktop-setup.exe
+          OMNILIST_LIVE_FEED: https://raw.githubusercontent.com/rebelshadowrm/OmniList-MEVN/omnilist-desktop-updates/windows/x86_64/latest.json
         run: |
-          curl.exe -fsS --output old.exe https://raw.githubusercontent.com/rebelshadowrm/OmniList-MEVN/3a3efbba30e3ed76b5ce6f691a0adb0357ef4b12/windows/x86_64/0.4.8/OmniList-Desktop-setup.exe
-          if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the previous installer' }
-          python tools/stock_windows_install_over.py --old old.exe --old-version 0.4.8 --old-sha256 1dc9ec08865f943d91585573960e508442846507a7320afd1ad506719201f53e --bootstrap windows/x86_64/0.4.10/OmniList-Desktop-setup.exe --bootstrap-version 0.4.10 --bootstrap-sha256 da2e18e62e3a1021e1b5d40d3bb7df7174c7009f937daecfa4f16db4da7b1945 --candidate-version 0.4.10 --expect-localgen --stock-only --output stock.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: localgen-stock-install-over
-          path: stock.json
-  signed-updater:
-    runs-on: windows-2025
-    timeout-minutes: 14
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-      - run: python -m pip install --disable-pip-version-check websocket-client==1.9.0
-      - name: Stage and apply the signed 0.4.10 update, then recover externally
-        shell: pwsh
-        run: |
-          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') { throw 'Use a fresh Windows VM' }
-          $feed = 'https://raw.githubusercontent.com/rebelshadowrm/OmniList-MEVN/omnilist-desktop-verification/windows/x86_64/latest.json'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') { throw 'Use a fresh Windows runner.' }
+          curl.exe --fail --output bootstrap.exe $env:OMNILIST_PUBLIC_BOOTSTRAP
+          if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the pinned production bootstrap' }
           $deadline = [DateTime]::UtcNow.AddMinutes(6)
           do {
-            $candidate = curl.exe -fsS --max-time 20 $feed | ConvertFrom-Json
-            if ($LASTEXITCODE -eq 0 -and $candidate.version -eq '0.4.10') { break }
-            if ([DateTime]::UtcNow -ge $deadline) { throw 'Candidate did not reach the verification feed' }
+            $live = curl.exe -fsS --max-time 20 $env:OMNILIST_LIVE_FEED | ConvertFrom-Json
+            if ($LASTEXITCODE -eq 0 -and $live.version -eq '0.4.10') { break }
+            if ([DateTime]::UtcNow -ge $deadline) { throw 'The live feed did not serve the expected release.' }
             Start-Sleep -Seconds 15
           } while ($true)
           $env:OMNILIST_CI_WEBVIEW_PORT = python -c "import socket; s=socket.socket(); s.bind(('127.0.0.1', 0)); print(s.getsockname()[1])"
           $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
           $exe = 'omnilist-desktop.exe'
-          if (Get-ItemProperty -LiteralPath $policy -Name $exe -ErrorAction SilentlyContinue) { throw 'Unexpected WebView test policy' }
+          if (Get-ItemProperty -LiteralPath $policy -Name $exe -ErrorAction SilentlyContinue) { throw 'Unexpected preexisting WebView test policy.' }
           New-Item -Path $policy -Force | Out-Null
           try {
+            # WebView2 150 and later require machine policy for CI's elevated host.
             New-ItemProperty -LiteralPath $policy -Name $exe -PropertyType String -Value "--remote-debugging-port=$env:OMNILIST_CI_WEBVIEW_PORT --disable-gpu" | Out-Null
-            python tools/stock_windows_install_over.py --old verification/previous-0.4.3.exe --bootstrap verification/verification-0.4.5.exe --bootstrap-version 0.4.5 --candidate-version 0.4.10 --expect-localgen --output updater.json
-            if ($LASTEXITCODE -ne 0) { throw 'Stock updater verification failed' }
+            python tools/stock_windows_install_over.py --old verification/previous-0.4.3.exe --bootstrap bootstrap.exe --bootstrap-version 0.4.8 --bootstrap-sha256 1dc9ec08865f943d91585573960e508442846507a7320afd1ad506719201f53e --candidate-version 0.4.10 --native-menu --expect-localgen --output receipt.json
+            if ($LASTEXITCODE -ne 0) { throw 'Stock installer or updater verification failed.' }
           } finally {
             Remove-ItemProperty -LiteralPath $policy -Name $exe
           }
       - uses: actions/upload-artifact@v4
+        if: success()
         with:
-          name: localgen-stock-updater
-          path: updater.json
+          name: stock-windows-updater-receipt
+          path: receipt.json
+          retention-days: 7
+
