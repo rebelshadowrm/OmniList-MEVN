@@ -34,7 +34,14 @@ $env:RUNNER_OS = 'Windows'
 $env:RUNNER_TEMP = $settings.scratch
 try {
     if ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne $settings.sid) { throw 'The app test is not under the disposable account.' }
-    $env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
+    $env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData', 'DoNotVerify')
+    $env:APPDATA = [Environment]::GetFolderPath('ApplicationData', 'DoNotVerify')
+    $env:USERPROFILE = [Environment]::GetFolderPath('UserProfile', 'DoNotVerify')
+    if (@($env:LOCALAPPDATA, $env:APPDATA, $env:USERPROFILE) -contains $null) { throw 'Disposable profile folders were not assigned.' }
+    foreach ($directory in @($env:LOCALAPPDATA, $env:APPDATA)) {
+        if (!$directory.StartsWith($env:USERPROFILE + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'AppData is outside the disposable profile.' }
+        New-Item -ItemType Directory -Path $directory -Force | Out-Null
+    }
     $groups = whoami /groups /fo csv /nh
     if (-not ($groups -match 'S-1-16-8192')) { throw 'The disposable user did not start at medium integrity.' }
     $ErrorActionPreference = 'Continue'

@@ -93,12 +93,61 @@ def state(path):
         return {}
 
 
+def verify_without_debugger(args, exe, old, data, webview):
+    db = data / "profiles/guest/library.sqlite3"
+    child = subprocess.Popen([exe])
+    try:
+        def opened_library():
+            if child.poll() is not None:
+                raise RuntimeError(f"Pinned Desktop exited during startup with code {child.returncode}")
+            try:
+                with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as con:
+                    return con.execute("SELECT 1 FROM sqlite_master WHERE name='media'").fetchone()
+            except sqlite3.OperationalError:
+                return None
+        wait_for(opened_library, "Pinned Desktop did not open its normal user library")
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            child.wait(timeout=20)
+    with sqlite3.connect(db) as con:
+        con.execute("INSERT INTO media(id,title) VALUES('fixture','Stock fixture library')")
+    save = Path(os.environ["RUNNER_TEMP"]) / "omnilist-opaque-save-fixture"
+    settings = webview / "fixture-settings"
+    webview.mkdir(exist_ok=True)
+    for path in [save, settings]:
+        path.write_bytes(b"independent synthetic state")
+    assert hashlib.sha256(args.bootstrap.read_bytes()).hexdigest() == "92b39126bd1a13dc80ab6325163fa80cb2e7f3f5f8fd08c474c09d971630faf1"
+    install(args.bootstrap)
+    now = registered()
+    assert now["DisplayVersion"] == args.bootstrap_version and now["InstallLocation"] == old["InstallLocation"]
+    receipt_path = data / "desktop-update-startup.json"
+    pending = {"previousVersion": "0.4.3", "expectedVersion": args.bootstrap_version, "state": "pending"}
+    receipt_path.write_text(json.dumps(pending), encoding="utf-8")
+    child = subprocess.Popen([exe])
+    try:
+        wait_for(lambda: state(receipt_path).get("state") == "verified", "Normal new Desktop did not open its preserved library")
+        with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as con:
+            assert con.execute("SELECT title FROM media WHERE id='fixture'").fetchone() == ("Stock fixture library",)
+        assert all(path.read_bytes() == b"independent synthetic state" for path in [save, settings])
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            child.wait(timeout=20)
+    receipt = {"productionBootstrapInstallOver": args.bootstrap_version, "pinnedPrevious": "0.4.3",
+               "currentUserRegistrationPreserved": True, "syntheticStatePreserved": True,
+               "normalLibraryStartupVerifiedFromSeededReceipt": True, "updaterInvoked": False}
+    args.output.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(receipt))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("old", "bootstrap", "output"):
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--bootstrap-version", required=True)
     parser.add_argument("--candidate-version", required=True)
+    parser.add_argument("--stock-only", action="store_true")
     args = parser.parse_args()
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_OS") != "Windows":
         raise SystemExit("Run this verification on a disposable GitHub-hosted Windows VM.")
@@ -116,6 +165,9 @@ def main():
     exe = Path(old["DisplayIcon"]).resolve(strict=True)
     assert exe.is_relative_to(local) and exe.name == "omnilist-desktop.exe"
     print("Pinned normal 0.4.3 installed and registered under the disposable Windows user.", flush=True)
+    if args.stock_only:
+        verify_without_debugger(args, exe, old, data, webview)
+        return
     child, browser = start(exe)
     try:
         assert ipc(browser, "app_update_status")["enabled"] is False

@@ -30,3 +30,23 @@ jobs:
           name: stock-windows-updater-receipt
           path: receipt.json
           retention-days: 7
+  production-bootstrap:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install --disable-pip-version-check websocket-client==1.9.0
+      - name: Verify the exact production installer without exposing DevTools
+        shell: pwsh
+        run: |
+          curl.exe --fail --output bootstrap.exe https://raw.githubusercontent.com/rebelshadowrm/OmniList-MEVN/b97f60ec43e1d05ada070184fb07a79915d2b185/windows/x86_64/0.4.7/OmniList-Desktop-setup.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the pinned production bootstrap' }
+          python tools/stock_windows_install_over.py --old verification/previous-0.4.3.exe --bootstrap bootstrap.exe --bootstrap-version 0.4.7 --candidate-version 0.4.8 --stock-only --output bootstrap-receipt.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: production-bootstrap-receipt
+          path: bootstrap-receipt.json
+          retention-days: 7
