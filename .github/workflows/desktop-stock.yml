@@ -17,7 +17,7 @@ jobs:
       - name: Verify NSIS upgrade, restart and recovery
         shell: pwsh
         env:
-          OMNILIST_PUBLIC_BOOTSTRAP: https://raw.githubusercontent.com/rebelshadowrm/OmniList-MEVN/3a3efbba30e3ed76b5ce6f691a0adb0357ef4b12/windows/x86_64/0.4.8/OmniList-Desktop-setup.exe
+          OMNILIST_PUBLIC_BOOTSTRAP: https://raw.githubusercontent.com/rebelshadowrm/OmniList-MEVN/182e13b2f85961d21865e77d8c0515bb161603ff/windows/x86_64/0.4.11/OmniList-Desktop-setup.exe
           OMNILIST_LIVE_FEED: https://raw.githubusercontent.com/rebelshadowrm/OmniList-MEVN/omnilist-desktop-updates/windows/x86_64/latest.json
         run: |
           if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') { throw 'Use a fresh Windows runner.' }
@@ -26,7 +26,7 @@ jobs:
           $deadline = [DateTime]::UtcNow.AddMinutes(6)
           do {
             $live = curl.exe -fsS --max-time 20 $env:OMNILIST_LIVE_FEED | ConvertFrom-Json
-            if ($LASTEXITCODE -eq 0 -and $live.version -eq '0.4.11') { break }
+            if ($LASTEXITCODE -eq 0 -and $live.version -eq '0.4.13') { break }
             if ([DateTime]::UtcNow -ge $deadline) { throw 'The live feed did not serve the expected release.' }
             Start-Sleep -Seconds 15
           } while ($true)
@@ -38,7 +38,7 @@ jobs:
           try {
             # WebView2 150 and later require machine policy for CI's elevated host.
             New-ItemProperty -LiteralPath $policy -Name $exe -PropertyType String -Value "--remote-debugging-port=$env:OMNILIST_CI_WEBVIEW_PORT --disable-gpu" | Out-Null
-            python tools/stock_windows_install_over.py --old verification/previous-0.4.3.exe --bootstrap bootstrap.exe --bootstrap-version 0.4.8 --bootstrap-sha256 1dc9ec08865f943d91585573960e508442846507a7320afd1ad506719201f53e --candidate-version 0.4.11 --native-menu --expect-localgen --output receipt.json
+            python tools/stock_windows_install_over.py --old verification/previous-0.4.3.exe --bootstrap bootstrap.exe --bootstrap-version 0.4.11 --bootstrap-sha256 758b3c8ce17d8f1ea2b1447976a9d696e1990bb24bbcc6b3be792d7bf32e49fa --candidate-version 0.4.13 --native-menu --expect-localgen --output receipt.json
             if ($LASTEXITCODE -ne 0) { throw 'Stock installer or updater verification failed.' }
           } finally {
             Remove-ItemProperty -LiteralPath $policy -Name $exe
