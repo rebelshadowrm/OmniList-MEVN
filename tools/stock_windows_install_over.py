@@ -12,6 +12,7 @@ import time
 import winreg
 
 from library_ui_smoke import Browser
+from isolated_windows_desktop import choose_window_menu
 
 
 def wait_for(check, message, timeout=60):
@@ -193,15 +194,18 @@ def main():
         verify_data(browser)
         assert ipc(browser, "website_origin") == "https://omnilist-mevn.herokuapp.com"
         assert ipc(browser, "app_update_status")["enabled"] is True
-        offer = wait_for(lambda: ipc(browser, "check_app_update"), "The hosted update was not offered")
-        assert offer["version"] == args.candidate_version
-        token = offer["token"]
-        staged = ipc(browser, "download_app_update", {"token": token})
-        assert staged["downloaded"] and child.poll() is None
+        choose_window_menu(child.pid, "Help", "Desktop updates")
+        browser.wait("!!document.querySelector('dialog[open]')")
+        browser.button("Check for updates")
+        browser.wait(f"document.body.innerText.includes('App version {args.candidate_version} is available.')")
+        browser.button("Download update")
+        wait_for(lambda: ipc(browser, "app_update_status").get("offer"), "The signed update did not stage")
+        browser.wait("document.body.innerText.includes('Verified and ready.')")
+        assert child.poll() is None and registered()["DisplayVersion"] == args.bootstrap_version
         verify_data(browser)
         try:
-            ipc(browser, "install_app_update", {"token": token, "approved": True})
-        except Exception:
+            browser.button("Restart and install")
+        except OSError:
             if child.wait(timeout=45) != 0:
                 raise
         assert child.wait(timeout=45) == 0
@@ -226,6 +230,9 @@ def main():
         browser.socket.close()
         child.terminate()
         child.wait(timeout=20)
+    downgrade = subprocess.run([args.bootstrap.resolve(strict=True), "/S"], timeout=180,
+                               creationflags=subprocess.CREATE_NO_WINDOW)
+    assert downgrade.returncode != 0 and registered()["DisplayVersion"] == args.candidate_version
     uninstaller = Path(candidate["UninstallString"]).resolve(strict=True)
     assert uninstaller.parent == exe.parent and uninstaller.name == "uninstall.exe"
     # Exercise the supported external recovery route with an unavailable app binary.
@@ -233,6 +240,8 @@ def main():
     shutil.move(exe, failed_copy)
     assert not exe.exists()
     install(uninstaller)
+    wait_for(lambda: registered() is None and not uninstaller.exists(),
+             "Windows did not finish deregistering the uninstalled candidate")
     assert db.is_file()
     install(args.bootstrap)
     assert registered()["DisplayVersion"] == args.bootstrap_version
@@ -246,7 +255,8 @@ def main():
     receipt = {"pinnedOldInstaller": "0.4.3", "stockBootstrapInstallOver": args.bootstrap_version,
                "stockSignedUpdaterInstalled": args.candidate_version, "isolatedWindowsRunner": True,
                "sameCurrentUserRegistration": True, "startupVerified": True, "sqliteThemeAndSavePreserved": True,
-               "externalRecoveryWithUnavailableExe": True, "productionWebsiteOriginVerified": True}
+               "externalRecoveryWithUnavailableExe": True, "stockDowngradeBlocked": True, "nativeUpdateMenu": True,
+               "productionWebsiteOriginVerified": True}
     args.output.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(receipt))
 
