@@ -1,0 +1,48 @@
+name: OmniList installed browser sign-in
+on:
+  push:
+    branches: [omnilist-desktop-verification]
+    paths:
+      - .github/workflows/desktop-browser-sign-in.yml
+      - tools/**
+      - verification/browser-sign-in/**
+permissions:
+  contents: read
+jobs:
+  no-copy-sign-in:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install --disable-pip-version-check websocket-client==1.9.0
+      - name: Sign in from the stock installed app using the Windows browser handler
+        shell: pwsh
+        run: |
+          $old = 'https://raw.githubusercontent.com/rebelshadowrm/OmniList-MEVN/3a3efbba30e3ed76b5ce6f691a0adb0357ef4b12/windows/x86_64/0.4.8/OmniList-Desktop-setup.exe'
+          curl.exe --fail --silent --show-error --output old.exe $old
+          if ($LASTEXITCODE -ne 0) { throw 'The pinned 0.4.8 installer could not be read' }
+          $candidate = 'verification/browser-sign-in/0.4.11'
+          $release = Get-Content "$candidate/release.json" -Raw | ConvertFrom-Json
+          $click = @()
+          if (Test-Path 'verification/browser-sign-in/require-one-click') { $click = @('--require-one-click') }
+          $env:OMNILIST_CI_WEBVIEW_PORT = python -c "import socket; s=socket.socket(); s.bind(('127.0.0.1', 0)); print(s.getsockname()[1])"
+          $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          $name = 'omnilist-desktop.exe'
+          if (Get-ItemProperty -LiteralPath $policy -Name $name -ErrorAction SilentlyContinue) { throw 'Unexpected preexisting WebView test policy' }
+          New-Item -Path $policy -Force | Out-Null
+          try {
+            New-ItemProperty -LiteralPath $policy -Name $name -PropertyType String -Value "--remote-debugging-port=$env:OMNILIST_CI_WEBVIEW_PORT --disable-gpu" | Out-Null
+            python tools/stock_windows_browser_sign_in.py --old old.exe --candidate "$candidate/OmniList-Desktop-setup.exe" --candidate-sha256 $release.sha256 --output receipt.json @click
+            if ($LASTEXITCODE -ne 0) { throw 'Installed browser sign-in check failed' }
+          } finally {
+            Remove-ItemProperty -LiteralPath $policy -Name $name
+          }
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: installed-browser-sign-in-receipt
+          path: receipt.json
+          retention-days: 7

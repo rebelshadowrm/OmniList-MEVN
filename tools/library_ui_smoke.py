@@ -98,14 +98,14 @@ def seed(cli, directory):
 
 
 class Browser:
-    def __init__(self, port):
+    def __init__(self, port, matches=lambda _: True):
         endpoint = f"http://127.0.0.1:{port}/json/list"
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             try:
                 with urllib.request.urlopen(endpoint, timeout=2) as response:
                     pages = json.load(response)
-                page = next(p for p in pages if p["type"] == "page")
+                page = next(p for p in pages if p["type"] == "page" and matches(p))
                 self.socket = websocket.create_connection(page["webSocketDebuggerUrl"],
                                                           timeout=10, suppress_origin=True)
                 self.id = 0
