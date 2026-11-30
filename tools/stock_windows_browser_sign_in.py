@@ -132,15 +132,20 @@ def verify_update_settings(ui, version, newer=None):
     assert not ui.evaluate("!!document.querySelector('dialog[open]')")
     button(ui, "Check for updates")
     wait_text(ui, f"App version {newer} is available." if newer else "No newer app version is available.")
+    print(f"Verified Settings > Check for updates in {version}.", flush=True)
 
 
 def verify_installed_versions(ui, scratch):
     from installed_version_matrix import make_cases
 
-    kits = Path(os.environ["ProgramFiles(x86)"]) / "Windows Kits/10/bin"
-    vs = [Path(os.environ[var]) / "Microsoft Visual Studio/2022" for var in ("ProgramFiles", "ProgramFiles(x86)")]
+    program_files = Path(os.environ["ProgramFiles(x86)"])
+    kits = program_files / "Windows Kits/10/bin"
+    vswhere = program_files / "Microsoft Visual Studio/Installer/vswhere.exe"
+    installation = subprocess.check_output([vswhere, "-latest", "-products", "*", "-requires",
+        "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath"], text=True).strip()
+    assert installation, "The disposable runner has no native MSVC toolset"
     rc = sorted(kits.glob("*/x64/rc.exe"))[-1]
-    link = sorted(p for directory in vs for p in directory.glob("*/VC/Tools/MSVC/*/bin/Hostx64/x64/link.exe"))[-1]
+    link = sorted(Path(installation).glob("VC/Tools/MSVC/*/bin/Hostx64/x64/link.exe"))[-1]
     root = scratch / "synthetic-game-library"
     make_cases(root, scratch, rc, link)
     ui.evaluate(f"""(() => {{const original = window.fetch;
@@ -168,6 +173,7 @@ def verify_installed_versions(ui, scratch):
         ui.wait(f"[...document.querySelectorAll('.panel h2')].some(h=>h.textContent.trim()==={json.dumps(version)})")
         wait_text(ui, source)
         button(ui, "Library")
+    print("Verified installed-version evidence in the native game details.", flush=True)
 
 
 def main():
