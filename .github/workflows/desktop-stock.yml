@@ -26,7 +26,7 @@ jobs:
           $deadline = [DateTime]::UtcNow.AddMinutes(6)
           do {
             $live = curl.exe -fsS --max-time 20 $env:OMNILIST_LIVE_FEED | ConvertFrom-Json
-            if ($LASTEXITCODE -eq 0 -and $live.version -eq '0.4.10') { break }
+            if ($LASTEXITCODE -eq 0 -and $live.version -eq '0.4.11') { break }
             if ([DateTime]::UtcNow -ge $deadline) { throw 'The live feed did not serve the expected release.' }
             Start-Sleep -Seconds 15
           } while ($true)
@@ -38,7 +38,7 @@ jobs:
           try {
             # WebView2 150 and later require machine policy for CI's elevated host.
             New-ItemProperty -LiteralPath $policy -Name $exe -PropertyType String -Value "--remote-debugging-port=$env:OMNILIST_CI_WEBVIEW_PORT --disable-gpu" | Out-Null
-            python tools/stock_windows_install_over.py --old verification/previous-0.4.3.exe --bootstrap bootstrap.exe --bootstrap-version 0.4.8 --bootstrap-sha256 1dc9ec08865f943d91585573960e508442846507a7320afd1ad506719201f53e --candidate-version 0.4.10 --native-menu --expect-localgen --output receipt.json
+            python tools/stock_windows_install_over.py --old verification/previous-0.4.3.exe --bootstrap bootstrap.exe --bootstrap-version 0.4.8 --bootstrap-sha256 1dc9ec08865f943d91585573960e508442846507a7320afd1ad506719201f53e --candidate-version 0.4.11 --native-menu --expect-localgen --output receipt.json
             if ($LASTEXITCODE -ne 0) { throw 'Stock installer or updater verification failed.' }
           } finally {
             Remove-ItemProperty -LiteralPath $policy -Name $exe
