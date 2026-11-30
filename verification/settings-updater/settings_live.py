@@ -109,11 +109,10 @@ def fixture_feed(manifest, package, scratch):
 
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(pem, key)
-    shell = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
-    env = dict(os.environ, OMNILIST_VM_CERT=str(pem))
+    thumb = hashlib.sha1(ssl.PEM_cert_to_DER_cert(pem.read_text(encoding="ascii"))).hexdigest()
     with ThreadingHTTPServer(("127.0.0.1", 443), Handler) as server:
         server.socket = tls.wrap_socket(server.socket, server_side=True)
-        thumb = subprocess.check_output(shell + [r"$ErrorActionPreference='Stop'; (Import-Certificate -FilePath $env:OMNILIST_VM_CERT -CertStoreLocation Cert:\LocalMachine\Root).Thumbprint"], env=env, text=True).strip()
+        subprocess.run(["certutil.exe", "-f", "-addstore", "Root", pem], check=True, capture_output=True)
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
@@ -124,8 +123,7 @@ def fixture_feed(manifest, package, scratch):
         finally:
             hosts.write_bytes(original)
             subprocess.run(["ipconfig", "/flushdns"], check=True, capture_output=True)
-            subprocess.run(shell + [r"$ErrorActionPreference='Stop'; Remove-Item -LiteralPath ('Cert:\LocalMachine\Root\' + $env:OMNILIST_VM_THUMBPRINT)"],
-                           env=dict(env, OMNILIST_VM_THUMBPRINT=thumb), check=True, capture_output=True)
+            subprocess.run(["certutil.exe", "-delstore", "Root", thumb], check=True, capture_output=True)
             server.shutdown()
             worker.join()
 
