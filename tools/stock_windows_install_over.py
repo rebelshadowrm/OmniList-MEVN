@@ -61,16 +61,22 @@ def start(exe):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    child = subprocess.Popen([exe], env=dict(os.environ,
-        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={port} --disable-component-update --disable-background-networking"))
+    child = subprocess.Popen([exe], env=dict(os.environ, RUST_BACKTRACE="1",
+        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={port} --disable-gpu --disable-component-update --disable-background-networking"),
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     try:
         browser = Browser(port)
         browser.wait("document.body.innerText.includes('Sign in to OmniList')")
         return child, browser
-    except Exception:
-        child.terminate()
+    except Exception as error:
+        exit_code = child.poll()
+        if exit_code is None:
+            child.terminate()
         child.wait(timeout=20)
-        raise
+        print(f"Installed Desktop debug startup exit before cleanup: {exit_code}", flush=True)
+        if child.stderr:
+            print(child.stderr.read()[-3500:], flush=True)
+        raise error
 
 
 def ipc(browser, command, payload=None):
@@ -97,6 +103,7 @@ def main():
     data = local / "OmniListDesktop"
     webview = Path(os.environ["RUNNER_TEMP"]) / "omnilist-verification-webview"
     os.environ["WEBVIEW2_USER_DATA_FOLDER"] = str(webview)
+    os.environ["NO_PROXY"] = "localhost,127.0.0.1"
     if registered() or data.exists() or webview.exists():
         raise RuntimeError("The disposable VM already contains this application or profile")
     assert hashlib.sha256(args.old.read_bytes()).hexdigest() == "72d3f775c9dc4e80a17f503cacfae57c6d320537aa1c008dedfe0afc1c0d9188"
@@ -105,6 +112,7 @@ def main():
     assert old and old["DisplayVersion"] == "0.4.3"
     exe = Path(old["DisplayIcon"]).resolve(strict=True)
     assert exe.is_relative_to(local) and exe.name == "omnilist-desktop.exe"
+    print("Pinned normal 0.4.3 installed and registered under the disposable Windows user.", flush=True)
     child, browser = start(exe)
     try:
         assert ipc(browser, "app_update_status")["enabled"] is False

@@ -17,9 +17,12 @@ jobs:
       - name: Verify NSIS upgrade, restart and recovery
         shell: pwsh
         run: |
+          Write-Output "Runner session $((Get-Process -Id $PID).SessionId)"
+          Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\*' -ErrorAction SilentlyContinue | Select-Object name,pv
           if (!(Get-Process explorer -ErrorAction SilentlyContinue)) {
             Start-Process explorer.exe -WindowStyle Hidden
           }
+          Get-Process explorer -ErrorAction SilentlyContinue | Select-Object SessionId,ProcessName
           python tools/stock_windows_install_over.py `
             --old verification/previous-0.4.3.exe `
             --bootstrap verification/verification-0.4.5.exe `
