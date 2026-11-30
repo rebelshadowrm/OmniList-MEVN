@@ -145,6 +145,7 @@ def main():
     parser.add_argument("--bootstrap-version", required=True)
     parser.add_argument("--candidate-version", required=True)
     parser.add_argument("--stock-only", action="store_true")
+    parser.add_argument("--native-menu", action="store_true")
     args = parser.parse_args()
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_OS") != "Windows":
         raise SystemExit("Run this verification on a disposable GitHub-hosted Windows VM.")
@@ -194,20 +195,33 @@ def main():
         verify_data(browser)
         assert ipc(browser, "website_origin") == "https://omnilist-mevn.herokuapp.com"
         assert ipc(browser, "app_update_status")["enabled"] is True
-        choose_window_menu(child.pid, "Help", "Desktop updates")
-        browser.wait("!!document.querySelector('dialog[open]')")
-        browser.button("Check for updates")
-        browser.wait(f"document.body.innerText.includes('App version {args.candidate_version} is available.')")
-        browser.button("Download update")
-        wait_for(lambda: ipc(browser, "app_update_status").get("offer"), "The signed update did not stage")
-        browser.wait("document.body.innerText.includes('Verified and ready.')")
+        if args.native_menu:
+            choose_window_menu(child.pid, "Help", "Desktop updates")
+            browser.wait("!!document.querySelector('dialog[open]')")
+            browser.button("Check for updates")
+            browser.wait(f"document.body.innerText.includes('App version {args.candidate_version} is available.')")
+            browser.button("Download update")
+            offer = wait_for(lambda: ipc(browser, "app_update_status").get("offer"), "The signed update did not stage")
+            browser.wait("document.body.innerText.includes('Verified and ready.')")
+        else:
+            offer = wait_for(lambda: ipc(browser, "check_app_update"), "The hosted update was not offered")
+            offer = ipc(browser, "download_app_update", {"token": offer["token"]})
+        assert offer["version"] == args.candidate_version and offer["downloaded"]
+        print("The stock app staged and verified the signed candidate while remaining open.", flush=True)
         assert child.poll() is None and registered()["DisplayVersion"] == args.bootstrap_version
         verify_data(browser)
-        try:
+        gate = browser.evaluate("window.__TAURI_INTERNALS__.invoke('install_app_update', "
+                                + json.dumps({"token": offer["token"], "approved": False})
+                                + ").then(() => '', error => String(error))")
+        assert "Confirm that OmniList Desktop may close" in gate
+        if args.native_menu:
             browser.button("Restart and install")
-        except OSError:
-            if child.wait(timeout=45) != 0:
-                raise
+        else:
+            try:
+                ipc(browser, "install_app_update", {"token": offer["token"], "approved": True})
+            except Exception:
+                if child.wait(timeout=45) != 0:
+                    raise
         assert child.wait(timeout=45) == 0
     finally:
         browser.socket.close()
@@ -221,6 +235,7 @@ def main():
     startup = data / "desktop-update-startup.json"
     expected = {"previousVersion": args.bootstrap_version, "expectedVersion": args.candidate_version, "state": "verified"}
     wait_for(lambda: state(startup) == expected, "Stock installer did not relaunch a verified app", 120)
+    print("Stock installer registered the candidate and the restarted app verified startup.", flush=True)
     close_app(exe)
     child, browser = start(exe)
     try:
@@ -255,7 +270,7 @@ def main():
     receipt = {"pinnedOldInstaller": "0.4.3", "stockBootstrapInstallOver": args.bootstrap_version,
                "stockSignedUpdaterInstalled": args.candidate_version, "isolatedWindowsRunner": True,
                "sameCurrentUserRegistration": True, "startupVerified": True, "sqliteThemeAndSavePreserved": True,
-               "externalRecoveryWithUnavailableExe": True, "stockDowngradeBlocked": True, "nativeUpdateMenu": True,
+               "externalRecoveryWithUnavailableExe": True, "stockDowngradeBlocked": True, "nativeUpdateMenu": args.native_menu,
                "productionWebsiteOriginVerified": True}
     args.output.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(receipt))
