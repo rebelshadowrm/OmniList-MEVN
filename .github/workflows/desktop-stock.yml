@@ -18,10 +18,18 @@ jobs:
         shell: pwsh
         env:
           OMNILIST_PUBLIC_BOOTSTRAP: https://raw.githubusercontent.com/rebelshadowrm/OmniList-MEVN/b97f60ec43e1d05ada070184fb07a79915d2b185/windows/x86_64/0.4.7/OmniList-Desktop-setup.exe
+          OMNILIST_LIVE_FEED: https://raw.githubusercontent.com/rebelshadowrm/OmniList-MEVN/omnilist-desktop-updates/windows/x86_64/latest.json
         run: |
           if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') { throw 'Use a fresh Windows runner.' }
           curl.exe --fail --output bootstrap.exe $env:OMNILIST_PUBLIC_BOOTSTRAP
           if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the pinned production bootstrap' }
+          $deadline = [DateTime]::UtcNow.AddMinutes(6)
+          do {
+            $live = curl.exe -fsS --max-time 20 $env:OMNILIST_LIVE_FEED | ConvertFrom-Json
+            if ($LASTEXITCODE -eq 0 -and $live.version -eq '0.4.8') { break }
+            if ([DateTime]::UtcNow -ge $deadline) { throw 'The live feed did not serve the expected release.' }
+            Start-Sleep -Seconds 15
+          } while ($true)
           $env:OMNILIST_CI_WEBVIEW_PORT = python -c "import socket; s=socket.socket(); s.bind(('127.0.0.1', 0)); print(s.getsockname()[1])"
           $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
           $exe = 'omnilist-desktop.exe'

@@ -202,7 +202,11 @@ def main():
             choose_window_menu(child.pid, "Help", "Desktop updates")
             browser.wait("!!document.querySelector('dialog[open]')")
             browser.button("Check for updates")
-            browser.wait(f"document.body.innerText.includes('App version {args.candidate_version} is available.')")
+            try:
+                browser.wait(f"document.body.innerText.includes('App version {args.candidate_version} is available.')")
+            except TimeoutError as error:
+                message = browser.evaluate("document.querySelector('dialog [role=status]')?.textContent")
+                raise RuntimeError(f"The update window did not show the expected release: {message}") from error
             browser.button("Download update")
             offer = wait_for(lambda: ipc(browser, "app_update_status").get("offer"), "The signed update did not stage")
             browser.wait("document.body.innerText.includes('Verified and ready.')")
