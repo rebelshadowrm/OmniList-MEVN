@@ -7,14 +7,24 @@ New-Item -ItemType Directory $job | Out-Null
 $worker = Join-Path $job 'worker.ps1'
 $log = Join-Path $job 'worker.log'
 $result = Join-Path $job 'status.txt'
-$config = @{
-    workspace = $env:GITHUB_WORKSPACE
-    scratch = $env:RUNNER_TEMP
-    python = (Get-Command python).Source
-    result = $result
-    log = $log
-}
-$config | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $job 'config.json') -Encoding utf8
+$account = 'OmniVerify' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+$password = ConvertTo-SecureString ('Fixture!' + [guid]::NewGuid().ToString('N') + 'R7') -AsPlainText -Force
+$user = New-LocalUser -Name $account -Password $password -Description 'Disposable stock updater verification account'
+try {
+    & icacls $job /grant:r "*$($user.SID.Value):(OI)(CI)M" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not scope fixture access to the disposable Windows user.' }
+    foreach ($folder in @('tools', 'verification')) {
+        Copy-Item -LiteralPath (Join-Path $env:GITHUB_WORKSPACE $folder) -Destination $job -Recurse
+    }
+    $config = @{
+        workspace = $job
+        scratch = $job
+        python = (Get-Command python).Source
+        result = $result
+        log = $log
+        sid = $user.SID.Value
+    }
+    $config | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $job 'config.json') -Encoding utf8
 @'
 $ErrorActionPreference = 'Stop'
 $settings = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'config.json') -Raw | ConvertFrom-Json
@@ -23,6 +33,8 @@ $env:GITHUB_ACTIONS = 'true'
 $env:RUNNER_OS = 'Windows'
 $env:RUNNER_TEMP = $settings.scratch
 try {
+    if ([Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne $settings.sid) { throw 'The app test is not under the disposable account.' }
+    $env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
     $groups = whoami /groups /fo csv /nh
     if (-not ($groups -match 'S-1-16-8192')) { throw 'The disposable user did not start at medium integrity.' }
     & $settings.python -u tools/stock_windows_install_over.py `
@@ -37,19 +49,16 @@ try {
     1 | Set-Content -LiteralPath $settings.result
 }
 '@ | Set-Content -LiteralPath $worker -Encoding utf8
-$action = New-ScheduledTaskAction -Execute (Get-Command powershell.exe).Source -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$worker`""
-$account = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-$principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive -RunLevel Limited
-$task = 'OmniListDesktopVerification-' + [guid]::NewGuid().ToString('N')
-Register-ScheduledTask -TaskName $task -Action $action -Principal $principal | Out-Null
-try {
-    Start-ScheduledTask -TaskName $task
-    $deadline = (Get-Date).AddMinutes(10)
-    while (!(Test-Path -LiteralPath $result) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
+    Start-Service seclogon
+    $credential = [pscredential]::new("$env:COMPUTERNAME\$account", $password)
+    $workerArgs = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $worker + '"'
+    $process = Start-Process -FilePath (Get-Command powershell.exe).Source -ArgumentList $workerArgs `
+        -Credential $credential -LoadUserProfile -WorkingDirectory $job -WindowStyle Hidden -PassThru
+    if (!$process.WaitForExit(600000)) { throw 'The disposable Windows user did not finish verification.' }
     if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log }
-    if (!(Test-Path -LiteralPath $result)) { throw 'The medium-integrity verification task did not return a result.' }
+    if (!(Test-Path -LiteralPath $result)) { throw 'The disposable Windows user did not report a result.' }
     if ([int](Get-Content -LiteralPath $result -Raw) -ne 0) { throw 'Stock Windows installation and update verification failed.' }
+    Copy-Item -LiteralPath (Join-Path $job 'receipt.json') -Destination $env:GITHUB_WORKSPACE
 } finally {
-    Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
-    Unregister-ScheduledTask -TaskName $task -Confirm:$false
+    Remove-LocalUser -Name $account
 }
