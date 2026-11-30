@@ -30,6 +30,10 @@ jobs:
             $candidate = 'verification/browser-sign-in/0.4.12'
             $extra = @('--candidate-version', '0.4.12', '--test-installed-versions')
           }
+          if (!(Test-Path 'verification/browser-sign-in/require-one-click') -and (Test-Path 'verification/browser-sign-in/0.4.13/release.json')) {
+            $candidate = 'verification/browser-sign-in/0.4.13'
+            $extra = @('--candidate-version', '0.4.13', '--test-installed-versions', '--test-targeted-layouts')
+          }
           $release = Get-Content "$candidate/release.json" -Raw | ConvertFrom-Json
           $click = @()
           if (Test-Path 'verification/browser-sign-in/require-one-click') { $click = @('--require-one-click') }

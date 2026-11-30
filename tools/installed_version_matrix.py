@@ -120,6 +120,23 @@ EXPECTED = {
 }
 
 
+def make_targeted_cases(root):
+    for folder, launcher, title, version in [
+        ("A Bright Road-Ch5.5-pc/ABR-Ch5.5-pc", "ABR.exe", "", ""),
+        ("Orchard-B", "Fixture.exe", "_Orchard Fixture B", "1.2"),
+        ("Orchard-A", "Fixture.exe", "-Orchard Fixture A-", "1.2"),
+        ("A New Story v1.0.2 Extras+Walkthrough", "ANewStory.exe", "", ""),
+        ("Stock", "Fixture.exe", "Stock Fixture", "1.0"),
+    ]:
+        base = root / folder
+        write(base, "renpy/bootstrap.py", b"fixture marker only")
+        write(base, "game/opaque.rpa", b"fixture marker only")
+        write(base, launcher, b"fixture marker only")
+        if title:
+            marker = "## The version of the game.\n\n" if folder == "Stock" else ""
+            write(base, "game/options.rpy", f'define config.name = "{title}"\n{marker}define config.version = "{version}"\n')
+
+
 def path_key(path):
     return str(Path(path)).removeprefix("\\\\?\\").casefold()
 

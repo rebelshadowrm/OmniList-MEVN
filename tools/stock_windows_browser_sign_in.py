@@ -135,8 +135,8 @@ def verify_update_settings(ui, version, newer=None):
     print(f"Verified Settings > Check for updates in {version}.", flush=True)
 
 
-def verify_installed_versions(ui, scratch):
-    from installed_version_matrix import make_cases
+def verify_installed_versions(ui, scratch, targeted=False):
+    from installed_version_matrix import make_cases, make_targeted_cases
 
     program_files = Path(os.environ["ProgramFiles(x86)"])
     kits = program_files / "Windows Kits/10/bin"
@@ -148,6 +148,8 @@ def verify_installed_versions(ui, scratch):
     link = sorted(Path(installation).glob("VC/Tools/MSVC/*/bin/Hostx64/x64/link.exe"))[-1]
     root = scratch / "synthetic-game-library"
     make_cases(root, scratch, rc, link)
+    if targeted:
+        make_targeted_cases(root)
     ui.evaluate(f"""(() => {{const original = window.fetch;
       window.fetch = (url, options) => decodeURIComponent(String(url)).endsWith('/plugin:dialog|open')
        ? Promise.resolve(new Response(JSON.stringify({json.dumps(str(root))}),
@@ -157,15 +159,22 @@ def verify_installed_versions(ui, scratch):
     button(ui, "Set up storage")
     wait_text(ui, "Storage folder added.")
 
-    for name, version, source in [
-        ("Renamed Package Fixture", "6.2c", "Ren'Py packaged build manifest"),
-        ("Archive Fixture", "Unknown version", "Historical version"),
-        ("Conflict Fixture", "Unknown version", "conflicting installed metadata"),
-        ("Unity Product Fixture", "7.2", "Engine version"),
-        ("Godot Project Fixture", "4.9", "Godot project.godot application version"),
-    ]:
+    cases = [
+        ("Renamed Package Fixture", "Renamed Package Fixture", "6.2c", "Ren'Py packaged build manifest"),
+        ("Archive Fixture", "Archive Fixture", "Unknown version", "Historical version"),
+        ("Conflict Fixture", "Conflict Fixture", "Unknown version", "conflicting installed metadata"),
+        ("Unity Product Fixture", "Unity Product Fixture", "7.2", "Engine version"),
+        ("Godot Project Fixture", "Godot Project Fixture", "4.9", "Godot project.godot application version"),
+    ]
+    if targeted:
+        cases.extend([
+            ("Bright Road", "ABR", "Ch5.5", "package folder (probable)"),
+            ("A New Story", "ANewStory", "1.0.2", "package folder (probable)"),
+            ("Stock Fixture", "Stock Fixture", "Unknown version", "Template value"),
+        ])
+    for term, name, version, source in cases:
         ui.wait("!!document.querySelector('[aria-label=\"Search titles and aliases\"]')")
-        ui.input('[aria-label="Search titles and aliases"]', name)
+        ui.input('[aria-label="Search titles and aliases"]', term)
         heading = json.dumps(name)
         ui.wait(f"[...document.querySelectorAll('.game-title strong')].some(x=>x.textContent.trim()==={heading})")
         ui.evaluate(f"[...document.querySelectorAll('.game-title strong')].find(x=>x.textContent.trim()==={heading}).closest('button').click()")
@@ -173,6 +182,9 @@ def verify_installed_versions(ui, scratch):
         ui.wait(f"[...document.querySelectorAll('.panel h2')].some(h=>h.textContent.trim()==={json.dumps(version)})")
         wait_text(ui, source)
         button(ui, "Library")
+    if targeted:
+        ui.input('[aria-label="Search titles and aliases"]', "orchard fixture")
+        ui.wait("JSON.stringify([...document.querySelectorAll('.game-title strong')].map(x=>x.textContent.trim())) === '[\"-Orchard Fixture A-\",\"_Orchard Fixture B\"]'")
     print("Verified installed-version evidence in the native game details.", flush=True)
 
 
@@ -183,6 +195,7 @@ def main():
     parser.add_argument("--candidate-sha256", required=True)
     parser.add_argument("--candidate-version", default="0.4.11")
     parser.add_argument("--test-installed-versions", action="store_true")
+    parser.add_argument("--test-targeted-layouts", action="store_true")
     parser.add_argument("--old-offer", default="0.4.10")
     parser.add_argument("--require-one-click", action="store_true")
     args = parser.parse_args()
@@ -265,7 +278,7 @@ def main():
         with desktop(exe) as ui:
             wait_text(ui, user)
             if args.test_installed_versions:
-                verify_installed_versions(ui, root)
+                verify_installed_versions(ui, root, args.test_targeted_layouts)
                 verify_update_settings(ui, args.candidate_version)
             button(ui, "Settings")
             button(ui, "Sign out")
@@ -280,6 +293,8 @@ def main():
     if args.test_installed_versions:
         report.update({"nativeInstalledVersionDisplay": True,
                        "settingsCheckForUpdates": {"0.4.8": args.old_offer, args.candidate_version: "no newer release"}})
+    if args.test_targeted_layouts:
+        report["normalizedTitleSortAndWrapperSearch"] = True
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report))
 

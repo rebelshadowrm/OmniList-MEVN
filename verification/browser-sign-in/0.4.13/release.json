@@ -1,0 +1,6 @@
+{
+    "feed":  "https://raw.githubusercontent.com/rebelshadowrm/OmniList-MEVN/omnilist-desktop-updates/windows/x86_64/latest.json",
+    "channel":  "Production",
+    "version":  "0.4.13",
+    "sha256":  "2fd83b49b241a9856021b339e02848f49a4d952dbc291654991e55b9fca0f48f"
+}
