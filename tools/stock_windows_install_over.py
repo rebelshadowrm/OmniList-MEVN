@@ -200,7 +200,8 @@ def main():
         assert ipc(browser, "app_update_status")["enabled"] is True
         if args.native_menu:
             choose_window_menu(child.pid, "Help", "Desktop updates")
-            browser.wait("!!document.querySelector('dialog[open]')")
+            browser.wait("[...document.querySelectorAll('dialog[open] button')].some(button => "
+                         "button.textContent.trim() === 'Check for updates' && !button.disabled)")
             browser.button("Check for updates")
             try:
                 browser.wait(f"document.body.innerText.includes('App version {args.candidate_version} is available.')")
