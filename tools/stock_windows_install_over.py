@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import socket
 import sqlite3
 import subprocess
 import time
@@ -58,11 +57,8 @@ def close_app(exe):
 
 
 def start(exe):
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    child = subprocess.Popen([exe], env=dict(os.environ, RUST_BACKTRACE="1",
-        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={port} --disable-gpu --disable-component-update --disable-background-networking"),
+    port = int(os.environ["OMNILIST_CI_WEBVIEW_PORT"])
+    child = subprocess.Popen([exe], env=dict(os.environ, RUST_BACKTRACE="1"),
         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     try:
         browser = Browser(port)
@@ -153,8 +149,7 @@ def main():
         raise SystemExit("Run this verification on a disposable GitHub-hosted Windows VM.")
     local = Path(os.environ["LOCALAPPDATA"]).resolve(strict=True)
     data = local / "OmniListDesktop"
-    webview = local / "OmniListVerificationWebView"
-    os.environ["WEBVIEW2_USER_DATA_FOLDER"] = str(webview)
+    webview = local / "app.omnilist.desktop"
     os.environ["NO_PROXY"] = "localhost,127.0.0.1"
     if registered() or data.exists() or webview.exists():
         raise RuntimeError("The disposable VM already contains this application or profile")

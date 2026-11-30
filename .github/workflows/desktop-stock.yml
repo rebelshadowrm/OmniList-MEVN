@@ -17,13 +17,20 @@ jobs:
       - name: Verify NSIS upgrade, restart and recovery
         shell: pwsh
         run: |
-          Write-Output "Runner session $((Get-Process -Id $PID).SessionId)"
-          Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\*' -ErrorAction SilentlyContinue | Select-Object name,pv
-          if (!(Get-Process explorer -ErrorAction SilentlyContinue)) {
-            Start-Process explorer.exe -WindowStyle Hidden
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') { throw 'Use a fresh Windows runner.' }
+          $env:OMNILIST_CI_WEBVIEW_PORT = python -c "import socket; s=socket.socket(); s.bind(('127.0.0.1', 0)); print(s.getsockname()[1])"
+          $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          $exe = 'omnilist-desktop.exe'
+          if (Get-ItemProperty -LiteralPath $policy -Name $exe -ErrorAction SilentlyContinue) { throw 'Unexpected preexisting WebView test policy.' }
+          New-Item -Path $policy -Force | Out-Null
+          try {
+            # WebView2 150 and later require machine policy for CI's elevated host.
+            New-ItemProperty -LiteralPath $policy -Name $exe -PropertyType String -Value "--remote-debugging-port=$env:OMNILIST_CI_WEBVIEW_PORT --disable-gpu" | Out-Null
+            python tools/stock_windows_install_over.py --old verification/previous-0.4.3.exe --bootstrap verification/verification-0.4.5.exe --bootstrap-version 0.4.5 --candidate-version 0.4.8 --output receipt.json
+            if ($LASTEXITCODE -ne 0) { throw 'Stock installer or updater verification failed.' }
+          } finally {
+            Remove-ItemProperty -LiteralPath $policy -Name $exe
           }
-          Get-Process explorer -ErrorAction SilentlyContinue | Select-Object SessionId,ProcessName
-          ./tools/verify_windows_medium.ps1
       - uses: actions/upload-artifact@v4
         if: success()
         with:
