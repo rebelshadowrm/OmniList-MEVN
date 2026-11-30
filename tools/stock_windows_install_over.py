@@ -111,6 +111,10 @@ def verify_without_debugger(args, exe, old, data, webview):
             child.wait(timeout=20)
     with sqlite3.connect(db) as con:
         con.execute("INSERT INTO media(id,title) VALUES('fixture','Stock fixture library')")
+        if args.expect_localgen:
+            con.execute("INSERT INTO root VALUES('fixture-root')")
+            con.execute("INSERT INTO installation(id,media_id,path,root,title,available) VALUES('fixture-installation','fixture','fixture-root/game','fixture-root','Stock fixture library',1)")
+            con.execute("INSERT INTO personal(media_id,rating,status) VALUES('fixture',7.5,'in_progress')")
     save = Path(os.environ["RUNNER_TEMP"]) / "omnilist-opaque-save-fixture"
     settings = webview / "fixture-settings"
     webview.mkdir(exist_ok=True)
@@ -120,21 +124,26 @@ def verify_without_debugger(args, exe, old, data, webview):
     now = registered()
     assert now["DisplayVersion"] == args.bootstrap_version and now["InstallLocation"] == old["InstallLocation"]
     receipt_path = data / "desktop-update-startup.json"
-    pending = {"previousVersion": "0.4.3", "expectedVersion": args.bootstrap_version, "state": "pending"}
+    pending = {"previousVersion": args.old_version, "expectedVersion": args.bootstrap_version, "state": "pending"}
     receipt_path.write_text(json.dumps(pending), encoding="utf-8")
     child = subprocess.Popen([exe])
     try:
         wait_for(lambda: state(receipt_path).get("state") == "verified", "Normal new Desktop did not open its preserved library")
         with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as con:
             assert con.execute("SELECT title FROM media WHERE id='fixture'").fetchone() == ("Stock fixture library",)
+            if args.expect_localgen:
+                assert con.execute("SELECT 1 FROM sqlite_master WHERE name='localgen_catalog_link'").fetchone() == (1,)
+                assert con.execute("SELECT id,media_id FROM installation").fetchall() == [("fixture-installation", "fixture")]
+                assert con.execute("SELECT rating,status FROM personal").fetchall() == [(7.5, "in_progress")]
         assert all(path.read_bytes() == b"independent synthetic state" for path in [save, settings])
     finally:
         if child.poll() is None:
             child.terminate()
             child.wait(timeout=20)
-    receipt = {"productionBootstrapInstallOver": args.bootstrap_version, "pinnedPrevious": "0.4.3",
+    receipt = {"productionBootstrapInstallOver": args.bootstrap_version, "pinnedPrevious": args.old_version,
                "currentUserRegistrationPreserved": True, "syntheticStatePreserved": True,
-               "normalLibraryStartupVerifiedFromSeededReceipt": True, "updaterInvoked": False}
+               "normalLibraryStartupVerifiedFromSeededReceipt": True, "updaterInvoked": False,
+               "localgenMigrationVerified": args.expect_localgen}
     args.output.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(receipt))
 
@@ -145,6 +154,10 @@ def main():
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--bootstrap-version", required=True)
     parser.add_argument("--candidate-version", required=True)
+    parser.add_argument("--old-version", default="0.4.3")
+    parser.add_argument("--old-sha256", default="72d3f775c9dc4e80a17f503cacfae57c6d320537aa1c008dedfe0afc1c0d9188")
+    parser.add_argument("--bootstrap-sha256", default=PRODUCTION_BOOTSTRAP_SHA256)
+    parser.add_argument("--expect-localgen", action="store_true")
     parser.add_argument("--stock-only", action="store_true")
     parser.add_argument("--native-menu", action="store_true")
     args = parser.parse_args()
@@ -156,21 +169,22 @@ def main():
     os.environ["NO_PROXY"] = "localhost,127.0.0.1"
     if registered() or data.exists() or webview.exists():
         raise RuntimeError("The disposable VM already contains this application or profile")
-    assert hashlib.sha256(args.old.read_bytes()).hexdigest() == "72d3f775c9dc4e80a17f503cacfae57c6d320537aa1c008dedfe0afc1c0d9188"
+    assert hashlib.sha256(args.old.read_bytes()).hexdigest() == args.old_sha256
     if args.stock_only or args.native_menu:
-        assert hashlib.sha256(args.bootstrap.read_bytes()).hexdigest() == PRODUCTION_BOOTSTRAP_SHA256
+        assert hashlib.sha256(args.bootstrap.read_bytes()).hexdigest() == args.bootstrap_sha256
     install(args.old)
     old = registered()
-    assert old and old["DisplayVersion"] == "0.4.3"
+    assert old and old["DisplayVersion"] == args.old_version
     exe = Path(old["DisplayIcon"]).resolve(strict=True)
     assert exe.is_relative_to(local) and exe.name == "omnilist-desktop.exe"
-    print("Pinned normal 0.4.3 installed and registered under the disposable Windows user.", flush=True)
+    print(f"Pinned normal {args.old_version} installed and registered under the disposable Windows user.", flush=True)
     if args.stock_only:
         verify_without_debugger(args, exe, old, data, webview)
         return
     child, browser = start(exe)
     try:
-        assert ipc(browser, "app_update_status")["enabled"] is False
+        if args.old_version == "0.4.3":
+            assert ipc(browser, "app_update_status")["enabled"] is False
         assert ipc(browser, "website_origin") == "https://omnilist-mevn.herokuapp.com"
         ipc(browser, "library_action", {"request": {"op": "library"}})
         browser.evaluate("localStorage.setItem('theme','light')")
@@ -249,6 +263,9 @@ def main():
     try:
         verify_data(browser)
         assert ipc(browser, "app_update_status")["lastStartup"] == expected
+        if args.expect_localgen:
+            result = ipc(browser, "library_action", {"request": {"op": "localgen_preview"}})
+            assert result["ready"] == 0 and result["review"] == []
     finally:
         browser.socket.close()
         child.terminate()
@@ -275,11 +292,11 @@ def main():
         browser.socket.close()
         child.terminate()
         child.wait(timeout=20)
-    receipt = {"pinnedOldInstaller": "0.4.3", "stockBootstrapInstallOver": args.bootstrap_version,
+    receipt = {"pinnedOldInstaller": args.old_version, "stockBootstrapInstallOver": args.bootstrap_version,
                "stockSignedUpdaterInstalled": args.candidate_version, "isolatedWindowsRunner": True,
                "sameCurrentUserRegistration": True, "startupVerified": True, "sqliteThemeAndSavePreserved": True,
                "externalRecoveryWithUnavailableExe": True, "stockDowngradeBlocked": True, "nativeUpdateMenu": args.native_menu,
-               "productionWebsiteOriginVerified": True}
+               "productionWebsiteOriginVerified": True, "localgenMigrationVerified": args.expect_localgen}
     args.output.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(receipt))
 
