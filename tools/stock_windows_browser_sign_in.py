@@ -70,8 +70,11 @@ def browser_profile(root):
 def desktop(executable):
     child = subprocess.Popen([executable], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        view = Browser(int(os.environ["OMNILIST_CI_WEBVIEW_PORT"]))
+        view = Browser(int(os.environ["OMNILIST_CI_WEBVIEW_PORT"]),
+                       lambda tab: (urlsplit(tab["url"]).hostname in {"tauri.localhost", "localhost"}
+                                    or urlsplit(tab["url"]).scheme == "tauri"))
         with closing(view.socket):
+            view.wait("typeof window.__TAURI_INTERNALS__?.invoke === 'function' && document.readyState === 'complete'")
             yield view
     finally:
         if child.poll() is None:
