@@ -26,7 +26,11 @@ def wait_for(check, message, timeout=60):
 
 def registered():
     key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as parent:
+    try:
+        parent = winreg.OpenKey(winreg.HKEY_CURRENT_USER, key)
+    except FileNotFoundError:
+        return None
+    with parent:
         for index in range(winreg.QueryInfoKey(parent)[0]):
             with winreg.OpenKey(parent, winreg.EnumKey(parent, index)) as row:
                 try:
