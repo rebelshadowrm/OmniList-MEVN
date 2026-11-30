@@ -1,0 +1,193 @@
+"""Exercise real OmniList NSIS packages in a fresh GitHub-hosted Windows VM."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import sqlite3
+import subprocess
+import time
+import winreg
+
+from library_ui_smoke import Browser
+
+
+def wait_for(check, message, timeout=60):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if result := check():
+            return result
+        time.sleep(0.25)
+    raise TimeoutError(message)
+
+
+def registered():
+    key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key) as parent:
+        for index in range(winreg.QueryInfoKey(parent)[0]):
+            with winreg.OpenKey(parent, winreg.EnumKey(parent, index)) as row:
+                try:
+                    name = winreg.QueryValueEx(row, "DisplayName")[0]
+                    if name != "OmniList Desktop":
+                        continue
+                    return {field: winreg.QueryValueEx(row, field)[0].strip('"')
+                            for field in ("DisplayVersion", "DisplayIcon", "UninstallString", "InstallLocation")}
+                except FileNotFoundError:
+                    continue
+    return None
+
+
+def install(path):
+    subprocess.run([path.resolve(strict=True), "/S"], check=True, timeout=180,
+                   creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def close_app(exe):
+    subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                    "Get-Process omnilist-desktop -ErrorAction SilentlyContinue | "
+                    "Where-Object { $_.Path -eq $env:OMNILIST_VERIFICATION_EXE } | Stop-Process -ErrorAction Stop"],
+                   check=True, env=dict(os.environ, OMNILIST_VERIFICATION_EXE=str(exe)),
+                   creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def start(exe):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    child = subprocess.Popen([exe], env=dict(os.environ,
+        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-port={port} --disable-component-update --disable-background-networking"))
+    try:
+        browser = Browser(port)
+        browser.wait("document.body.innerText.includes('Sign in to OmniList')")
+        return child, browser
+    except Exception:
+        child.terminate()
+        child.wait(timeout=20)
+        raise
+
+
+def ipc(browser, command, payload=None):
+    return browser.evaluate(f"window.__TAURI_INTERNALS__.invoke({json.dumps(command)},{json.dumps(payload or {})})")
+
+
+def state(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, PermissionError, json.JSONDecodeError):
+        return {}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("old", "bootstrap", "output"):
+        parser.add_argument("--" + name, required=True, type=Path)
+    parser.add_argument("--bootstrap-version", required=True)
+    parser.add_argument("--candidate-version", required=True)
+    args = parser.parse_args()
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_OS") != "Windows":
+        raise SystemExit("Run this verification on a disposable GitHub-hosted Windows VM.")
+    local = Path(os.environ["LOCALAPPDATA"]).resolve(strict=True)
+    data = local / "OmniListDesktop"
+    webview = Path(os.environ["RUNNER_TEMP"]) / "omnilist-verification-webview"
+    os.environ["WEBVIEW2_USER_DATA_FOLDER"] = str(webview)
+    if registered() or data.exists() or webview.exists():
+        raise RuntimeError("The disposable VM already contains this application or profile")
+    assert hashlib.sha256(args.old.read_bytes()).hexdigest() == "72d3f775c9dc4e80a17f503cacfae57c6d320537aa1c008dedfe0afc1c0d9188"
+    install(args.old)
+    old = registered()
+    assert old and old["DisplayVersion"] == "0.4.3"
+    exe = Path(old["DisplayIcon"]).resolve(strict=True)
+    assert exe.is_relative_to(local) and exe.name == "omnilist-desktop.exe"
+    child, browser = start(exe)
+    try:
+        assert ipc(browser, "app_update_status")["enabled"] is False
+        assert ipc(browser, "website_origin") == "https://omnilist-mevn.herokuapp.com"
+        ipc(browser, "library_action", {"request": {"op": "library"}})
+        browser.evaluate("localStorage.setItem('theme','light')")
+    finally:
+        browser.socket.close()
+        child.terminate()
+        child.wait(timeout=20)
+    db = data / "profiles/guest/library.sqlite3"
+    with sqlite3.connect(db) as connection:
+        connection.execute("INSERT INTO media(id,title) VALUES('fixture','Install-over marker')")
+    save = Path(os.environ["RUNNER_TEMP"]) / "omnilist-verification-save"
+    save.write_bytes(b"opaque synthetic Ren'Py persistent sentinel")
+
+    def verify_data(browser):
+        with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as connection:
+            assert connection.execute("SELECT title FROM media WHERE id='fixture'").fetchone() == ("Install-over marker",)
+        assert browser.evaluate("localStorage.getItem('theme') === 'light'")
+        assert save.read_bytes() == b"opaque synthetic Ren'Py persistent sentinel"
+
+    install(args.bootstrap)
+    current = registered()
+    assert current and current["DisplayVersion"] == args.bootstrap_version and current["InstallLocation"] == old["InstallLocation"]
+    child, browser = start(exe)
+    try:
+        verify_data(browser)
+        assert ipc(browser, "website_origin") == "https://omnilist-mevn.herokuapp.com"
+        assert ipc(browser, "app_update_status")["enabled"] is True
+        offer = wait_for(lambda: ipc(browser, "check_app_update"), "The hosted update was not offered")
+        assert offer["version"] == args.candidate_version
+        token = offer["token"]
+        staged = ipc(browser, "download_app_update", {"token": token})
+        assert staged["downloaded"] and child.poll() is None
+        verify_data(browser)
+        try:
+            ipc(browser, "install_app_update", {"token": token, "approved": True})
+        except Exception:
+            if child.wait(timeout=45) != 0:
+                raise
+        assert child.wait(timeout=45) == 0
+    finally:
+        browser.socket.close()
+        if child.poll() is None:
+            child.terminate()
+            child.wait(timeout=20)
+
+    candidate = wait_for(lambda: registered() if (registered() or {}).get("DisplayVersion") == args.candidate_version else None,
+                         "Stock update did not register the candidate", 120)
+    assert candidate["InstallLocation"] == old["InstallLocation"]
+    startup = data / "desktop-update-startup.json"
+    expected = {"previousVersion": args.bootstrap_version, "expectedVersion": args.candidate_version, "state": "verified"}
+    wait_for(lambda: state(startup) == expected, "Stock installer did not relaunch a verified app", 120)
+    close_app(exe)
+    child, browser = start(exe)
+    try:
+        verify_data(browser)
+        assert ipc(browser, "app_update_status")["lastStartup"] == expected
+    finally:
+        browser.socket.close()
+        child.terminate()
+        child.wait(timeout=20)
+    uninstaller = Path(candidate["UninstallString"]).resolve(strict=True)
+    assert uninstaller.parent == exe.parent and uninstaller.name == "uninstall.exe"
+    # Exercise the supported external recovery route with an unavailable app binary.
+    failed_copy = Path(os.environ["RUNNER_TEMP"]) / "omnilist-unavailable-candidate.exe"
+    shutil.move(exe, failed_copy)
+    assert not exe.exists()
+    install(uninstaller)
+    assert db.is_file()
+    install(args.bootstrap)
+    assert registered()["DisplayVersion"] == args.bootstrap_version
+    child, browser = start(exe)
+    try:
+        verify_data(browser)
+    finally:
+        browser.socket.close()
+        child.terminate()
+        child.wait(timeout=20)
+    receipt = {"pinnedOldInstaller": "0.4.3", "stockBootstrapInstallOver": args.bootstrap_version,
+               "stockSignedUpdaterInstalled": args.candidate_version, "isolatedWindowsRunner": True,
+               "sameCurrentUserRegistration": True, "startupVerified": True, "sqliteThemeAndSavePreserved": True,
+               "externalRecoveryWithUnavailableExe": True, "productionWebsiteOriginVerified": True}
+    args.output.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(receipt))
+
+
+if __name__ == "__main__":
+    main()
