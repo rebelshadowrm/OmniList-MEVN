@@ -1,0 +1,13 @@
+PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS root(path TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS media(id TEXT PRIMARY KEY,title TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS provider_ref(domain TEXT,provider TEXT,external_id TEXT,media_id TEXT REFERENCES media,PRIMARY KEY(domain,provider,external_id));
+CREATE TABLE IF NOT EXISTS installation(id TEXT PRIMARY KEY,media_id TEXT REFERENCES media,path TEXT NOT NULL,root TEXT REFERENCES root,title TEXT,version TEXT,launcher TEXT,available INTEGER NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS current_path ON installation(path) WHERE available=1;
+CREATE TABLE IF NOT EXISTS version_seen(installation TEXT REFERENCES installation,version TEXT, first_seen TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(installation,version));
+CREATE TABLE IF NOT EXISTS save_location(installation TEXT REFERENCES installation,path TEXT,PRIMARY KEY(installation,path));
+CREATE TABLE IF NOT EXISTS snapshot(id TEXT PRIMARY KEY,installation TEXT REFERENCES installation,created TEXT DEFAULT CURRENT_TIMESTAMP,manifest TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS launch(installation TEXT REFERENCES installation,started TEXT DEFAULT CURRENT_TIMESTAMP,pid INTEGER);
+CREATE TABLE IF NOT EXISTS decision(installation TEXT REFERENCES installation,target TEXT REFERENCES media,PRIMARY KEY(installation,target));
+CREATE TABLE IF NOT EXISTS personal(media_id TEXT PRIMARY KEY REFERENCES media,rating REAL,status TEXT,progress TEXT);
+CREATE TABLE IF NOT EXISTS source_candidate(id TEXT PRIMARY KEY,media_id TEXT REFERENCES media,provider TEXT,external_id TEXT,version TEXT);

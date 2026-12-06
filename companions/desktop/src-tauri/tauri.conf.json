@@ -1,0 +1,44 @@
+{
+  "productName": "OmniList Desktop",
+  "version": "0.4.5",
+  "identifier": "app.omnilist.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "OmniList Desktop",
+        "width": 1280,
+        "minWidth": 780,
+        "height": 820,
+        "minHeight": 540
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "requireSignedVersion": true,
+      "allowDowngrades": false
+    }
+  },
+  "bundle": {
+    "active": true,
+    "windows": {
+      "allowDowngrades": false,
+      "nsis": { "installMode": "currentUser" }
+    },
+    "icon": [
+      "icons/icon.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+}
