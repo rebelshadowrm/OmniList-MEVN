@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>OmniList Library</title>
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <header class="header"><h1><span class="mark" aria-hidden="true">◫</span> OmniList</h1><span id="recordCount"></span>
+    <button id="connect" class="primary" hidden>Sign in to OmniList</button>
+  </header>
+  <nav aria-label="OmniList views">
+    <button type="button" data-view="library" aria-current="page">Library</button>
+    <button type="button" data-view="conflicts">Conflicts</button>
+    <button type="button" data-view="gameInbox">Game Inbox</button>
+    <button type="button" data-view="settings">Settings</button>
+  </nav>
+  <p id="status" role="status" hidden></p>
+  <main>
+    <section id="library" class="library" aria-label="Local reading library">
+      <p id="guestSignIn" class="view-links" hidden>Sign in to see your OmniList account library. Your local reading library and archives stay available here.</p>
+      <div class="buttons view-links"><button data-view="accountLibrary">Account library</button><button data-view="imports">Review reading tabs</button></div>
+      <div class="toolbar">
+        <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Search titles, aliases, tags" aria-label="Search titles, aliases, tags"></label>
+        <button id="filterButton" aria-expanded="false" aria-controls="filters" title="Filter and sort">Filter</button>
+      </div>
+      <div id="filters" class="form filter" hidden>
+        <label>Sort <select id="sort"><option value="collection">Collection order</option><option value="title">Title</option><option value="recent">Last read</option><option value="chapter">Completed chapter</option></select></label>
+        <label>Tag or source <input id="facet" placeholder="Any"></label>
+        <label>Publication <input id="publicationFilter" placeholder="Any"></label>
+        <label>Minimum rating <input id="ratingFilter" type="number" min="0" max="10" placeholder="Any"></label>
+        <button id="newCollection">New collection</button>
+      </div>
+      <div class="column-labels"><span>Collections</span><span>Chapter</span></div>
+      <div id="empty" class="empty" hidden><h2>Local reading library</h2><p>Capture your open tabs or bring in a named list to start a collection.</p><button data-view="imports" class="primary">Review reading tabs</button></div>
+      <div id="tree" class="tree" role="tree" tabindex="0" aria-label="Collections and titles"><div id="rows" role="presentation"></div></div>
+    </section>
+    <section id="accountLibrary" class="scroll view" aria-label="Account library" hidden>
+      <h2>Account library</h2>
+      <p>Titles already saved to your OmniList website account, including anime, manga and manhwa. Refresh fetches account changes. Use Local reading library to resume reading, or Review reading tabs to import from browser tabs.</p>
+      <p id="accountLibrarySummary" role="status"></p>
+      <div class="buttons"><button data-view="library">Local reading library</button><button data-view="imports">Review reading tabs</button><button id="refreshAccountLibrary">Refresh from website</button></div>
+      <button id="accountEditionQueue" type="button" aria-pressed="false" hidden>Edition review queue</button>
+      <div id="accountConflictOverview" hidden></div>
+      <label>Search account titles <input id="accountLibrarySearch" type="search"></label>
+      <label><input id="accountReadUnrated" type="checkbox"> Read but unrated</label>
+      <div id="accountLibraryRows"></div>
+      <div class="buttons"><button id="previousAccountTitles">Previous</button><span id="accountTitlesPage"></span><button id="nextAccountTitles">Next</button></div>
+    </section>
+    <section id="imports" class="scroll view" aria-label="Archive and import" hidden>
+      <h2>Session archive</h2>
+      <p>Capture open tabs without waking hibernated pages. Save the JSON file, then select it below to verify it and review the import.</p>
+      <div class="buttons"><button data-view="library">Reading library</button><button id="capture" class="primary">Capture open tabs</button></div>
+      <details>
+        <summary>Capture options and diagnostics</summary>
+        <div class="form">
+          <div class="buttons"><button id="captureGames">Capture eligible F95 threads</button><button id="inspect">Read-only stack diagnostic</button></div>
+          <button id="loadCaptureTabs">List available tabs</button>
+          <label>Tabs <select id="captureTabs" multiple size="8" hidden aria-label="Tabs to capture"></select></label>
+          <button id="captureSelected" disabled>Capture selected tabs</button>
+        </div>
+      </details>
+      <pre id="diagnostic" hidden></pre>
+      <details>
+        <summary>Bookmark folders or named URL list</summary>
+        <div class="form">
+          <button id="bookmarks">Choose bookmark folder</button>
+          <label id="folderChoice" hidden>Folder <select id="bookmarkFolder"></select><button id="captureBookmarks">Capture folder</button></label>
+          <label>Collection name <input id="listName" placeholder="e.g. Manga"></label>
+          <label>One URL per line <textarea id="listUrls" rows="4"></textarea></label>
+          <button id="captureList">Archive URL list</button>
+        </div>
+      </details>
+      <label class="file">Verify or import session JSON <input id="archiveFile" type="file" accept=".json,application/json"></label>
+      <div class="archive-list" id="archives"></div>
+      <section id="review" hidden>
+        <h2>Review import</h2>
+        <p id="reviewSummary"></p>
+        <button id="queueGames" hidden>Add game discoveries to inbox</button>
+        <div class="buttons">
+          <select id="reviewFilter" aria-label="Filter review"><option value="">All rows</option><option>New</option><option>Existing</option><option>Possible alias</option><option>Ambiguous</option><option>Unclassified</option></select>
+          <button id="apply" class="primary">Ingest selected decisions</button>
+        </div>
+        <div id="reviewRows"></div>
+        <div class="buttons"><button id="reviewPrevious">Previous</button><span id="reviewPage"></span><button id="reviewNext">Next</button></div>
+        <datalist id="entryChoices"></datalist>
+      </section>
+    </section>
+    <section id="gameInbox" class="scroll view" aria-label="Game review inbox" hidden>
+      <h2>Game backlog preview</h2>
+      <div class="buttons"><button class="primary" id="previewCurrentBacklog">Preview current window</button></div>
+      <label class="file">Open a previously saved session JSON <input id="backlogFile" type="file" accept=".json,application/json"></label>
+      <div id="backlogScope" class="form" hidden>
+        <label>Window <select id="backlogWindow"></select></label>
+        <label>Stack <select id="backlogStack"></select></label>
+        <button id="runBacklog">Preview selected scope</button>
+      </div>
+      <details><summary>Offline evidence and exports</summary>
+        <label class="file">Load cached Catalog Resolve response <input id="backlogCatalog" type="file" accept=".json,application/json"></label>
+        <label class="file">Import local Desktop/catalog evidence <input id="gameEvidence" type="file" accept=".json,application/json"></label>
+      </details>
+      <section id="backlogResult" hidden>
+        <button id="compareBacklogAccount">Compare with account</button>
+        <p>Compare sends up to 25 provider IDs at a time to the connected website.</p>
+        <p id="backlogAccountStatus" role="status"></p>
+        <button id="saveBacklogAccount" disabled>Save selected to account</button>
+        <p id="backlogSummary" role="status"></p><p id="backlogBreakdown"></p><ul id="backlogOmissions"></ul>
+        <details><summary>Archive and export this scope</summary><div class="buttons"><button id="exportBacklogArchive">Save scoped session JSON</button>
+          <button id="exportBacklogF95">Export F95-only v1</button><button id="exportBacklogMixed">Export mixed v1</button></div>
+        <p id="backlogCompatibility"></p></details>
+        <details>
+          <summary>Offline comparison from saved files</summary>
+          <label class="file">Website Companion v1 account export <input id="backlogLibrary" type="file" accept=".json,application/json"></label>
+          <p>Load the cached Catalog Resolve response and Desktop evidence. New to library requires an exact match and explicit Desktop coverage.</p>
+          <label class="file">Confirm the saved scoped session JSON <input id="backlogConfirmArchive" type="file" accept=".json,application/json"></label>
+          <p id="backlogLibrarySummary" role="status"></p>
+          <button id="exportNewLibrary" disabled>Export New to library v1</button>
+        </details>
+        <label>Rows <select id="backlogRowsMode"><option value="games">Unique sources</option><option value="account-new">New to account</option>
+          <option value="new">Offline recommendations</option><option value="comparison">Offline comparisons</option><option value="omitted">Omitted tabs</option></select></label>
+        <div id="backlogRows"></div>
+        <div class="buttons"><button id="backlogPrevious">Previous</button><span id="backlogRowsPage"></span><button id="backlogNext">Next</button></div>
+      </section>
+      <h2>Reviewed discoveries</h2>
+      <div class="buttons">
+        <button data-view="imports">Capture or verify tabs</button>
+        <select id="gameFilter" aria-label="Filter game inbox">
+          <option value="pending">Pending</option><option value="seen">Seen</option><option value="followed">Followed</option>
+          <option value="dismissed">Dismissed</option><option value="">All discoveries</option>
+        </select>
+      </div>
+      <p id="gameSummary"></p>
+      <div id="gameRows"></div>
+      <div class="buttons"><button id="gamePrevious">Previous</button><span id="gamePage"></span><button id="gameNext">Next</button></div>
+    </section>
+    <section id="settings" class="scroll view" aria-label="Settings" hidden>
+      <section class="settings-section" aria-labelledby="readingSourcesHeading">
+      <h2 id="readingSourcesHeading">Private reading sources</h2>
+      <div class="form">
+        <label>Sample chapter URL <input id="readingSample" type="url" placeholder="https://reader.example/series/title/chapter-12"></label>
+        <button id="previewReadingSource">Preview series and chapter</button>
+        <div id="readingSegments" class="reading-segments" hidden>
+          <label>Series segment <select id="readingSeries"></select></label>
+          <label>Chapter segment <select id="readingChapter"></select></label>
+          <label>Source name <input id="readingSourceName" placeholder="Defaults to the hostname"></label>
+          <details><summary>Match URLs from an older source</summary>
+            <p>Paste an older URL for the exact same series and chapter using the same segment positions. Confirming saves a local matching rule and keeps the original URLs.</p>
+            <label>Older chapter URL <input id="readingOlderSample" type="url"></label>
+          </details>
+          <p id="readingSampleResult" role="status"></p>
+          <label class="check"><input id="readingTrack" type="checkbox"> Track future reading on this site</label>
+          <button id="saveReadingSource" class="primary" disabled>Confirm extraction and save source</button>
+        </div>
+      </div>
+      <div id="savedReadingSources"></div>
+      <div class="buttons">
+        <button id="scanSavedReaders" hidden>Scan open tabs from saved reading sources</button>
+        <button id="scanOfficialReaders">Scan open tabs from official readers</button>
+      </div>
+      <p>WEBTOON and VIZ / Shonen Jump chapter tabs are added to the local library automatically. Scan open tabs to also review series pages.</p>
+      <section id="sourceScan" aria-label="Open reading tab review" hidden>
+        <p id="sourceScanSummary" role="status"></p>
+        <p>Review tabs from this source and choose what to add locally. For a recovery archive, use Review reading tabs.</p>
+        <div id="sourceScanRows"></div>
+        <div class="buttons">
+          <button id="previousSourceScan">Previous</button><span id="sourceScanPage"></span><button id="nextSourceScan">Next</button>
+          <button id="addSourceScan">Add selected to reading library</button>
+        </div>
+      </section>
+      <details><summary>Advanced: custom URL patterns and reader access</summary>
+      <p>Use a pattern when the sample controls cannot describe the URL. For <code>/read/paper-moon/8</code>, <code>^/read/([^/]+)/([^/]+)$</code> captures the series and chapter.</p>
+      <p>Enter a reader URL or host. A bare host uses HTTPS. Use a full HTTP URL for an HTTP site.</p>
+      <div class="form">
+        <label>Reader URL or host <input id="ruleHost" placeholder="https://reader.example"></label>
+        <label>Source label <input id="ruleSource" placeholder="Optional"></label>
+        <label>Path pattern <input id="rulePath"></label>
+        <details><summary>Page metadata and completion</summary>
+          <label>Title selector <input id="ruleTitle" placeholder="Optional CSS selector"></label>
+          <label>Chapter selector <input id="ruleChapter" placeholder="Optional CSS selector"></label>
+          <label>End-of-chapter selector <input id="ruleEnd" placeholder="Optional CSS selector"></label>
+          <label class="check"><input id="trackPosition" type="checkbox"> Save vertical reading position</label>
+        </details>
+        <label id="keepOlderMatchField" class="check" hidden><input id="keepOlderMatch" type="checkbox"> Keep the existing older-URL match</label>
+        <label class="check"><input id="advancedTrack" type="checkbox"> Track future reading on this site</label>
+        <div class="buttons"><button id="saveRule">Save source settings</button><button id="cancelReadingEdit" hidden>Cancel edit</button></div>
+        <p>For additional resume tracking, enter the exact official reader URL and leave the pattern blank. Vivaldi asks for access to that site.</p>
+        <div id="enabledRules"></div>
+      </div>
+      </details>
+      </section>
+      <section class="settings-section" aria-labelledby="readingSettingsHeading">
+      <h2 id="readingSettingsHeading">Reading library</h2>
+      <div class="form">
+        <label>Resume a title with <select id="clickMode"><option value="single">Single click</option><option value="double">Double click</option></select></label>
+        <label class="check"><input id="reuseTab" type="checkbox"> Reuse a matching open tab</label>
+        <label class="check"><input id="sourceIcons" type="checkbox"> Show source badges beside titles</label>
+      </div>
+      </section>
+      <section class="settings-section" aria-labelledby="accountSettingsHeading">
+      <h2 id="accountSettingsHeading">OmniList account</h2>
+      <div class="form">
+        <div class="buttons"><button id="disconnect" hidden>Disconnect</button><button id="sync" disabled>Sync pending edits</button>
+          <button id="managePrivateReading" hidden>Manage private reading permission</button></div>
+        <div id="devicePrompt" hidden>
+          <p id="deviceWaiting" role="status"></p>
+          <details id="deviceManual" hidden>
+            <summary>Manual sign-in code</summary>
+            <p>Enter this code on the OmniList website <strong id="deviceCode"></strong></p>
+          </details>
+          <div class="buttons"><button id="deviceVerification">Open website again</button><button id="deviceCheck">Check status</button><button id="deviceCancel">Cancel sign-in</button></div>
+        </div>
+        <p id="deviceResult" role="status" hidden></p>
+        <p id="accountStatus"></p>
+        <div id="readingBatch" hidden>
+          <h3>Sync reading library</h3>
+          <p>Save captured reading titles and resume links to your account.</p>
+          <label class="check"><input id="readingBatchProviders" type="checkbox"> Let the Website search public titles in external catalogs when needed</label>
+          <label class="check"><input id="readingBatchMigration" type="checkbox"> Convert saved MangaBuddy links to MangaK before syncing</label>
+          <button id="readingBatchStart">Sync reading library</button>
+          <button id="readingBatchChoices" hidden>Review editions</button>
+          <p id="readingBatchStatus" role="status"></p>
+          <div id="readingBatchReview"></div>
+        </div>
+      </div>
+      </section>
+      <section class="settings-section" aria-labelledby="recoverySettingsHeading">
+      <h2 id="recoverySettingsHeading">Recovery and cleanup</h2>
+      <button data-view="imports">Open session archives</button>
+      <details><summary>Library backups and exports</summary>
+        <div class="buttons"><button id="backup">Export library JSON</button><button id="games">Export F95-only discoveries v1</button><button id="gamesMixed">Export mixed discoveries v1</button><button id="receipts">Export recovery receipts</button></div>
+        <button id="backupPrivateReading" hidden>Back up saved private reading</button>
+        <p>Keep the private reading backup on this device or move it yourself. It contains your local reader links and source rules. Sign in to the same account before importing it.</p>
+        <label class="file">Import library backup <input id="backupFile" type="file" accept=".json,application/json"></label>
+      </details>
+      <details><summary>Keep-open rules</summary>
+      <p>Use these rules to keep important tabs out of cleanup suggestions. Latest Games tabs and stacks, plus F95 listings, are protected by default. Reading progress settings are separate. Tab closing is disabled.</p>
+      <div class="form">
+        <label>Additional page or stack names, one per line <textarea id="protectLabels" rows="2"></textarea></label>
+        <label>Additional full URLs, one per line <textarea id="protectUrls" rows="2"></textarea></label>
+        <button id="saveProtection">Save keep-open rules</button>
+      </div>
+      </details>
+      </section>
+    </section>
+  </main>
+  <dialog id="details"><div id="entryDetails"></div><div class="buttons"><button id="saveDetails" class="primary">Save</button><button id="closeDetails">Close</button></div></dialog>
+  <dialog id="collection"><div id="collectionForm" class="form"></div><button id="closeCollection">Close</button></dialog>
+  <dialog id="cleanup"><h2>Preview tab cleanup</h2><div id="cleanupScopes"></div><button id="previewCleanup">List eligible tabs</button><div id="closeList"></div><div class="buttons"><button id="confirmCleanup" disabled>Close listed tabs</button><button id="cancelCleanup">Cancel</button></div></dialog>
+  <script type="module" src="panel.js"></script>
+</body>
+</html>

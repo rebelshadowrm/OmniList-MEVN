@@ -1,0 +1,13 @@
+{
+    "name":  "omnilist-browser-companion",
+    "version":  "1.0.5",
+    "description":  "Local-first OmniList Chromium extension",
+    "private":  true,
+    "scripts":  {
+                    "test":  "node --test tests/private-aliases.test.mjs tests/reading-lookup.test.mjs tests/staged-reading-retry.test.mjs"
+                },
+    "type":  "module",
+    "devDependencies":  {
+                            "fake-indexeddb":  "^6.2.8"
+                        }
+}
