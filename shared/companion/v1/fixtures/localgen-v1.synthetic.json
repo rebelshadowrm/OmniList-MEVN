@@ -1,0 +1,137 @@
+{
+  "format": "omnilist.avn-local-import.v1",
+  "generatedAt": "2026-01-01T00:00:00.000Z",
+  "mediaType": "AVN",
+  "defaultAdult": true,
+  "source": {
+    "kind": "local-filesystem",
+    "roots": {
+      "storage": "C:\\SYNTHETIC_LOCAL_ONLY\\Library"
+    }
+  },
+  "items": [
+    {
+      "id": "fixture1",
+      "title": "Harbor Lights",
+      "parsedTitle": "Harbor Lights",
+      "originalFolderName": "_A Harbor Lights",
+      "path": "C:\\SYNTHETIC_LOCAL_ONLY\\Library\\Harbor Lights",
+      "sourceArea": "game",
+      "status": "completed",
+      "score": 85,
+      "personalTier": "A",
+      "versions": {
+        "owned": "SYNTHETIC_LOCAL_ONLY",
+        "lastPlayed": "0.1"
+      },
+      "technical": {
+        "engine": "renpy"
+      },
+      "local": {
+        "saveLocations": [
+          "C:\\SYNTHETIC_LOCAL_ONLY\\Save"
+        ]
+      },
+      "ownership": {
+        "owned": true
+      },
+      "lookup": {
+        "provider": "VNDB",
+        "externalId": "v932401",
+        "candidates": [
+          {
+            "id": "v932401",
+            "title": "Harbor Lights"
+          }
+        ]
+      },
+      "confidence": {
+        "title": 0.97
+      },
+      "review": {
+        "required": false
+      }
+    },
+    {
+      "id": "fixture2",
+      "title": "Harbor Lights alias",
+      "score": 85,
+      "personalTier": "A",
+      "lookup": {
+        "provider": "F95",
+        "externalId": "932401"
+      },
+      "review": {
+        "required": false
+      }
+    },
+    {
+      "id": "fixture3",
+      "title": "Unlinked candidate",
+      "lookup": {
+        "provider": "VNDB",
+        "externalId": "v932499"
+      },
+      "confidence": {
+        "title": 0.96
+      },
+      "review": {
+        "required": false
+      }
+    },
+    {
+      "id": "fixture4",
+      "title": "Conflicting guess",
+      "lookup": {
+        "provider": "VNDB",
+        "externalId": "v932401",
+        "candidates": [
+          {
+            "id": "v932401"
+          },
+          {
+            "id": "v932499"
+          }
+        ]
+      },
+      "confidence": {
+        "title": 0.4
+      },
+      "review": {
+        "required": true
+      }
+    },
+    {
+      "id": "fixture5",
+      "title": "Save-only fixture",
+      "lookup": {
+        "provider": "F95",
+        "externalId": "https://f95zone.to/threads/synthetic_local_only.999999/"
+      },
+      "local": {
+        "saveLocations": [
+          "C:\\SYNTHETIC_LOCAL_ONLY\\SaveOnly"
+        ]
+      },
+      "review": {
+        "required": false
+      }
+    }
+  ],
+  "review": {
+    "requiredCount": 1,
+    "items": [
+      {
+        "id": "fixture4",
+        "title": "Conflicting guess",
+        "path": "C:\\SYNTHETIC_LOCAL_ONLY\\Unresolved",
+        "reasons": [
+          "low-title-confidence"
+        ]
+      }
+    ]
+  },
+  "stats": {
+    "total": 5
+  }
+}

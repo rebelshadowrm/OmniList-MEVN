@@ -6,7 +6,9 @@ const UserModel = require('../../models/user/user')
 const authenticateToken = require('../../security/authenticateToken')
 const {normalizeFavoriteMedia, sameFavoriteMedia} = require('../../utils/catalogEntities')
 
+const {publicUserResult} = require('../../utils/gameVisibility')
 const router = express.Router()
+router.use((req, res, next) => { res.set('Cache-Control', 'private, no-store'); next() })
 
 function normalizeUsername(username) {
     return username?.trim()?.toLowerCase()
@@ -28,7 +30,7 @@ function daysRemaining(ms) {
 
 // Get Users
 router.get('/', authenticateToken, async (req, res) => {
-    res.send(await UserModel.find())
+    res.send(await Promise.all((await UserModel.find()).map(user => publicUserResult(req, user, {management: true}))))
 })
 
 // Get User by ID
@@ -36,7 +38,7 @@ router.get('/:id', authenticateToken, async (req, res) => {
     if(req?.params?.id !== undefined) {
         const user = await UserModel.findOne().where('_id').equals(req?.params?.id)
         if(user) {
-            res.status(200).send(user)
+            res.status(200).send(await publicUserResult(req, user))
         } else {
             res.sendStatus(400)
         }
@@ -50,7 +52,7 @@ router.get('/:id', authenticateToken, async (req, res) => {
 router.get('/username/:username', authenticateToken, async (req, res) => {
     const user = await UserModel.findOne({ userName: req.params.username })
     if(user) {
-        res.status(200).send(user)
+        res.status(200).send(await publicUserResult(req, user))
     } else {
         res.sendStatus(400)
     }
@@ -58,12 +60,15 @@ router.get('/username/:username', authenticateToken, async (req, res) => {
 
 // Update User
 router.put('/:id', authenticateToken, async (req, res) => {
+    const isOwner = req.user.user._id === req.params.id
+    const isModerator = ['ADMIN', 'MOD'].includes(req.user.user.role)
+    if (!isOwner && !isModerator) return res.sendStatus(403)
     if(req?.params?.id) {
         const user = await UserModel.findById(req?.params?.id)
         if(user) {
             let profileTheme
             let dashboardHome
-            if(req?.user?.user?._id === req?.params?.id) {
+            if(isOwner) {
                 if(req?.body?.userName) {
                     const nextUserName = normalizeUsername(req?.body?.userName)
                     if (!nextUserName || nextUserName.length < 3 || nextUserName.length > 30) {
@@ -116,7 +121,13 @@ router.put('/:id', authenticateToken, async (req, res) => {
                 }
                 user.userProfile.bio = req?.body?.bio ?? user.userProfile.bio
                 if(req?.body?.addFavorite) {
-                    const add = normalizeFavoriteMedia(req?.body?.addFavorite)
+                    let favorite = req.body.addFavorite
+                    const game = await require('../../services/gameCatalog').resolveGamePayload(favorite)
+                    if (game) {
+                        const detail = await require('../../services/gameCatalog').gameDetail(game._id, {refresh: false})
+                        favorite = {id: detail.id, catalogEntityId: detail.id, mediaType: 'GAME', source: 'OMNILIST', entityRef: detail.entityRef, title: detail.title, coverImage: {large: ''}}
+                    }
+                    const add = normalizeFavoriteMedia(favorite)
                     user.userProfile.favorites.mediaFavorites = user.userProfile.favorites.mediaFavorites ?? []
                     user.userProfile.favorites.animeFavorites = user.userProfile.favorites.animeFavorites ?? []
                     const mediaFavorites = user?.userProfile?.favorites?.mediaFavorites ?? []
@@ -185,7 +196,7 @@ router.put('/:id', authenticateToken, async (req, res) => {
             }
 
             const updatedUser = await UserModel.findById(user._id)
-            return res.status(200).send(updatedUser ?? user)
+            return res.status(200).send(await publicUserResult(req, updatedUser ?? user))
         } else {
             return res.sendStatus(400)
         }

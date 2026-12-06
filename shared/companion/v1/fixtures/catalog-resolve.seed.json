@@ -1,0 +1,39 @@
+{
+  "games": [
+    {
+      "_id": "665000000000000000000001",
+      "kind": "VN",
+      "title": "Harbor Lights",
+      "developer": "Fixture Studio",
+      "aliases": [
+        {
+          "title": "灯りの港",
+          "language": "ja"
+        }
+      ]
+    },
+    {
+      "_id": "665000000000000000000002",
+      "kind": "GAME",
+      "title": "Harbor Light",
+      "developer": "Other Studio"
+    }
+  ],
+  "sources": [
+    {
+      "entityId": "665000000000000000000001",
+      "provider": "F95",
+      "externalId": "932401"
+    },
+    {
+      "entityId": "665000000000000000000001",
+      "provider": "VNDB",
+      "externalId": "v932401"
+    },
+    {
+      "entityId": "665000000000000000000001",
+      "provider": "ITCHIO",
+      "externalId": "fixture-studio/harbor-light"
+    }
+  ]
+}

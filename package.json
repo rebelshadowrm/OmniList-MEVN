@@ -21,7 +21,10 @@
     "verify:parity": "npm run test:server && npm --prefix client run typecheck && npm --prefix client run build && npm --prefix nuxt-app run typecheck && npm --prefix nuxt-app run build && node scripts/verifyNuxtParity.js",
     "backfill:entity-ref": "node server/scripts/backfillEntityRefs.js",
     "backfill:entity-ref:apply": "node server/scripts/backfillEntityRefs.js --apply",
-    "heroku-postbuild": "npm --prefix client install --include=dev && npm --prefix client run build && rm -rf client/node_modules"
+    "heroku-postbuild": "npm --prefix client install --include=dev && npm --prefix client run build && rm -rf client/node_modules",
+    "worker:games": "node server/scripts/gameRefreshWorker.js",
+    "migrate:games": "node server/scripts/migrateGameEntities.js",
+    "personal": "node server/scripts/personalEnvironment.js"
   },
   "keywords": [],
   "author": "",
@@ -41,6 +44,7 @@
   },
   "devDependencies": {
     "concurrently": "^9.2.1",
+    "mongodb-memory-server-core": "^11.3.0",
     "nodemon": "^3.1.14"
   }
 }

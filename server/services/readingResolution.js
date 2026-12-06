@@ -1,0 +1,228 @@
+const {randomUUID} = require('node:crypto')
+const Catalog = require('./companionCatalog')
+const Connector = require('../providers/readingCatalog')
+const Item = require('../models/mediaListItem')
+const {canonicalEntityRef} = require('../utils/entityRef')
+const {ApiError,array,choice,invalid,shape} = require('../utils/companionInput')
+const {catalogTitleLimit,comics,publicText,sameTitle,serialComic,titleKey} = require('../utils/readingTitle')
+
+const tokens = new Map()
+const lifetime = 10*60_000
+const limit = 1024
+const providers = ['KITSU','MANGAUPDATES']
+const providerHosts = {KITSU:['kitsu.io'],MANGAUPDATES:['mangaupdates.com','www.mangaupdates.com','api.mangaupdates.com'],
+    MANGABAKA:['mangabaka.org'], ANILIST:['anilist.co']}
+const unavailable = new Set(['partial','unavailable','cooldown','blocked','rate_limited'])
+const nonLatin = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
+const changed = () => new ApiError(409,'reading_resolution_changed','Review the reading match again.')
+
+function request(value) {
+    const body=shape(value,['sourceKey','title','aliases','kind','creators','mixedScope','allowProviders'],'reading lookup')
+    if (typeof body.sourceKey!=='string'||!/^[a-f\d]{64}$/u.test(body.sourceKey)) invalid('reading source key')
+    for (const flag of ['mixedScope','allowProviders']) {
+        if (body[flag]!==undefined && typeof body[flag]!=='boolean') invalid(flag)
+    }
+    const title=publicText(body.title)
+    const aliases=body.aliases===undefined?[]:array(body.aliases,4,alias=>publicText(alias),'public aliases')
+    const keys=new Set([titleKey(title)])
+    return {sourceKey:body.sourceKey,title,aliases:aliases.filter(alias=>{
+        const key=titleKey(alias)
+        if (keys.has(key)) return false
+        keys.add(key)
+        return true
+    }),kind:body.kind===undefined?undefined:choice(body.kind,comics,'reading medium'),
+        creators:body.creators===undefined?[]:array(body.creators,8,name=>publicText(name,120),'public creator names'),
+        mixedScope:body.mixedScope===true,allowProviders:body.allowProviders===true}
+}
+
+function termsFor(terms) {
+    const explicit=terms.aliases.find(alias=>titleKey(alias)===titleKey(terms.title)+' the comic')
+    return {explicit,names:explicit?[explicit,...[terms.title,...terms.aliases].filter(name=>name!==explicit)]:[terms.title,...terms.aliases]}
+}
+
+function roles(value) {
+    const key = titleKey(value)
+    if (!key || key === 'contributor') return []
+    const words = key.split(' ')
+    const recognized = []
+    if (words.some(word => ['writer', 'author', 'story', 'script'].includes(word))) recognized.push('writer')
+    if (words.some(word => ['artist', 'illustrator', 'illustration', 'art'].includes(word))) recognized.push('artist')
+    return recognized.length ? recognized : [key]
+}
+
+function metadataMatch(rows, terms) {
+    const aliases = rows.filter(item => terms.aliases.some(alias => sameTitle(item, alias)))
+    const nameOnly = [], byRole = []
+    for (const item of rows) {
+        const details = item.publication?.editionDetails
+        const credits = item.creators?.length ? item.creators : details?.creatorCredits?.length
+            ? details.creatorCredits : (details?.creators ?? []).map(name => ({name}))
+        for (const input of terms.creators) {
+            const key = titleKey(input.name)
+            const expected = roles(input.role)
+            for (const credit of credits) {
+                if (key !== titleKey(credit.name)) continue
+                const assigned = roles(credit.role)
+                if (expected.length && assigned.length) {
+                    if (expected.some(role => assigned.includes(role))) byRole.push(item)
+                } else nameOnly.push(item)
+            }
+        }
+    }
+    const groups = [aliases, byRole.length ? byRole : nameOnly].filter(group => group.length)
+    const supported = groups.length ? rows.filter(item => groups.every(group => group.includes(item))) : []
+    if (supported.length === 1) return supported[0]
+    const synopsis = titleKey(terms.synopsis)
+    if (supported.length > 1 && synopsis.length >= 60) {
+        const exact = supported.filter(item => titleKey(item.synopsis ?? item.publication?.editionDetails?.description) === synopsis)
+        if (exact.length === 1) return exact[0]
+    }
+}
+
+function compare(rows,terms) {
+    if (terms.mixedScope) return {state:'private',reason:'mixed-source'}
+    if (!rows.length) return {state:'miss'}
+    if (rows.length===1) return {state:'single',item:rows[0]}
+    if (terms.rankMetadata) {
+        const item = metadataMatch(rows, terms)
+        return item ? {state:'single', item} : {state:'review', items:rows.slice(0, 4),
+            ...(rows.length > 4 && {reason:'more-candidates'})}
+    }
+    const creatorKeys=values=>new Set(values.flatMap(value=>{
+        const key=titleKey(value.name??value)
+        return [key,key.split(' ').reverse().join(' ')]
+    }).filter(Boolean))
+    const sourceCreators=creatorKeys(terms.creators)
+    const native=terms.aliases.filter(name=>nonLatin.test(name))
+    // Positive metadata can break a genuine tie. Missing fields don't count against a title.
+    const supported=rows.filter(item=>{
+        const creators=[...(item.publication?.editionDetails?.creators??[]),...(item.creators??[]).map(value=>value.name??value)]
+        return creators.some(name=>sourceCreators.has(titleKey(name))) && native.some(name=>sameTitle(item,name))
+    })
+    if (supported.length===1) return {state:'single',item:supported[0]}
+    return rows.length<=4?{state:'review',items:rows}:{state:'review',items:[],reason:'too-many'}
+}
+
+async function shared(owner,terms,session=null) {
+    const scope=termsFor(terms)
+    const collected=new Map()
+    for (const [index,term] of scope.names.entries()) {
+        const {matches,truncated}=await Catalog.searchSharedComics(term,session)
+        if (truncated) return {state:'review',items:[],reason:'incomplete',source:'omnilist'}
+        for (const item of matches) {
+            if (serialComic(item,terms.kind) && sameTitle(item,term) && (!scope.explicit||sameTitle(item,scope.explicit))) {
+                collected.set(item.id,item)
+            }
+        }
+        if (index===0 && collected.size) break
+    }
+    const rows=[...collected.values()]
+    if (rows.length>1&&!terms.mixedScope) {
+        const ids=rows.map(item=>item.id)
+        const tracked=await Item.find({user:owner,$or:[{catalogEntityId:{$in:ids}},{mediaIdentityId:{$in:ids}}]})
+            .select('catalogEntityId mediaIdentityId').session(session).lean()
+        const trackedIds=new Set(tracked.map(item=>String(item.catalogEntityId??item.mediaIdentityId)))
+        const owned=rows.filter(item=>trackedIds.has(item.id))
+        if (owned.length===1) return {state:'single',source:'omnilist',item:owned[0]}
+    }
+    return {...compare(rows,terms),source:'omnilist'}
+}
+
+function connectorIdentity(item) {
+    const hosts=providerHosts[item.provider]
+    if (!hosts || !serialComic(item) || !/^[1-9]\d{0,17}$/u.test(item.externalId)) return null
+    let reference
+    try {
+        const url=new URL(item.attribution?.url)
+        if (url.protocol!=='https:'||!hosts.includes(url.host)||url.username||url.password||url.search||url.hash) return null
+        reference={label:item.provider,url:url.href}
+    } catch { return null }
+    // Store only attributed connector metadata. Never persist reader or owner fields in a shared page.
+    try {
+        const creatorCredits = (item.creators ?? []).slice(0, 8).flatMap(creator => {
+            try {
+                const name = publicText(creator.name, 120)
+                const role = creator.role ? publicText(creator.role, 64) : undefined
+                return [{name, ...(role && {role})}]
+            } catch { return [] }
+        })
+        let description
+        try { if (item.synopsis) description = publicText(item.synopsis, 350) } catch { /* Optional source metadata. */ }
+        return {title:publicText(item.title, catalogTitleLimit),kind:item.kind,
+            aliases:(item.aliases??[]).slice(0,20).flatMap(alias=>{
+                try { return [{title:publicText(alias.title??alias, catalogTitleLimit),language:'und'}] } catch { return [] }
+            }),externalRefs:[canonicalEntityRef({provider:item.provider,domain:item.kind,externalId:item.externalId})],
+            publication:{references:[reference], ...(creatorCredits.length || description ? {editionDetails:{
+                ...(creatorCredits.length && {creatorCredits, creators:[...new Set(creatorCredits.map(({name}) => name))]}),
+                ...(description && {description}),
+            }} : {})}}
+    } catch { return null }
+}
+
+async function fallback(owner,terms) {
+    const scope=termsFor(terms)
+    for (const term of scope.names) {
+        // This is the entire outbound request. Aliases travel one at a time as public title queries.
+        const response=await Connector.lookupReadingProviders({title:term,providers})
+        if (unavailable.has(response.state)) return {state:'miss',reason:'provider-unavailable',source:'connector'}
+        const candidates=new Map()
+        for (const item of response.candidates??[]) {
+            if (!serialComic(item,terms.kind)||!sameTitle(item,term)||scope.explicit&&!sameTitle(item,scope.explicit)) continue
+            const identity=connectorIdentity(item)
+            if (!identity) continue
+            const matches=await Catalog.exact(null,{externalRefs:identity.externalRefs},null,true)
+            const [existing]=matches
+            if (matches.length>1 || existing && !serialComic(existing,terms.kind)) return {state:'review',items:[],source:'connector'}
+            const key=existing?String(existing._id):identity.externalRefs[0].key
+            if (!candidates.has(key)) candidates.set(key,{...item,identity,existing})
+        }
+        if (candidates.size) return {...compare([...candidates.values()],terms),source:'connector'}
+    }
+    return {state:'miss',source:'connector'}
+}
+
+const projected = item => ({title:item.title,kind:item.kind,...(item.id&&{id:item.id}),
+    ...(item.provider&&{provider:item.provider})})
+
+async function preview(owner,device,terms) {
+    let decision=await shared(owner,terms)
+    if (decision.state==='miss' && terms.allowProviders && !terms.mixedScope) decision=await fallback(owner,terms)
+    if (decision.state!=='single') {
+        return {state:decision.state,source:decision.source,reason:decision.reason,choices:(decision.items??[]).map(projected)}
+    }
+    const now=Date.now()
+    for (const [key,value] of tokens) if (value.expires<=now) tokens.delete(key)
+    if (tokens.size>=limit) tokens.delete(tokens.keys().next().value)
+    const token=randomUUID(), item=decision.item
+    tokens.set(token,{owner,device:String(device.id),terms,decision,expires:now+lifetime})
+    return {state:'single',source:decision.source,match:projected(item),resolution:token}
+}
+
+async function resolveForSave(owner,device,sourceKey,token,session) {
+    const reviewed=tokens.get(token)
+    if (!reviewed || reviewed.owner!==owner || reviewed.device!==String(device.id) ||
+        reviewed.terms.sourceKey!==sourceKey || reviewed.expires<=Date.now()) throw changed()
+    return resolveDecision(owner,reviewed.terms,reviewed.decision,session)
+}
+
+async function resolveDecision(owner,terms,decision,session) {
+    const current=await shared(owner,terms,session)
+    if (decision.source==='omnilist') {
+        if (current.state!=='single' || current.item.id!==decision.item.id || current.item.revision!==decision.item.revision) throw changed()
+        return Catalog.byId(null,current.item.id,session)
+    }
+    const {identity,existing}=decision.item
+    if (current.state!=='miss') {
+        const matches=await Catalog.exact(null,{externalRefs:identity.externalRefs},session,true)
+        if (current.state!=='single' || matches.length!==1 || String(matches[0]._id)!==current.item.id) throw changed()
+        if (existing && String(existing._id)!==current.item.id) throw changed()
+        return matches[0]
+    }
+    if (existing) {
+        const media=await Catalog.byId(null,existing._id,session)
+        if (!media || String(media._id)!==String(existing._id) || media.identityRevision!==existing.identityRevision) throw changed()
+    }
+    return Catalog.ensureProviderReading(identity,session)
+}
+
+module.exports={request,preview,resolveForSave,shared,termsFor,compare,connectorIdentity,resolveDecision}

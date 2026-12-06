@@ -1,0 +1,56 @@
+const express = require('express')
+const authenticateToken = require('../../security/authenticateToken')
+const companionAccount = require('../../security/companionAccount')
+const {createReadingBatchService} = require('../../services/readingBatch')
+const {decide, persist} = require('../../services/readingBatchCatalog')
+const {ApiError, id, invalid, key, shape} = require('../../utils/companionInput')
+const {request, sourceKey} = require('../../utils/readingBatchInput')
+
+const router = express.Router()
+const batches = createReadingBatchService({decide, persist})
+const owner = req => String(req.account._id)
+const device = req => ({id:req.companionSession._id, sessionVersion:req.user.sessionVersion})
+
+router.use((req, res, next) => {
+    res.set('Cache-Control', 'private, no-store')
+    res.set('Referrer-Policy', 'no-referrer')
+    next()
+}, authenticateToken.withCompanion, companionAccount, (req, res, next) => {
+    if (req.companionSession?.clientId !== 'omnilist-browser') {
+        throw new ApiError(403, 'insufficient_scope', 'An active OmniList Browser session is required')
+    }
+    next()
+}, express.json({limit:'4mb', inflate:false}))
+
+router.post('/', async (req, res) => {
+    if (!req.is('application/json')) throw new ApiError(415, 'unsupported_format', 'Send a JSON reading batch.')
+    const receipt = await batches.stage(owner(req), key(req.get('Idempotency-Key')), request(req.body))
+    res.location(req.baseUrl + '/' + receipt.batchId).status(202).json(receipt)
+})
+router.get('/:batchId', async (req, res) => {
+    const {offset = '0'} = req.query
+    if (typeof offset !== 'string' || !/^\d{1,4}$/.test(offset)) invalid('batch offset')
+    res.json(await batches.status(owner(req), id(req.params.batchId), Number(offset)))
+})
+router.post('/:batchId/process', async (req, res) => {
+    if (req.body !== undefined) shape(req.body, [], 'reading batch process request')
+    res.json(await batches.process(owner(req), device(req), id(req.params.batchId)))
+})
+router.get('/:batchId/sources/:sourceKey', async (req, res) => {
+    res.json(await batches.readSource(owner(req), id(req.params.batchId), sourceKey(req.params.sourceKey)))
+})
+router.post('/:batchId/review', async (req, res) => {
+    const body = shape(req.body, ['sourceKey', 'choiceId'], 'reading batch review')
+    res.json(await batches.review(owner(req), device(req), id(req.params.batchId), sourceKey(body.sourceKey), key(body.choiceId)))
+})
+router.use((req, res) => res.status(404).json({code:'not_found', message:'Reading batch endpoint not found'}))
+router.use((error, req, res, next) => {
+    if (error instanceof ApiError) return res.status(error.status).json({code:error.code, message:error.message, details:error.details})
+    if (error.type === 'entity.too.large') return res.status(413).json({code:'body_too_large', message:'Request body exceeds 4 MiB.'})
+    if (error.type === 'entity.parse.failed') return res.status(400).json({code:'invalid_request', message:'Invalid JSON body.'})
+    if (error.type === 'encoding.unsupported') return res.status(415).json({code:'unsupported_format', message:'Send uncompressed JSON.'})
+    console.error('Reading batch request failed:', error.name, error.code ?? '')
+    res.status(500).json({code:'internal_error', message:'Unable to process reading batch.'})
+})
+
+module.exports = router

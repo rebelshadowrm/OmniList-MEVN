@@ -1,76 +1,21 @@
 const express = require('express')
 const bcrypt = require('bcrypt')
 const jwt = require('jsonwebtoken')
+const {randomUUID} = require('node:crypto')
 const UserModel = require('../../models/user/user')
-const TokenModel = require('../../models/tokens')
 const PasswordResetTokenModel = require('../../models/passwordResetToken')
-const {generateAccessToken} = require('../../security/authenticateUser')
+const {generateAccessToken, readRefreshSession, revokeRefreshToken} = require('../../security/authenticateUser')
 const {clearRefreshCookie, readRefreshToken} = require('../../utils/authCookies')
 const authenticateToken = require('../../security/authenticateToken')
 
 const router = express.Router()
 
-async function sessionFromRefreshToken(refreshToken) {
-    if (!refreshToken) {
-        return null
-    }
+router.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next() })
 
-    const exists = await TokenModel.exists({refreshToken})
-
-    if (!exists) {
-        return null
-    }
-
-    return await new Promise((resolve) => {
-        jwt.verify(refreshToken, process.env.REFRESH_TOKEN_SECRET, async (err, payload) => {
-            if (err) {
-                resolve(null)
-                return
-            }
-
-            const userId = payload?.user?._id
-
-            if (!userId) {
-                resolve(null)
-                return
-            }
-
-            const user = await UserModel.findById(userId)
-
-            if (!user) {
-                resolve(null)
-                return
-            }
-
-            const authUser = {
-                _id: user._id,
-                userName: user.userName,
-                email: user.email,
-                status: user.status,
-                role: user.role,
-            }
-
-            resolve({
-                user,
-                accessToken: generateAccessToken(authUser),
-            })
-        })
-    })
-}
-
-router.get('/session', async (req, res) => {
-    const refreshToken = readRefreshToken(req)
-    const session = await sessionFromRefreshToken(refreshToken)
-
-    if (session?.user) {
-        return res.status(200).send({
-            user: session.user,
-            accessToken: session.accessToken,
-        })
-    }
-
-    const authHeader = req.headers.authorization
-    const token = authHeader && authHeader.split(' ')[1]
+router.get('/session', async (req, res, next) => {
+    const session = await readRefreshSession(readRefreshToken(req))
+    if (session) return res.json({user: session.user, accessToken: generateAccessToken(session.user, {websiteSessionId: session.sessionId})})
+    const token = authenticateToken.bearer(req)
 
     if (!token) {
         return res.status(200).send({
@@ -79,18 +24,15 @@ router.get('/session', async (req, res) => {
         })
     }
 
-    return authenticateToken(req, res, async () => {
-        const user = await UserModel.findById(req?.user?.user?._id)
-
-        return res.status(200).send({
-            user: user ?? null,
-            accessToken: token,
-        })
-    })
+    return authenticateToken(req, res, () => UserModel.findById(req.user.user._id)
+        .then(user => res.json({user: user ?? null, accessToken: user ? token : null})).catch(next))
 })
 
 router.post('/forgot-password', async (req, res) => {
-    const email = `${req.body?.email ?? ''}`.trim().toLowerCase()
+    if (process.env.OMNILIST_ENV === 'personal' || process.env.NODE_ENV !== 'dev' || process.env.OMNILIST_DEV_RESET_TOKENS !== '1') {
+        return res.status(503).json({message: 'Password reset delivery is unavailable'})
+    }
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : ''
 
     if (!email) {
         return res.status(400).send({message: 'Email is required'})
@@ -103,7 +45,7 @@ router.post('/forgot-password', async (req, res) => {
             userId: `${user._id}`,
             purpose: 'password-reset',
         }, process.env.REFRESH_TOKEN_SECRET, {
-            expiresIn: '1h',
+            expiresIn: '1h', jwtid: randomUUID(),
         })
 
         await PasswordResetTokenModel.deleteMany({user: user._id, usedAt: {$exists: false}})
@@ -117,9 +59,7 @@ router.post('/forgot-password', async (req, res) => {
             message: 'If an account exists for that email, a reset token has been issued.',
         }
 
-        if (process.env.NODE_ENV !== 'production') {
-            response.resetToken = resetToken
-        }
+        response.resetToken = resetToken
 
         return res.status(202).send(response)
     }
@@ -130,10 +70,9 @@ router.post('/forgot-password', async (req, res) => {
 })
 
 router.post('/reset-password', async (req, res) => {
-    const token = `${req.body?.token ?? ''}`.trim()
-    const password = `${req.body?.password ?? ''}`
-
-    if (!token || !password) {
+    const {token, password} = req.body ?? {}
+    if (typeof token !== 'string' || !token || token.length > 4096 || typeof password !== 'string'
+        || password.trim().length < 8 || Buffer.byteLength(password) > 72) {
         return res.status(400).send({message: 'Token and password are required'})
     }
 
@@ -150,36 +89,26 @@ router.post('/reset-password', async (req, res) => {
 
     let payload
     try {
-        payload = jwt.verify(token, process.env.REFRESH_TOKEN_SECRET)
+        payload = jwt.verify(token, process.env.REFRESH_TOKEN_SECRET, {algorithms: ['HS256']})
     } catch (err) {
         return res.status(400).send({message: 'Reset token is invalid or expired'})
     }
 
-    if (`${payload?.userId ?? ''}` !== `${resetToken.user}`) {
+    if (payload?.purpose !== 'password-reset' || payload.userId !== String(resetToken.user)) {
         return res.status(400).send({message: 'Reset token is invalid or expired'})
     }
 
-    const user = await UserModel.findById(resetToken.user)
-
-    if (!user) {
-        return res.status(400).send({message: 'Reset token is invalid or expired'})
-    }
-
-    user.password = await bcrypt.hash(password, 10)
-    await user.save()
-    resetToken.usedAt = new Date()
-    await resetToken.save()
+    const hash = await bcrypt.hash(password, 10)
+    const consumed = await PasswordResetTokenModel.updateOne({_id: resetToken._id, usedAt: {$exists: false}, expiresAt: {$gt: new Date()}},
+        {$set: {usedAt: new Date()}})
+    if (!consumed.modifiedCount) return res.status(400).json({message: 'Reset token is invalid or expired'})
+    await UserModel.updateOne({_id: resetToken.user}, {$set: {password: hash}, $inc: {sessionVersion: 1}})
 
     return res.status(200).send({message: 'Password reset successful'})
 })
 
 router.delete('/session', async (req, res) => {
-    const refreshToken = readRefreshToken(req)
-
-    if (refreshToken) {
-        await TokenModel.deleteOne({refreshToken})
-    }
-
+    await revokeRefreshToken(readRefreshToken(req))
     clearRefreshCookie(res)
     res.sendStatus(204)
 })

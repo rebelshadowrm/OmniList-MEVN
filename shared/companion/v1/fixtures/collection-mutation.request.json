@@ -1,0 +1,11 @@
+{
+  "type": "collection",
+  "baseRevision": 0,
+  "patch": {
+    "name": "Weeknight reading and games",
+    "mediaIds": [
+      "5f0000000000000000000001",
+      "5f0000000000000000000002"
+    ]
+  }
+}

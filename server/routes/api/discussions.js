@@ -1,5 +1,4 @@
 const express = require('express')
-const mongodb = require('mongodb')
 const dotenv = require("dotenv")
 dotenv.config()
 const DiscussionModel = require('../../models/discussion')
@@ -75,24 +74,32 @@ function mediaThreadQuery(mediaType, subjectId) {
 // Get Discussions
 router.get('/', authenticateToken, async (req, res) => {
     res.send(await DiscussionModel.find()
-        .populate('user')
-        .populate('comments.comment.user'))
+        .populate('user', 'userName img imgAlt role')
+        .populate('comments.comment.user', 'userName img imgAlt role'))
 })
 
 // Legacy anime route; prefer /media/:mediaType/:id.
 router.get('/anime/:id', async (req, res) => {
     res.send(await DiscussionModel
         .find(mediaThreadQuery('ANIME', req?.params?.id))
-        .populate('user')
-        .populate('comments.comment.user'))
+        .populate('user', 'userName img imgAlt role')
+        .populate('comments.comment.user', 'userName img imgAlt role'))
 })
 
 // Get discussion by media type
 router.get('/media/:mediaType/:id', async (req, res) => {
+    if (['GAME', 'VN', 'AVN'].includes(req.params.mediaType.toUpperCase())) {
+        try {
+            const game = await require('../../services/gameCatalog').resolveGamePayload({mediaType: req.params.mediaType, source: req.query.source ?? defaultSourceForMediaType(req.params.mediaType), sourceId: req.params.id})
+            req.params.mediaType = 'GAME'
+            req.params.id = String(game._id)
+        } catch (error) { return res.status(error.status ?? 500).json({message: error.status ? error.message : 'Unable to resolve game'}) }
+    }
+
     res.send(await DiscussionModel
         .find(mediaThreadQuery(req?.params?.mediaType, req?.params?.id))
-        .populate('user')
-        .populate('comments.comment.user'))
+        .populate('user', 'userName img imgAlt role')
+        .populate('comments.comment.user', 'userName img imgAlt role'))
 })
 
 // Get discussion by user
@@ -100,18 +107,18 @@ router.get('/user/:id', authenticateToken, async (req, res) => {
     res.send(await DiscussionModel
         .where('user')
         .equals(req?.params?.id)
-        .populate('user')
-        .populate('comments.comment.user'))
+        .populate('user', 'userName img imgAlt role')
+        .populate('comments.comment.user', 'userName img imgAlt role'))
 })
 
 router.get('/:id', async (req, res) => {
     res.send(await DiscussionModel.findById(req.params.id)
-        .populate('user')
-        .populate('comments.comment.user'))
+        .populate('user', 'userName img imgAlt role')
+        .populate('comments.comment.user', 'userName img imgAlt role'))
 })
 
 // Add Discussion
-router.post('/', authenticateToken, async (req, res) => {
+router.post('/', authenticateToken, require('../../security/gameSocialIdentity'), async (req, res) => {
     const entityRef = entityRefFromPayload(req.body, {
         source: req.body.source ?? req.body.entityRef?.provider ?? defaultSourceForMediaType(req.body.mediaType),
         mediaType: req.body.mediaType ?? req.body.entityRef?.domain,
@@ -121,7 +128,8 @@ router.post('/', authenticateToken, async (req, res) => {
     const source = normalizeSource(req.body.source ?? entityRef?.provider ?? defaultSourceForMediaType(mediaType))
     const subjectId = Number(req.body.subjectId ?? entityRef?.externalId)
     let discussion = await DiscussionModel.create({
-        user: req.body.user,
+        catalogEntityId: req.body.catalogEntityId,
+        user: req.user.user._id,
         title: req.body.title,
         subject: req.body.subject,
         subjectId: Number.isFinite(subjectId) ? subjectId : undefined,
@@ -129,109 +137,17 @@ router.post('/', authenticateToken, async (req, res) => {
         source,
         sourceId: req.body.sourceId ?? entityRef?.externalId ?? `${req.body.subjectId ?? ''}`,
         entityRef,
-        body: req.body.body,
-        comments: req.body.comments
+        body: req.body.body
     })
     if(discussion) {
-        discussion = await discussion.populate('user')
-        discussion = await discussion.populate('comments.comment.user')
+        discussion = await discussion.populate('user', 'userName img imgAlt role')
+        discussion = await discussion.populate('comments.comment.user', 'userName img imgAlt role')
         res.status(201).send(discussion)
     } else {
         res.sendStatus(400)
     }
 })
 
-// Update Discussion
-router.put('/:id', authenticateToken, async (req, res) => {
-    try {
-        const discussion = await DiscussionModel.findOne({_id: req.params.id})
-        discussion.title = req?.body?.title ?? discussion.title
-        discussion.body = req?.body?.body ?? discussion.body
-        discussion.flagged = req?.body?.flagged ?? discussion.flagged
-        discussion.suspended = req?.body?.suspended ?? discussion.suspended
-
-        const result = await discussion.save()
-        if(result) {
-            res.sendStatus(200)
-        } else {
-            res.sendStatus(400)
-        }
-    } catch(err) {
-        console.log(err.message)
-    }
-})
-
-// Delete Discussion
-router.delete('/:id', authenticateToken, async (req, res) => {
-    if(await DiscussionModel.deleteOne({ _id: req.params.id })) {
-        res.sendStatus(204)
-    } else {
-        res.sendStatus(400)
-    }
-})
-
-// Delete Comment
-router.delete('/comment/delete', authenticateToken, async (req, res) => {
-    try {
-        const discussion = await DiscussionModel.findOne({_id: req.body.discussionId})
-        let comments = discussion.comments
-        comments = comments.filter( ({_id}) => _id != req.body.commentId )
-        discussion.comments = comments
-        const result = await discussion.save()
-        if(result) {
-            res.sendStatus(204)
-        } else {
-            res.sendStatus(400)
-        }
-    } catch(err) {
-        console.log(err.message)
-    }
-})
-
-// Add Comment
-router.post('/comment/add', authenticateToken, async (req, res) => {
-    try {
-        let discussion = await DiscussionModel.findOne({_id: req.body.discussionId})
-        const comments = discussion.comments
-        const comment = {
-            comment: {
-                user: new mongodb.ObjectId(req.body.userId),
-                comment: req.body.comment
-            }
-        }
-        comments.push(comment)
-        const result = await discussion.save()
-        if(result) {
-            discussion = await discussion.populate('user')
-            discussion = await discussion.populate('comments.comment.user')
-            res.status(201).send(discussion)
-        } else {
-            res.sendStatus(400)
-        }
-    } catch(err) {
-        console.log(err.message)
-    }
-})
-
-// Update Comment
-router.put('/comment/update', authenticateToken, async (req, res) => {
-    try {
-        const discussion = await DiscussionModel.findOne({_id: req.body.discussionId})
-        const comments = discussion.comments
-        const comment = comments.find( ({_id}) => _id == req.body.commentId )
-        comment.comment.comment = req?.body?.comment ?? comment.comment.comment
-        comment.comment.suspended = req?.body?.suspended ?? comment.comment.suspended
-        comment.comment.flagged = req?.body?.flagged ?? comment.comment.flagged
-        discussion.comments = comments
-        const result = await discussion.save()
-        if(result) {
-            res.sendStatus(200)
-        } else {
-            res.sendStatus(400)
-        }
-    } catch(err) {
-        console.log(err.message)
-    }
-})
+require('../../security/threadWrites')(router, DiscussionModel, 'discussionId')
 
 module.exports = router

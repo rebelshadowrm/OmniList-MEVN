@@ -1,0 +1,2593 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "OmniList Companion API",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "/api"
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "paths": {
+    "/companion/catalog/resolve": {
+      "post": {
+        "operationId": "resolveGameCatalog",
+        "summary": "Resolve existing game identities from local catalog evidence",
+        "description": "Read-only and authenticated. Limit 24 KB. Request keys must be distinct. Provider pairs use IDs only. Send public title and developer hints. Requests never contact providers.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CatalogResolveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "One result per item, in request order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogResolveResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "503": {
+            "description": "Resolution exceeded its query budget",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/companion/v1/reading-inventory": {
+      "post": {
+        "operationId": "saveReadingInventory",
+        "summary": "Import explicitly reviewed owner-private reading observations",
+        "description": "Active Browser-device bearer required. See reading-inventory.md for field constraints and replay semantics.",
+        "parameters": [
+          {"name": "Idempotency-Key", "in": "header", "required": true, "schema": {"type": "string", "maxLength": 128}}
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {"application/json": {"schema": {
+            "type": "object", "additionalProperties": false, "required": ["confirmed", "rows"],
+            "properties": {
+              "confirmed": {"const": true},
+              "rows": {"type": "array", "minItems": 1, "maxItems": 50, "items": {"$ref": "#/components/schemas/ReadingInventorySource"}}
+            }
+          }}}
+        },
+        "responses": {
+          "200": {"description": "Tracking IDs, source keys, revisions and skip results"},
+          "400": {"$ref": "#/components/responses/Error400"},
+          "403": {"$ref": "#/components/responses/Error403"},
+          "409": {"$ref": "#/components/responses/Error409"}
+        }
+      }
+    },
+    "/companion/v1/reading-inventory/resolve": {
+      "post": {
+        "operationId": "resolveReadingInventory",
+        "summary": "Resolve a public reading title before private inventory confirmation",
+        "description": "Active Browser device and loopback reading pilot required. No catalog changes occur during preview.",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {
+          "type": "object", "additionalProperties": false, "required": ["sourceKey", "title"],
+          "properties": {
+            "sourceKey": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+            "title": {"type": "string", "maxLength": 180},
+            "aliases": {"type": "array", "maxItems": 4, "items": {"type": "string", "maxLength": 180}},
+            "kind": {"enum": ["MANGA", "MANHWA", "MANHUA", "WEBCOMIC"]},
+            "creators": {"type": "array", "maxItems": 8, "items": {"type": "string", "maxLength": 120}},
+            "mixedScope": {"type": "boolean"},
+            "allowProviders": {"type": "boolean"}
+          }
+        }}}},
+        "responses": {
+          "200": {"description": "Single, review, private or miss. A single response includes a short-lived resolution for save."},
+          "400": {"$ref": "#/components/responses/Error400"},
+          "403": {"$ref": "#/components/responses/Error403"},
+          "404": {"description": "Reading resolution pilot unavailable"}
+        }
+      }
+    },
+    "/companion/v1/reading-inventory/{id}": {
+      "get": {
+        "operationId": "readReadingInventory",
+        "summary": "Read private observations for an owned reading list item",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Id"}}],
+        "responses": {
+          "200": {"description": "Owner-private observations", "content": {"application/json": {"schema": {
+            "type": "object", "required": ["rows"], "properties": {
+              "rows": {"type": "array", "items": {"$ref": "#/components/schemas/ReadingInventorySource"}}
+            }
+          }}}},
+          "403": {"$ref": "#/components/responses/Error403"},
+          "404": {"description": "No recovery observations visible for this tracking ID"}
+        }
+      }
+    },
+    "/companion/v1/reading-resume/{id}": {
+      "get": {
+        "operationId": "readExactReadingResume",
+        "summary": "Read a current owner-private exact chapter link",
+        "description": "Active Browser-device bearer required. Reads only this account's existing tracking ID. Neither stale nor unconfigured states return a reader link.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Private reader resume state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "state",
+                    "sourceRevision",
+                    "resume"
+                  ],
+                  "properties": {
+                    "state": {
+                      "enum": [
+                        "exact",
+                        "stale",
+                        "unmatched"
+                      ]
+                    },
+                    "sourceRevision": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "resume": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "source",
+                            "chapter",
+                            "url"
+                          ],
+                          "properties": {
+                            "source": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "required": [
+                                "origin",
+                                "series",
+                                "pattern"
+                              ],
+                              "properties": {
+                                "origin": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 253
+                                },
+                                "series": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 180
+                                },
+                                "pattern": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 400
+                                }
+                              }
+                            },
+                            "chapter": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 64
+                            },
+                            "url": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 2048,
+                              "format": "uri"
+                            }
+                          }
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          }
+        }
+      },
+      "post": {
+        "operationId": "saveExactReadingResume",
+        "summary": "Explicitly save or remove a source-bound chapter link",
+        "description": "Active Browser-device bearer and per-item confirmation required. Uses current tracking and source revisions. Never changes reading progress. Accepts only a canonical same-origin HTTPS path without a query/hash.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "confirmed",
+                  "baseRevision",
+                  "sourceRevision",
+                  "resume"
+                ],
+                "properties": {
+                  "confirmed": {
+                    "type": "boolean",
+                    "const": true
+                  },
+                  "baseRevision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "sourceRevision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "resume": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "source",
+                          "chapter",
+                          "url"
+                        ],
+                        "properties": {
+                          "source": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "origin",
+                              "series",
+                              "pattern"
+                            ],
+                            "properties": {
+                              "origin": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 253
+                              },
+                              "series": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 180
+                              },
+                              "pattern": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 400
+                              }
+                            }
+                          },
+                          "chapter": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 64
+                          },
+                          "url": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 2048,
+                            "format": "uri"
+                          }
+                        }
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Opaque save receipt with no source metadata",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "type",
+                    "id",
+                    "revision",
+                    "sourceRevision"
+                  ],
+                  "properties": {
+                    "type": {
+                      "const": "tracking"
+                    },
+                    "id": {
+                      "$ref": "#/components/schemas/Id"
+                    },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "sourceRevision": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          }
+        }
+      }
+    },
+    "/companion/v1/catalog/reading-provider-candidates": {
+      "post": {
+        "operationId": "searchReadingProviderCandidates",
+        "summary": "Find public Kitsu and MangaUpdates edition candidates",
+        "description": "Explicit title-only external search. OmniList sends one public title to each selected fixed provider (Kitsu and MangaUpdates), not an account, source URL, or progress. No canonical writes or identity authority.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "title"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 180
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Attributed provider candidates, including partial/unavailable provider states",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "state",
+                    "candidates",
+                    "providers"
+                  ],
+                  "properties": {
+                    "state": {
+                      "enum": [
+                        "candidates",
+                        "unmatched",
+                        "partial",
+                        "unavailable"
+                      ]
+                    },
+                    "candidates": {
+                      "type": "array",
+                      "maxItems": 10,
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "provider",
+                          "externalId",
+                          "title",
+                          "reason"
+                        ],
+                        "properties": {
+                          "provider": {
+                            "enum": [
+                              "KITSU",
+                              "MANGAUPDATES"
+                            ]
+                          },
+                          "externalId": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "const": "provider_candidate"
+                          }
+                        }
+                      }
+                    },
+                    "providers": {
+                      "type": "array",
+                      "maxItems": 2,
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "provider",
+                          "state"
+                        ],
+                        "properties": {
+                          "provider": {
+                            "enum": [
+                              "KITSU",
+                              "MANGAUPDATES"
+                            ]
+                          },
+                          "state": {
+                            "type": "string"
+                          },
+                          "retryAfter": {
+                            "type": "number"
+                          },
+                          "cached": {
+                            "type": "boolean"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          }
+        }
+      }
+    },
+    "/companion/v1/catalog/reading-candidates": {
+      "post": {
+        "operationId": "findPublicReadingCandidates",
+        "summary": "Find shared reading editions by title or alias for manual review",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "title"
+                ],
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 500
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Title suggestions only; no account-private identities",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MatchResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          }
+        }
+      }
+    },
+    "/companion/v1/catalog/match": {
+      "post": {
+        "operationId": "matchMedia",
+        "summary": "Match IDs or find title and alias candidates",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MatchResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MatchRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/companion/v1/catalog/identities/{id}": {
+      "get": {
+        "operationId": "getIdentity",
+        "summary": "Get a visible media identity",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Identity"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Id"
+            }
+          }
+        ]
+      }
+    },
+    "/companion/v1/catalog/public/{id}": {
+      "get": {
+        "operationId": "getPublishedIdentity",
+        "summary": "Get a shared identity and publisher sources",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Identity"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Id"
+            }
+          }
+        ],
+        "security": []
+      }
+    },
+    "/companion/v1/imports": {
+      "post": {
+        "operationId": "importTracking",
+        "summary": "Apply an atomic batch of tracking upserts",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MutationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportRequest"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Key"
+            }
+          }
+        ]
+      }
+    },
+    "/companion/v1/mutations": {
+      "post": {
+        "operationId": "mutate",
+        "summary": "Change one tracking entry, collection, or media identity",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MutationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MutationRequest"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Key"
+            }
+          }
+        ]
+      }
+    },
+    "/companion/v1/sync": {
+      "get": {
+        "operationId": "getChanges",
+        "summary": "Read newer account records and tombstones",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 100
+            }
+          }
+        ]
+      }
+    },
+    "/companion/v1/export": {
+      "get": {
+        "operationId": "exportTracking",
+        "summary": "Download private tracking, collections and associated identities",
+        "description": "Accepts a signed-in website session or a legacy direct-login bearer. Linked companion sessions cannot export the full account.",
+        "security": [{"bearerAuth": []}, {"personalSession": []}, {"websiteSession": []}],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Export"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      }
+    },
+    "/login": {
+      "post": {
+        "operationId": "login",
+        "summary": "Create an account session",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "format": "email"
+                  },
+                  "password": {
+                    "type": "string",
+                    "format": "password"
+                  }
+                },
+                "required": ["email", "password"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "accessToken": {
+                      "type": "string"
+                    },
+                    "refreshToken": {
+                      "type": "string"
+                    },
+                    "user": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["_id", "userName", "email", "status", "role"],
+                      "properties": {
+                        "_id": {
+                          "$ref": "#/components/schemas/Id"
+                        },
+                        "userName": {
+                          "type": "string"
+                        },
+                        "email": {
+                          "type": "string",
+                          "format": "email"
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "role": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  },
+                  "required": ["accessToken", "user"]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid credentials"
+          }
+        },
+        "parameters": [
+          {
+            "name": "X-OmniList-Session",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "enum": ["cookie"]
+            },
+            "description": "Website clients can request an HttpOnly cookie instead of a refresh token in the body."
+          }
+        ]
+      }
+    },
+    "/refresh": {
+      "post": {
+        "operationId": "refresh",
+        "summary": "Renew the access token",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "refreshToken": {
+                    "type": "string"
+                  }
+                },
+                "required": ["refreshToken"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Access token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "accessToken": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["accessToken"]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing refresh token"
+          },
+          "403": {
+            "description": "Invalid or expired refresh token"
+          }
+        }
+      }
+    },
+    "/logout": {
+      "delete": {
+        "operationId": "logout",
+        "summary": "Revoke a refresh token or browser cookie",
+        "security": [],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "refreshToken": {
+                    "type": "string"
+                  }
+                },
+                "required": ["refreshToken"]
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Logged out"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      },
+      "personalSession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "omnilist_personal_refresh"
+      },
+      "websiteSession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "refresh_token"
+      }
+    },
+    "schemas": {
+      "ReadingInventorySource": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sourceKey", "title", "origin", "series", "observations"],
+        "properties": {
+          "sourceKey": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+          "mediaId": {"$ref": "#/components/schemas/Id"},
+          "resolution": {"type": "string", "format": "uuid", "description": "Short-lived owner-device resolution. Mutually exclusive with mediaId."},
+          "title": {"type": "string", "maxLength": 500},
+          "origin": {"type": "string", "format": "uri"},
+          "series": {"type": "string", "maxLength": 300},
+          "pattern": {"type": "string", "maxLength": 500},
+          "resumeChapter": {"type": "string", "maxLength": 64},
+          "observations": {"type": "array", "minItems": 1, "maxItems": 40, "items": {
+            "type": "object", "additionalProperties": false, "required": ["url", "availability"],
+            "properties": {
+              "url": {"type": "string", "format": "uri", "maxLength": 2048},
+              "alternateUrl": {"type": "string", "format": "uri", "maxLength": 2048},
+              "chapter": {"type": ["string", "null"], "maxLength": 64},
+              "episodeId": {"type": ["string", "null"], "maxLength": 64},
+              "displayChapter": {"type": ["string", "null"], "maxLength": 64},
+              "availability": {"enum": ["exact-verified", "replacement-review", "definite-missing", "inaccessible", "unchecked"]}
+            }
+          }}
+        }
+      },
+      "CatalogResolveRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogResolveItem"
+            },
+            "minItems": 1,
+            "maxItems": 25
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "CatalogResolveItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/CatalogResolveKey"
+          },
+          "provider": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 6,
+            "pattern": "^(?:[Ff]95|[Vv][Nn][Dd][Bb]|[Ii][Tt][Cc][Hh](?:[Ii][Oo])?|[Ss][Tt][Ee][Aa][Mm])$"
+          },
+          "providerId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 180,
+            "description": "Canonical F95 thread number, VNDB v-number, itch.io creator/project, or Steam app number."
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "developer": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "dependentRequired": {
+          "provider": [
+            "providerId"
+          ],
+          "providerId": [
+            "provider"
+          ]
+        },
+        "anyOf": [
+          {
+            "required": [
+              "provider",
+              "providerId"
+            ]
+          },
+          {
+            "required": [
+              "title"
+            ]
+          }
+        ]
+      },
+      "CatalogResolveKey": {
+        "type": "string",
+        "pattern": "^(?:[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}|game:itch:[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?/[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?)$"
+      },
+      "CatalogResolveResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogResolveResult"
+            },
+            "minItems": 1,
+            "maxItems": 25
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "CatalogResolveResult": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "$ref": "#/components/schemas/CatalogResolveKey"
+              },
+              "state": {
+                "const": "exact"
+              },
+              "omniListId": {
+                "$ref": "#/components/schemas/Id"
+              }
+            },
+            "required": [
+              "key",
+              "state",
+              "omniListId"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "$ref": "#/components/schemas/CatalogResolveKey"
+              },
+              "state": {
+                "const": "candidates"
+              },
+              "candidates": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/CatalogResolveCandidate"
+                },
+                "minItems": 1,
+                "maxItems": 8
+              }
+            },
+            "required": [
+              "key",
+              "state",
+              "candidates"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "$ref": "#/components/schemas/CatalogResolveKey"
+              },
+              "state": {
+                "const": "unmatched"
+              }
+            },
+            "required": [
+              "key",
+              "state"
+            ]
+          }
+        ]
+      },
+      "CatalogResolveCandidate": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "omniListId": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "developer": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "title",
+                "alias",
+                "title_variant",
+                "developer",
+                "provider_conflict"
+              ]
+            },
+            "minItems": 1,
+            "maxItems": 2
+          }
+        },
+        "required": [
+          "omniListId",
+          "reasons"
+        ]
+      },
+      "Id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 24,
+        "pattern": "^[a-fA-F0-9]{24}$"
+      },
+      "Revision": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991
+      },
+      "Key": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+      },
+      "Kind": {
+        "type": "string",
+        "enum": ["ANIME", "MANGA", "MANHWA", "MANHUA", "WEBCOMIC", "BOOK", "MOVIE", "TV", "GAME", "VN", "AVN"]
+      },
+      "ExternalRef": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "description": "Provider namespace. OMNILIST is reserved."
+          },
+          "domain": {
+            "$ref": "#/components/schemas/Kind"
+          },
+          "externalId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 180
+          }
+        },
+        "required": ["provider", "domain", "externalId"]
+      },
+      "Alias": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "language": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 35,
+            "description": "BCP 47 tag."
+          }
+        },
+        "required": ["title", "language"]
+      },
+      "Link": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "url": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "format": "uri",
+            "pattern": "^https?://",
+            "description": "HTTP(S) without embedded user credentials."
+          }
+        },
+        "required": ["label", "url"]
+      },
+      "ReleasePeriod": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "startDate": {
+            "type": "string",
+            "format": "date"
+          },
+          "endDate": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "afterChapter": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["startDate"]
+      },
+      "ReadingEditionDetails": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "creators": {"type": "array", "maxItems": 8, "items": {"type":"string", "maxLength":120}},
+          "country": {"type": "string", "pattern": "^[A-Z]{2}$"},
+          "description": {"type": "string", "maxLength": 350},
+          "chapterCount": {"type": "integer", "minimum": 1, "maximum": 100000},
+          "chapterCountBasis": {"type": "string", "enum": ["publisher-series-total"]}
+        }
+      },
+      "PublicationPatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": ["unknown", "announced", "releasing", "season_break", "hiatus", "completed", "cancelled"]
+          },
+          "seasonBreaks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReleasePeriod"
+            },
+            "maxItems": 30
+          },
+          "hiatuses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReleasePeriod"
+            },
+            "maxItems": 30
+          },
+          "editionDetails": {"$ref":"#/components/schemas/ReadingEditionDetails"},
+          "officialSources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Link"
+            },
+            "maxItems": 20
+          }
+        }
+      },
+      "Publication": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": ["unknown", "announced", "releasing", "season_break", "hiatus", "completed", "cancelled"]
+          },
+          "seasonBreaks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReleasePeriod"
+            },
+            "maxItems": 30
+          },
+          "hiatuses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReleasePeriod"
+            },
+            "maxItems": 30
+          },
+          "editionDetails": {"$ref":"#/components/schemas/ReadingEditionDetails"},
+          "officialSources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Link"
+            },
+            "maxItems": 20
+          }
+        },
+        "required": ["status", "seasonBreaks", "hiatuses", "officialSources"]
+      },
+      "MatchRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/Kind"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "externalRefs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExternalRef"
+            },
+            "maxItems": 20
+          },
+          "localKey": {
+            "$ref": "#/components/schemas/Key"
+          }
+        },
+        "description": "Provide an OmniList ID, local key, external references, or kind and title. Title matches are candidates."
+      },
+      "IdentityInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/Kind"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "developer": {
+            "anyOf": [{"type": "string", "minLength": 1, "maxLength": 160}, {"type": "null"}]
+          },
+          "externalRefs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExternalRef"
+            },
+            "maxItems": 20
+          },
+          "localKey": {
+            "$ref": "#/components/schemas/Key"
+          },
+          "aliases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Alias"
+            },
+            "maxItems": 30
+          },
+          "shared": {
+            "type": "boolean"
+          },
+          "publication": {
+            "$ref": "#/components/schemas/PublicationPatch"
+          }
+        },
+        "description": "On create supply kind and title. Provisional creates require a local key or external references. Supply id for update. Shared publication data requires administrator authority."
+      },
+      "Identity": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/Kind"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "developer": {"type": "string", "minLength": 1, "maxLength": 160},
+          "aliases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Alias"
+            },
+            "maxItems": 30
+          },
+          "externalRefs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExternalRef"
+            }
+          },
+          "provisional": {
+            "type": "boolean"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "classifications": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["VN", "AVN"]
+            }
+          },
+          "publication": {
+            "$ref": "#/components/schemas/Publication"
+          }
+        },
+        "required": ["id", "kind", "title", "aliases", "externalRefs", "provisional", "revision", "classifications", "publication"]
+      },
+      "MatchResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "enum": ["exact", "candidates", "unmatched", "conflict"]
+          },
+          "matches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Identity"
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": ["outcome", "matches", "truncated"]
+      },
+      "Monitoring": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "releases": {
+            "type": "boolean"
+          },
+          "versions": {
+            "type": "boolean"
+          }
+        },
+        "required": ["releases", "versions"]
+      },
+      "PlayedVersion": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "value": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "platform": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "channel": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "required": ["value"]
+      },
+      "TrackingPatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": ["planning", "watching", "reading", "playing", "completed", "paused", "dropped", "on-hold", "repeating"]
+          },
+          "rating": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 10
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1000000000
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "progressTotal": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1000000000
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "progressUnit": {
+            "type": "string",
+            "enum": ["episodes", "chapters", "books", "movie", "percent"]
+          },
+          "completedChapter": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resumeChapter": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lastPlayedVersion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlayedVersion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lastSavedVersion": {
+            "description": "Version metadata for the last save. File paths and save bytes are excluded.",
+            "anyOf": [{"$ref": "#/components/schemas/PlayedVersion"}, {"type": "null"}]
+          },
+          "notes": {
+            "description": "Explicit private progress note. Null clears the note. URLs and local paths are excluded.",
+            "anyOf": [{"type": "string", "maxLength": 10000}, {"type": "null"}]
+          },
+          "following": {
+            "type": "boolean"
+          },
+          "monitoring": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Monitoring"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "readingSources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Link"
+            },
+            "maxItems": 20
+          }
+        }
+      },
+      "Tracking": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "rating": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "progressTotal": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "progressUnit": {
+            "type": "string"
+          },
+          "completedChapter": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "resumeChapter": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lastPlayedVersion": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "value": {
+                    "type": "string"
+                  },
+                  "platform": {
+                    "type": "string"
+                  },
+                  "channel": {
+                    "type": "string"
+                  },
+                  "sourceRecordId": {
+                    "$ref": "#/components/schemas/Id"
+                  }
+                },
+                "required": ["value"]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lastSavedVersion": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "value": {"type": "string"},
+              "platform": {"type": "string"},
+              "channel": {"type": "string"},
+              "sourceRecordId": {"$ref": "#/components/schemas/Id"}
+            },
+            "required": ["value"]
+          },
+          "following": {
+            "type": "boolean"
+          },
+          "monitoring": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Monitoring"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "readingSources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Link"
+            },
+            "maxItems": 20
+          },
+          "media": {
+            "$ref": "#/components/schemas/Identity"
+          },
+          "notes": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "personalTags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "installedVersion": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "value": {
+                    "type": "string"
+                  },
+                  "platform": {
+                    "type": "string"
+                  },
+                  "channel": {
+                    "type": "string"
+                  },
+                  "sourceRecordId": {
+                    "$ref": "#/components/schemas/Id"
+                  }
+                },
+                "required": ["value"]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["status", "rating", "progress", "progressTotal", "progressUnit", "completedChapter", "resumeChapter", "lastPlayedVersion", "following", "monitoring", "readingSources", "media", "notes", "personalTags", "installedVersion"]
+      },
+      "CollectionPatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "mediaIds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Id"
+            },
+            "maxItems": 500
+          }
+        }
+      },
+      "Collection": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "mediaIds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Id"
+            },
+            "maxItems": 500
+          }
+        },
+        "required": ["name", "mediaIds"]
+      },
+      "ImportRow": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "media": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/Id"
+              },
+              "kind": {
+                "$ref": "#/components/schemas/Kind"
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500
+              },
+              "developer": {
+                "anyOf": [{"type": "string", "minLength": 1, "maxLength": 160}, {"type": "null"}]
+              },
+              "externalRefs": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/ExternalRef"
+                },
+                "maxItems": 20
+              },
+              "localKey": {
+                "$ref": "#/components/schemas/Key"
+              },
+              "aliases": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Alias"
+                },
+                "maxItems": 30
+              }
+            }
+          },
+          "baseRevision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "patch": {
+            "$ref": "#/components/schemas/TrackingPatch"
+          }
+        },
+        "required": ["media", "baseRevision"]
+      },
+      "ImportRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "existing": {
+            "type": "string",
+            "enum": ["conflict", "skip"]
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportRow"
+            },
+            "maxItems": 100,
+            "minItems": 1
+          }
+        },
+        "required": ["rows"]
+      },
+      "MutationRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "identity"
+              },
+              "baseRevision": {
+                "$ref": "#/components/schemas/Revision"
+              },
+              "media": {
+                "$ref": "#/components/schemas/IdentityInput"
+              }
+            },
+            "required": ["type", "baseRevision", "media"]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "tracking"
+              },
+              "id": {
+                "$ref": "#/components/schemas/Id"
+              },
+              "baseRevision": {
+                "$ref": "#/components/schemas/Revision"
+              },
+              "patch": {
+                "$ref": "#/components/schemas/TrackingPatch"
+              },
+              "mediaId": {
+                "$ref": "#/components/schemas/Id"
+              }
+            },
+            "required": ["type", "id", "baseRevision"],
+            "anyOf": [
+              {
+                "required": ["patch"]
+              },
+              {
+                "required": ["mediaId"]
+              }
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "collection"
+              },
+              "id": {
+                "$ref": "#/components/schemas/Id"
+              },
+              "baseRevision": {
+                "$ref": "#/components/schemas/Revision"
+              },
+              "patch": {
+                "$ref": "#/components/schemas/CollectionPatch"
+              }
+            },
+            "required": ["type", "baseRevision", "patch"]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["collection", "tracking"]
+              },
+              "id": {
+                "$ref": "#/components/schemas/Id"
+              },
+              "baseRevision": {
+                "$ref": "#/components/schemas/Revision"
+              },
+              "delete": {
+                "const": true
+              }
+            },
+            "required": ["type", "id", "baseRevision", "delete"]
+          }
+        ]
+      },
+      "MutationResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["tracking", "collection", "identity"]
+          },
+          "id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "row": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 99
+          },
+          "skipped": {
+            "type": "boolean"
+          }
+        },
+        "required": ["type", "id", "revision"]
+      },
+      "MutationResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MutationResult"
+            }
+          }
+        },
+        "required": ["results"]
+      },
+      "TrackingChange": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "const": "tracking"
+          },
+          "id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "deleted": {
+            "const": false
+          },
+          "value": {
+            "$ref": "#/components/schemas/Tracking"
+          }
+        },
+        "required": ["type", "id", "revision", "deleted", "value"]
+      },
+      "CollectionChange": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "const": "collection"
+          },
+          "id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "deleted": {
+            "const": false
+          },
+          "value": {
+            "$ref": "#/components/schemas/Collection"
+          }
+        },
+        "required": ["type", "id", "revision", "deleted", "value"]
+      },
+      "IdentityChange": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "const": "identity"
+          },
+          "id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "deleted": {
+            "const": false
+          },
+          "value": {
+            "$ref": "#/components/schemas/Identity"
+          }
+        },
+        "required": ["type", "id", "revision", "deleted", "value"]
+      },
+      "Change": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/TrackingChange"
+          },
+          {
+            "$ref": "#/components/schemas/CollectionChange"
+          },
+          {
+            "$ref": "#/components/schemas/IdentityChange"
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "tracking"
+              },
+              "id": {
+                "$ref": "#/components/schemas/Id"
+              },
+              "revision": {
+                "$ref": "#/components/schemas/Revision"
+              },
+              "deleted": {
+                "const": true
+              },
+              "value": {
+                "type": "null"
+              }
+            },
+            "required": ["type", "id", "revision", "deleted", "value"]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "collection"
+              },
+              "id": {
+                "$ref": "#/components/schemas/Id"
+              },
+              "revision": {
+                "$ref": "#/components/schemas/Revision"
+              },
+              "deleted": {
+                "const": true
+              },
+              "value": {
+                "type": "null"
+              }
+            },
+            "required": ["type", "id", "revision", "deleted", "value"]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "type": {
+                "const": "identity"
+              },
+              "id": {
+                "$ref": "#/components/schemas/Id"
+              },
+              "revision": {
+                "$ref": "#/components/schemas/Revision"
+              },
+              "deleted": {
+                "const": true
+              },
+              "value": {
+                "type": "null"
+              }
+            },
+            "required": ["type", "id", "revision", "deleted", "value"]
+          }
+        ]
+      },
+      "SyncPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Change"
+            },
+            "maxItems": 200
+          },
+          "cursor": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "hasMore": {
+            "type": "boolean"
+          }
+        },
+        "required": ["changes", "cursor", "hasMore"]
+      },
+      "Export": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "const": "omnilist-companion"
+          },
+          "version": {
+            "const": 1
+          },
+          "exportedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "cursor": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "tracking": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrackingChange"
+            }
+          },
+          "collections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CollectionChange"
+            }
+          },
+          "identities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Identity"
+            }
+          }
+        },
+        "required": ["format", "version", "exportedAt", "cursor", "tracking", "collections", "identities"]
+      },
+      "Error": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "details": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "row": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "resourceId": {
+                "$ref": "#/components/schemas/Id"
+              },
+              "resourceIds": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Id"
+                }
+              },
+              "mediaId": {
+                "$ref": "#/components/schemas/Id"
+              },
+              "mediaIds": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Id"
+                }
+              }
+            }
+          }
+        },
+        "required": ["code", "message"]
+      }
+    },
+    "responses": {
+      "Error400": {
+        "description": "Invalid request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error401": {
+        "description": "Bearer access token required",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error403": {
+        "description": "Invalid session or insufficient authority",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error404": {
+        "description": "Resource unavailable",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error409": {
+        "description": "Conflict",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error413": {
+        "description": "Request body exceeds 512 KB",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error500": {
+        "description": "Server error",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Error503": {
+        "description": "Replica-set transactions unavailable",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
+    }
+  }
+}

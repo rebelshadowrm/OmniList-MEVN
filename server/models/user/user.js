@@ -23,7 +23,9 @@ const userSchema = new mongoose.Schema({
     password: {
         type: String,
         required: true,
+        select: false,
     },
+    sessionVersion: {type: Number, default: 0},
     firstName: {
         type: String,
         required: false,
@@ -85,7 +87,12 @@ const userSchema = new mongoose.Schema({
         default: () => ({})
     }
 }, {
-    collection: 'users'
+    collection: 'users',
+    toJSON: {transform(doc, value) {
+        delete value.password
+        delete value.sessionVersion
+        return value
+    }},
 })
  userSchema.plugin(timestamp)
 

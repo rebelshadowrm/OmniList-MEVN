@@ -1,0 +1,33 @@
+{
+  "format": "omnilist.game-discovery",
+  "version": 1,
+  "exportedAt": "2026-11-24T20:00:00.000Z",
+  "records": [
+    {
+      "id": "e1d0145b-4102-4e12-9b96-878006d3af12",
+      "title": "Harbor Lights",
+      "aliases": [
+        "灯りの港"
+      ],
+      "sources": [
+        {
+          "provider": "F95",
+          "externalId": "932401"
+        }
+      ],
+      "discoveredAt": "2026-11-24T19:50:00.000Z"
+    },
+    {
+      "id": "7a106c4e-a63f-4769-9355-3be54d615cab",
+      "title": "Harbor Lights",
+      "aliases": [],
+      "sources": [
+        {
+          "provider": "ITCHIO",
+          "externalId": "fixture-studio/harbor-light"
+        }
+      ],
+      "discoveredAt": "2026-11-24T19:55:00.000Z"
+    }
+  ]
+}

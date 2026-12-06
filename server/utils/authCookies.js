@@ -1,4 +1,5 @@
 const REFRESH_COOKIE_NAME = 'refresh_token'
+const cookieName = () => process.env.OMNILIST_ENV === 'personal' ? 'omnilist_personal_refresh' : REFRESH_COOKIE_NAME
 
 function cookieOptions() {
     const isProduction = process.env.NODE_ENV === 'production'
@@ -6,25 +7,27 @@ function cookieOptions() {
     return {
         httpOnly: true,
         sameSite: 'lax',
-        secure: isProduction,
+        secure: isProduction && process.env.OMNILIST_ENV !== 'personal',
         path: '/',
         maxAge: 1000 * 60 * 60 * 24 * 30,
     }
 }
 
 function readRefreshToken(req) {
-    return req?.cookies?.[REFRESH_COOKIE_NAME]
+    return readWebsiteRefreshToken(req)
         ?? req?.body?.token
         ?? req?.body?.refreshToken
         ?? null
 }
 
+const readWebsiteRefreshToken = req => req?.cookies?.[cookieName()] ?? null
+
 function setRefreshCookie(res, refreshToken) {
-    res.cookie(REFRESH_COOKIE_NAME, refreshToken, cookieOptions())
+    res.cookie(cookieName(), refreshToken, cookieOptions())
 }
 
 function clearRefreshCookie(res) {
-    res.clearCookie(REFRESH_COOKIE_NAME, {
+    res.clearCookie(cookieName(), {
         ...cookieOptions(),
         maxAge: undefined,
     })
@@ -35,5 +38,6 @@ module.exports = {
     clearRefreshCookie,
     cookieOptions,
     readRefreshToken,
+    readWebsiteRefreshToken,
     setRefreshCookie,
 }

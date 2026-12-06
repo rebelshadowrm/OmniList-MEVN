@@ -1,46 +1,40 @@
 const express = require('express')
 const bcrypt = require('bcrypt')
-const dotenv = require("dotenv")
-dotenv.config()
-const UserModel = require("../../models/user/user");
+const {randomBytes} = require('node:crypto')
+const validator = require('validator').default
+const UserModel = require('../../models/user/user')
 
 const router = express.Router()
 
-//create validation?
-
 router.post('/', async (req, res) => {
+    res.set('Cache-Control', 'no-store')
     try {
-        if (!req.body?.email || !req.body?.password) {
-            return res.status(400).send('Email and password are required')
+        const {email: suppliedEmail, password, username = '', firstName, lastName} = req.body ?? {}
+        const email = typeof suppliedEmail === 'string' ? suppliedEmail.trim().toLowerCase() : ''
+        if (email.length > 254 || !validator.isEmail(email)) return res.status(400).send('Enter a valid email address')
+        if (typeof password !== 'string' || password.trim().length < 8 || Buffer.byteLength(password) > 72) {
+            return res.status(400).send('Use a password of at least 8 characters and at most 72 UTF-8 bytes')
         }
-
-        const emailExist = await UserModel.find({email: req.body.email})
-        if(emailExist.length > 0) { return res.status(422).send('Email exists')}
-        const hashedPassword = await bcrypt.hash(req.body.password, 10)
-        const usernameEmpty = req.body?.username?.trim() ?? ''
-        if(usernameEmpty !== '') {
-            const userExist = await UserModel.find({userName: usernameEmpty})
-            if(userExist.length > 0) { return res.status(409).send('Username exists')}
+        const requestedName = typeof username === 'string' ? username.trim().toLowerCase() : null
+        if (requestedName === null || (requestedName && !/^[a-z\d._-]{1,48}$/.test(requestedName))) {
+            return res.status(400).send('Use up to 48 letters, numbers, periods, underscores, or hyphens for the username')
         }
-        let username = usernameEmpty === '' ? req.body.email.split('@')[0] : usernameEmpty
-        const usernameExist = await UserModel.find({userName: username})
-        if(usernameExist.length > 0) {
-            const newUsername = `${username}${Math.random() * 99 + 1}`
-            const usernameExist = await UserModel.find({userName: newUsername})
-            if(usernameExist.length > 0) { return res.status(409).send('Username exists')}
-            username = newUsername
+        if ([firstName, lastName].some(name => name !== undefined && (typeof name !== 'string' || name.length > 100))) {
+            return res.status(400).send('Names can contain up to 100 characters')
         }
-        const setUsername = username
+        if (await UserModel.exists({email})) return res.status(422).send('Email exists')
+        let userName = requestedName || email.split('@')[0].replace(/[^a-z\d._-]+/g, '-').slice(0, 40)
+        if (await UserModel.exists({userName})) {
+            if (requestedName) return res.status(409).send('Username exists')
+            userName += '-' + randomBytes(3).toString('hex')
+        }
         const user = await UserModel.create({
-            userName: setUsername,
-            password: hashedPassword,
-            firstName: req.body.firstName,
-            lastName: req.body.lastName,
-            email: req.body.email
+            userName, password: await bcrypt.hash(password, 10), firstName, lastName, email,
         })
         res.status(201).send(user)
     } catch(err) {
-        res.status(400).send(err.message)
+        if (err.code === 11000) return res.status(409).send('Account already exists')
+        res.status(400).send('Unable to register account')
     }
 })
 

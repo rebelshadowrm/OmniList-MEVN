@@ -8,6 +8,15 @@ const {
     normalizeFavoriteMedia,
 } = require('../utils/catalogEntities')
 
+test('internal game identity survives legacy numeric IDs and VN/AVN classification', () => {
+    const id = '123456789012345678901234'
+    const vn = {catalogEntityId: id, mediaId: 17, mediaType: 'VN', source: 'VNDB', subjectId: 17}
+    const avn = {catalogEntityId: id, mediaType: 'AVN', source: 'F95', sourceId: '294820'}
+    assert.equal(canonicalMediaEntityRef(vn).key, `OMNILIST:GAME:${id}`)
+    assert.equal(mergeFavoriteMediaCollections([vn], [avn]).length, 1)
+    assert.equal(normalizeFavoriteMedia(vn).mediaType, 'GAME')
+})
+
 test('canonicalMediaEntityRef derives provider/domain/id for books', () => {
     const entityRef = canonicalMediaEntityRef({
         mediaType: 'book',

@@ -1,0 +1,27 @@
+{
+  "existing": "skip",
+  "rows": [
+    {
+      "media": {
+        "externalRefs": [
+          {
+            "provider": "F95",
+            "domain": "GAME",
+            "externalId": "294820"
+          }
+        ]
+      },
+      "baseRevision": 0,
+      "patch": {
+        "rating": 8,
+        "status": "playing",
+        "progress": 45,
+        "notes": "Finished chapter two",
+        "following": true,
+        "lastPlayedVersion": {
+          "value": "1.2"
+        }
+      }
+    }
+  ]
+}

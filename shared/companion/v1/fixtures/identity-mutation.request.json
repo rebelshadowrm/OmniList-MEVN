@@ -1,0 +1,17 @@
+{
+  "type": "identity",
+  "baseRevision": 1,
+  "media": {
+    "id": "5f0000000000000000000001",
+    "publication": {
+      "status": "season_break",
+      "seasonBreaks": [
+        {
+          "startDate": "2026-08-01",
+          "endDate": null,
+          "afterChapter": "23.5"
+        }
+      ]
+    }
+  }
+}

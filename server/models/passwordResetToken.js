@@ -15,7 +15,6 @@ const passwordResetTokenSchema = new mongoose.Schema({
     expiresAt: {
         type: Date,
         required: true,
-        index: true,
     },
     usedAt: {
         type: Date,
@@ -29,8 +28,6 @@ const passwordResetTokenSchema = new mongoose.Schema({
 }, {
     collection: 'passwordResetTokens',
 })
-
-passwordResetTokenSchema.index({expiresAt: 1}, {expireAfterSeconds: 0})
 
 passwordResetTokenSchema.statics.hashToken = function hashToken(token) {
     return crypto.createHash('sha256').update(`${token}`).digest('hex')

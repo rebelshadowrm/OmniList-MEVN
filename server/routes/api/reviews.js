@@ -1,5 +1,4 @@
 const express = require('express')
-const mongodb = require('mongodb')
 const dotenv = require("dotenv")
 dotenv.config()
 const ReviewModel = require('../../models/review')
@@ -74,24 +73,32 @@ function mediaThreadQuery(mediaType, subjectId) {
 // Get Reviews
 router.get('/', authenticateToken, async (req, res) => {
     res.send(await ReviewModel.find()
-        .populate('user')
-        .populate('comments.comment.user'))
+        .populate('user', 'userName img imgAlt role')
+        .populate('comments.comment.user', 'userName img imgAlt role'))
 })
 
 // Legacy anime route; prefer /media/:mediaType/:id.
 router.get('/anime/:id', async (req, res) => {
     res.send(await ReviewModel
         .find(mediaThreadQuery('ANIME', req?.params?.id))
-        .populate('user')
-        .populate('comments.comment.user'))
+        .populate('user', 'userName img imgAlt role')
+        .populate('comments.comment.user', 'userName img imgAlt role'))
 })
 
 // Get reviews by media type
 router.get('/media/:mediaType/:id', async (req, res) => {
+    if (['GAME', 'VN', 'AVN'].includes(req.params.mediaType.toUpperCase())) {
+        try {
+            const game = await require('../../services/gameCatalog').resolveGamePayload({mediaType: req.params.mediaType, source: req.query.source ?? defaultSourceForMediaType(req.params.mediaType), sourceId: req.params.id})
+            req.params.mediaType = 'GAME'
+            req.params.id = String(game._id)
+        } catch (error) { return res.status(error.status ?? 500).json({message: error.status ? error.message : 'Unable to resolve game'}) }
+    }
+
     res.send(await ReviewModel
         .find(mediaThreadQuery(req?.params?.mediaType, req?.params?.id))
-        .populate('user')
-        .populate('comments.comment.user'))
+        .populate('user', 'userName img imgAlt role')
+        .populate('comments.comment.user', 'userName img imgAlt role'))
 })
 
 // Get reviews by user
@@ -99,18 +106,18 @@ router.get('/user/:id', authenticateToken, async (req, res) => {
     res.send(await ReviewModel
         .where('user')
         .equals(req?.params?.id)
-        .populate('user')
-        .populate('comments.comment.user'))
+        .populate('user', 'userName img imgAlt role')
+        .populate('comments.comment.user', 'userName img imgAlt role'))
 })
 
 router.get('/:id', async (req, res) => {
     res.send(await ReviewModel.findById(req.params.id)
-        .populate('user')
-        .populate('comments.comment.user'))
+        .populate('user', 'userName img imgAlt role')
+        .populate('comments.comment.user', 'userName img imgAlt role'))
 })
 
 // Add review
-router.post('/', authenticateToken, async (req, res) => {
+router.post('/', authenticateToken, require('../../security/gameSocialIdentity'), async (req, res) => {
     const entityRef = entityRefFromPayload(req.body, {
         source: req.body.source ?? req.body.entityRef?.provider ?? defaultSourceForMediaType(req.body.mediaType),
         mediaType: req.body.mediaType ?? req.body.entityRef?.domain,
@@ -120,7 +127,8 @@ router.post('/', authenticateToken, async (req, res) => {
     const source = normalizeSource(req.body.source ?? entityRef?.provider ?? defaultSourceForMediaType(mediaType))
     const subjectId = Number(req.body.subjectId ?? entityRef?.externalId)
     let review = await ReviewModel.create({
-        user: req.body.user,
+        catalogEntityId: req.body.catalogEntityId,
+        user: req.user.user._id,
         title: req.body.title,
         subject: req.body.subject,
         subjectId: Number.isFinite(subjectId) ? subjectId : undefined,
@@ -128,108 +136,17 @@ router.post('/', authenticateToken, async (req, res) => {
         source,
         sourceId: req.body.sourceId ?? entityRef?.externalId ?? `${req.body.subjectId ?? ''}`,
         entityRef,
-        body: req.body.body,
-        comments: req.body.comments
+        body: req.body.body
     })
     if(review) {
-        review = await review.populate('user')
-        review = await review.populate('comments.comment.user')
+        review = await review.populate('user', 'userName img imgAlt role')
+        review = await review.populate('comments.comment.user', 'userName img imgAlt role')
         res.status(201).send(review)
     } else {
         res.sendStatus(400)
     }
 })
 
-// Update Review
-router.put('/:id', authenticateToken, async (req, res) => {
-    try {
-        const review = await ReviewModel.findOne({_id: req.params.id})
-        review.title = req?.body?.title ?? review.title
-        review.body = req?.body?.body ?? review.body
-        review.flagged = req?.body?.flagged ?? review.flagged
-        review.suspended = req?.body?.suspended ?? review.suspended
-        const result = await review.save()
-        if(result) {
-            res.sendStatus(200)
-        } else {
-            res.sendStatus(400)
-        }
-    } catch(err) {
-        console.log(err.message)
-    }
-})
-
-// Delete Review
-router.delete('/:id', authenticateToken, async (req, res) => {
-    if(await ReviewModel.deleteOne({ _id: req.params.id })) {
-        res.sendStatus(204)
-    } else {
-        res.sendStatus(400)
-    }
-})
-
-// Delete Comment
-router.delete('/comment/delete', authenticateToken, async (req, res) => {
-    try {
-        const review = await ReviewModel.findOne({_id: req.body.reviewId})
-        let comments = review.comments
-        comments = comments.filter( ({_id}) => _id != req.body.commentId )
-        review.comments = comments
-        const result = await review.save()
-        if(result) {
-            res.sendStatus(204)
-        } else {
-            res.sendStatus(400)
-        }
-    } catch(err) {
-        console.log(err.message)
-    }
-})
-
-// Add Comment
-router.post('/comment/add', authenticateToken, async (req, res) => {
-    try {
-        let review = await ReviewModel.findOne({_id: req.body.reviewId})
-        const comments = review.comments
-        const comment = {
-            comment: {
-                user: new mongodb.ObjectId(req.body.userId),
-                comment: req.body.comment
-            }
-        }
-        comments.push(comment)
-        const result = await review.save()
-        if(result) {
-            review = await review.populate('user')
-            review = await review.populate('comments.comment.user')
-            res.status(201).send(review)
-        } else {
-            res.sendStatus(400)
-        }
-    } catch(err) {
-        console.log(err.message)
-    }
-})
-
-// Update Comment
-router.put('/comment/update', authenticateToken, async (req, res) => {
-    try {
-        const review = await ReviewModel.findOne({_id: req.body.reviewId})
-        const comments = review.comments
-        const comment = comments.find( ({_id}) => _id == req.body.commentId )
-        comment.comment.comment = req.body.comment ?? comment.comment.comment
-        comment.comment.suspended = req?.body?.suspended ?? comment.comment.suspended
-        comment.comment.flagged = req?.body?.flagged ?? comment.comment.flagged
-        review.comments = comments
-        const result = await review.save()
-        if(result) {
-            res.sendStatus(200)
-        } else {
-            res.sendStatus(400)
-        }
-    } catch(err) {
-        console.log(err.message)
-    }
-})
+require('../../security/threadWrites')(router, ReviewModel, 'reviewId')
 
 module.exports = router

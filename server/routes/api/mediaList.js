@@ -5,10 +5,36 @@ const MediaListItemModel = require('../../models/mediaListItem')
 const authenticateToken = require("../../security/authenticateToken");
 const {entityRefFromPayload, entityRefQuery, normalizeDomain, normalizeExternalId, normalizeProvider} = require('../../utils/entityRef')
 
+const {publicLibraryResult} = require('../../utils/gameVisibility')
 const router = express.Router()
+
+// Private game fields are excluded by the schema on all legacy reads. Legacy
+// mutation endpoints also require ownership and cannot mutate canonical games.
+router.use(authenticateToken, async (req, res, next) => {
+    res.set('Cache-Control', 'private, no-store')
+    if (!['POST', 'PUT', 'DELETE'].includes(req.method)) return next()
+    const owner = req.user?.user?._id
+    if (!owner) return res.sendStatus(401)
+    if (req.method === 'POST') {
+        if (req.body.user && String(req.body.user) !== String(owner)) return res.sendStatus(403)
+        if (['GAME', 'VN', 'AVN'].includes(String(req.body.mediaType).toUpperCase()) || req.body.entityRef?.provider === 'OMNILIST') return res.status(400).json({message: 'Use the game library endpoint'})
+        req.body.user = owner
+    } else {
+        const first = req.path.split('/')[1]
+        if (req.method === 'PUT' && first !== String(owner)) return res.sendStatus(403)
+        if (req.method === 'PUT' && (req.path.split('/')[2] === 'GAME' || req.body.entityRef?.provider === 'OMNILIST' || req.body.catalogEntityId)) return res.status(400).json({message: 'Use the game library endpoint'})
+        if (req.method === 'DELETE') {
+            if (!/^[a-f\d]{24}$/i.test(first)) return res.sendStatus(400)
+            const item = await MediaListItemModel.findOne({_id: first, user: owner})
+            if (!item) return res.sendStatus(404)
+        }
+    }
+    next()
+})
 
 const defaultMediaType = 'ANIME'
 const defaultSource = 'ANILIST'
+const libraryVisibility = (req, owner) => req.user.user._id === owner ? {} : {companionPrivate: {$ne: true}}
 
 function normalizeMediaType(mediaType) {
     return `${mediaType ?? defaultMediaType}`.toUpperCase()
@@ -89,37 +115,38 @@ function mediaFindQuery({user, mediaId, mediaType, source}) {
 
 // Get media list items by user id.
 router.get('/:id', authenticateToken, async (req, res) => {
-    if(req?.params?.id == 'undefined') res.sendStatus(400)
+    if(req?.params?.id == 'undefined') return res.sendStatus(400)
     const mediaType = req?.query?.mediaType
     const source = req?.query?.source
     if (!mediaType && !source) {
-        res.send(await MediaListItemModel
-            .where('user')
-            .equals(req?.params?.id)
-            .populate('user'))
+        res.send(await publicLibraryResult(req, await MediaListItemModel
+            .find({user: req.params.id, ...libraryVisibility(req, req.params.id)})
+            .populate('user', 'userName img role')))
         return
     }
 
     const query = {
         user: req?.params?.id,
+        ...libraryVisibility(req, req.params.id),
         mediaType: normalizeMediaType(mediaType),
         source: normalizeSource(source),
     }
 
     if (query.mediaType === defaultMediaType && query.source === defaultSource) {
-        res.send(await MediaListItemModel
+        res.send(await publicLibraryResult(req, await MediaListItemModel
             .find({
                 user: req?.params?.id,
+                ...libraryVisibility(req, req.params.id),
                 $or: [
                     {mediaType: query.mediaType, source: query.source},
                     {mediaType: {$exists: false}},
                 ]
             })
-            .populate('user'))
+            .populate('user', 'userName img role')))
     } else {
-        res.send(await MediaListItemModel
+        res.send(await publicLibraryResult(req, await MediaListItemModel
             .find(query)
-            .populate('user'))
+            .populate('user', 'userName img role')))
     }
 })
 
@@ -128,13 +155,13 @@ router.get('/:userId/:mediaType/:mediaId/', authenticateToken, async (req, res) 
     if(req?.params?.userId == 'undefined') {
         res.sendStatus(400)
     } else {
-        res.send(await MediaListItemModel
-            .findOne(mediaFindQuery({
+        res.send(await publicLibraryResult(req, await MediaListItemModel
+            .findOne({...mediaFindQuery({
                 user: req?.params?.userId,
                 mediaId: req?.params?.mediaId,
                 mediaType: req?.params?.mediaType,
                 source: req?.query?.source,
-            })))
+            }), ...libraryVisibility(req, req.params.userId)})))
     }
 })
 
@@ -142,13 +169,13 @@ router.get('/:userId/:animeId/', authenticateToken, async (req, res) => {
     if(req?.params?.userId == 'undefined') {
         res.sendStatus(400)
     } else {
-        res.send(await MediaListItemModel
-            .findOne(mediaFindQuery({
+        res.send(await publicLibraryResult(req, await MediaListItemModel
+            .findOne({...mediaFindQuery({
                 user: req?.params?.userId,
                 mediaId: req?.params?.animeId,
                 mediaType: defaultMediaType,
                 source: defaultSource,
-            })))
+            }), ...libraryVisibility(req, req.params.userId)})))
     }
 })
 
@@ -176,9 +203,10 @@ router.post('/', authenticateToken, async (req, res) => {
                 source,
             }))
         if(listItemExists?.length < 1) {
+            const numericId = Number(mediaId)
             const mediaListItem = await MediaListItemModel.create({
                 user: req?.body?.user,
-                mediaId,
+                ...(Number.isSafeInteger(numericId) && {mediaId:numericId}),
                 mediaType,
                 source,
                 externalId: entityRef?.externalId ?? normalizeExternalId(mediaId),
@@ -197,7 +225,7 @@ router.post('/', authenticateToken, async (req, res) => {
                 genres: req?.body?.genres
             })
             if(mediaListItem) {
-                res.status(201).send(await mediaListItem.populate('user'))
+                res.status(201).send(await mediaListItem.populate('user', 'userName img role'))
             } else {
                 res.sendStatus(400)
             }
@@ -297,7 +325,7 @@ router.delete('/:id', authenticateToken, async (req, res) => {
     if(req?.params?.userId == 'undefined') {
         res.sendStatus(400)
     } else {
-        if(await MediaListItemModel.deleteOne({ _id: req.params.id })) {
+        if(await MediaListItemModel.deleteOne({_id: req.params.id, user: req.user.user._id})) {
             res.sendStatus(204)
         } else {
             res.sendStatus(400)

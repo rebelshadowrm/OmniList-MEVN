@@ -1,0 +1,165 @@
+{
+  "changes": [
+    {
+      "type": "tracking",
+      "id": "5f0000000000000000000005",
+      "revision": 2,
+      "deleted": false,
+      "value": {
+        "status": "playing",
+        "rating": null,
+        "progress": null,
+        "progressTotal": null,
+        "progressUnit": "percent",
+        "completedChapter": null,
+        "resumeChapter": null,
+        "lastPlayedVersion": {
+          "value": "1.2.0",
+          "platform": "Windows"
+        },
+        "following": false,
+        "monitoring": null,
+        "readingSources": [],
+        "notes": null,
+        "personalTags": [],
+        "installedVersion": null,
+        "media": {
+          "id": "5f0000000000000000000002",
+          "kind": "GAME",
+          "title": "Example visual novel",
+          "aliases": [],
+          "externalRefs": [
+            {
+              "provider": "VNDB",
+              "domain": "GAME",
+              "externalId": "v999999"
+            },
+            {
+              "provider": "STEAM",
+              "domain": "GAME",
+              "externalId": "999999"
+            }
+          ],
+          "provisional": false,
+          "revision": 0,
+          "classifications": [
+            "VN"
+          ],
+          "publication": {
+            "status": "unknown",
+            "seasonBreaks": [],
+            "hiatuses": [],
+            "officialSources": []
+          }
+        }
+      }
+    },
+    {
+      "type": "tracking",
+      "id": "5f0000000000000000000003",
+      "revision": 4,
+      "deleted": false,
+      "value": {
+        "status": "reading",
+        "rating": 8.5,
+        "progress": null,
+        "progressTotal": null,
+        "progressUnit": "chapters",
+        "completedChapter": "23.5",
+        "resumeChapter": "24: Bonus",
+        "lastPlayedVersion": null,
+        "following": true,
+        "monitoring": {
+          "releases": true,
+          "versions": false
+        },
+        "readingSources": [
+          {
+            "label": "Personal reader",
+            "url": "https://reader.example.test/moon-garden?view=resume"
+          }
+        ],
+        "notes": null,
+        "personalTags": [],
+        "installedVersion": null,
+        "media": {
+          "id": "5f0000000000000000000001",
+          "kind": "MANHWA",
+          "title": "The Moon Garden",
+          "aliases": [
+            {
+              "title": "달의 정원",
+              "language": "ko"
+            },
+            {
+              "title": "Le jardin de lune",
+              "language": "fr"
+            }
+          ],
+          "externalRefs": [],
+          "provisional": true,
+          "revision": 2,
+          "classifications": [],
+          "publication": {
+            "status": "season_break",
+            "seasonBreaks": [
+              {
+                "startDate": "2026-08-01",
+                "endDate": null,
+                "afterChapter": "23.5"
+              }
+            ],
+            "hiatuses": [],
+            "officialSources": []
+          }
+        }
+      }
+    },
+    {
+      "type": "identity",
+      "id": "5f0000000000000000000001",
+      "revision": 5,
+      "deleted": false,
+      "value": {
+        "id": "5f0000000000000000000001",
+        "kind": "MANHWA",
+        "title": "The Moon Garden",
+        "aliases": [
+          {
+            "title": "달의 정원",
+            "language": "ko"
+          },
+          {
+            "title": "Le jardin de lune",
+            "language": "fr"
+          }
+        ],
+        "externalRefs": [],
+        "provisional": true,
+        "revision": 2,
+        "classifications": [],
+        "publication": {
+          "status": "season_break",
+          "seasonBreaks": [
+            {
+              "startDate": "2026-08-01",
+              "endDate": null,
+              "afterChapter": "23.5"
+            }
+          ],
+          "hiatuses": [],
+          "officialSources": []
+        }
+      }
+    },
+    {
+      "type": "collection",
+      "id": "5f0000000000000000000004",
+      "revision": 7,
+      "deleted": true,
+      "value": null
+    }
+  ],
+  "cursor": 7,
+  "hasMore": false
+}

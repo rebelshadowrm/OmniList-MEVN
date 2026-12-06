@@ -1,0 +1,66 @@
+{
+  "items": [
+    {
+      "key": "game:f95:932401",
+      "state": "exact",
+      "omniListId": "665000000000000000000001"
+    },
+    {
+      "key": "game:itch:fixture-studio/harbor-light",
+      "state": "exact",
+      "omniListId": "665000000000000000000001"
+    },
+    {
+      "key": "desktop-vndb",
+      "state": "exact",
+      "omniListId": "665000000000000000000001"
+    },
+    {
+      "key": "desktop-itch",
+      "state": "exact",
+      "omniListId": "665000000000000000000001"
+    },
+    {
+      "key": "plural-title",
+      "state": "candidates",
+      "candidates": [
+        {
+          "omniListId": "665000000000000000000001",
+          "title": "Harbor Lights",
+          "developer": "Fixture Studio",
+          "reasons": [
+            "title_variant",
+            "developer"
+          ]
+        },
+        {
+          "omniListId": "665000000000000000000002",
+          "title": "Harbor Light",
+          "developer": "Other Studio",
+          "reasons": [
+            "title"
+          ]
+        }
+      ]
+    },
+    {
+      "key": "translated-alias",
+      "state": "candidates",
+      "candidates": [
+        {
+          "omniListId": "665000000000000000000001",
+          "title": "Harbor Lights",
+          "developer": "Fixture Studio",
+          "reasons": [
+            "alias",
+            "developer"
+          ]
+        }
+      ]
+    },
+    {
+      "key": "unlisted",
+      "state": "unmatched"
+    }
+  ]
+}

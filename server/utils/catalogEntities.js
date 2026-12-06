@@ -1,6 +1,9 @@
 const {canonicalEntityRef, normalizeDomain, normalizeExternalId, normalizeProvider} = require('./entityRef')
 
 const KNOWN_PROVIDERS = new Set([
+    'OMNILIST',
+    'STEAM',
+    'ITCHIO',
     'ANILIST',
     'TMDB',
     'OPENLIBRARY',
@@ -16,7 +19,8 @@ function defaultSourceForMediaType(mediaType = 'ANIME') {
     if (normalizedType === 'MOVIE' || normalizedType === 'TV') return 'TMDB'
     if (normalizedType === 'BOOK') return 'OPENLIBRARY'
     if (normalizedType === 'VN') return 'VNDB'
-    if (normalizedType === 'GAME') return 'IGDB'
+    if (normalizedType === 'GAME') return 'OMNILIST'
+    if (normalizedType === 'AVN') return 'F95'
     return 'ANILIST'
 }
 
@@ -31,6 +35,8 @@ function catalogProvider(value, fallback) {
 }
 
 function canonicalMediaEntityRef(payload = {}, fallback = {}) {
+    const catalogEntityId = payload?.catalogEntityId ?? fallback?.catalogEntityId
+    if (catalogEntityId) return canonicalEntityRef({provider: 'OMNILIST', domain: 'GAME', externalId: String(catalogEntityId)})
     const mediaType = normalizeDomain(
         payload?.mediaType
         ?? payload?.domain
@@ -74,6 +80,10 @@ function canonicalMediaEntityRef(payload = {}, fallback = {}) {
 }
 
 function normalizeFavoriteMedia(media = {}) {
+    if (media.catalogEntityId) {
+        const id = String(media.catalogEntityId)
+        return {...media, id, mediaType: 'GAME', source: 'OMNILIST', sourceId: id, entityRef: canonicalMediaEntityRef(media)}
+    }
     const mediaType = normalizeDomain(media?.mediaType ?? media?.entityRef?.domain ?? 'ANIME')
     const source = catalogProvider(
         media?.provider
