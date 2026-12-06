@@ -176,9 +176,10 @@ router.post('/', authenticateToken, async (req, res) => {
                 source,
             }))
         if(listItemExists?.length < 1) {
+            const numericId = Number(mediaId)
             const mediaListItem = await MediaListItemModel.create({
                 user: req?.body?.user,
-                mediaId,
+                ...(Number.isSafeInteger(numericId) && {mediaId: numericId}),
                 mediaType,
                 source,
                 externalId: entityRef?.externalId ?? normalizeExternalId(mediaId),
