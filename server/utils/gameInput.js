@@ -87,11 +87,13 @@ function versionComparison(installed, latest, sourceId) {
     if (!installed?.value || !latest || String(installed.sourceRecordId ?? '') !== String(sourceId) || installed.channel || installed.platform) return 'unknown'
     return installed.value.trim() === latest.trim() ? 'same' : 'different'
 }
+const gameStatuses = ['planning', 'playing', 'caught-up', 'completed', 'on-hold', 'dropped']
+
 function libraryPatch(body, sourceIds = []) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new GameError('Invalid library state')
     const patch = {}
     if (body.status !== undefined) {
-        if (!['planning', 'playing', 'completed', 'on-hold', 'dropped'].includes(body.status)) throw new GameError('Invalid play status')
+        if (!gameStatuses.includes(body.status)) throw new GameError('Invalid play status')
         patch.status = body.status
     }
     for (const [key, max] of [['rating', 10], ['progress', 100]]) {
@@ -121,4 +123,4 @@ function libraryPatch(body, sourceIds = []) {
     }
     return patch
 }
-module.exports = {GameError, text, privateTrackingText, discoveryText, objectId, sourceIdentity, sourceIdOnly, gameRef, safeImage, numberOrNull, versionComparison, libraryPatch}
+module.exports = {GameError, text, privateTrackingText, discoveryText, objectId, sourceIdentity, sourceIdOnly, gameRef, safeImage, numberOrNull, versionComparison, gameStatuses, libraryPatch}

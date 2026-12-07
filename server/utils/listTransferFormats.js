@@ -3,7 +3,7 @@ const {GameError, text, numberOrNull} = require('./gameInput')
 
 const MAX_BYTES = 5_000_000
 const MAX_ROWS = 1000
-const CSV_COLUMNS = ['mediaType', 'source', 'externalId', 'title', 'status', 'progress', 'progressTotal', 'progressUnit', 'rating', 'notes', 'personalTags', 'installedVersion', 'playedVersion', 'sources']
+const CSV_COLUMNS = ['mediaType', 'source', 'externalId', 'title', 'status', 'progress', 'progressTotal', 'progressUnit', 'rating', 'notes', 'personalTags', 'installedVersion', 'playedVersion', 'sources', 'visibility']
 const states = ['planning', 'watching', 'reading', 'playing', 'completed', 'on-hold', 'dropped', 'repeating']
 const defaults = {ANIME: ['ANILIST', 'episodes'], MANGA: ['ANILIST', 'chapters'], BOOK: ['OPENLIBRARY', 'books'], MOVIE: ['TMDB', 'movie'], TV: ['TMDB', 'episodes'], GAME: ['OMNILIST', 'percent']}
 const fail = message => { throw new GameError(message) }
@@ -64,6 +64,17 @@ function normalizeEntry(raw, csv = false) {
     const entry = {mediaType, source: String(raw.source || defaults[mediaType][0]).toUpperCase(), externalId: text(String(raw.externalId ?? ''), 500, 'externalId'), title: text(raw.title ?? '', 500, 'title')}
     if (!entry.externalId) fail('An externalId or source URL is required')
     if (!entry.title) fail('A title is required')
+    if (raw.visibility && !['public','private'].includes(raw.visibility)) fail('Invalid list visibility')
+    if (raw._private || raw.visibility === 'private') entry.visibility = 'private'
+    if (raw.malId && ['ANIME','MANGA'].includes(mediaType) && /^[1-9][0-9]{0,8}$/.test(String(raw.malId))) {
+        entry.malId = String(raw.malId)
+    }
+    if (raw.catalogEvidence && typeof raw.catalogEvidence === 'object' && !Array.isArray(raw.catalogEvidence)) {
+        entry.catalogEvidence = raw.catalogEvidence
+    }
+    if (typeof raw.image === 'string') entry.image = raw.image
+    if (typeof raw.format === 'string') entry.format = raw.format
+    if (Array.isArray(raw.genres)) entry.genres = raw.genres.filter(value => typeof value === 'string')
     for (const [key, max] of [['rating', 10], ['progress', mediaType === 'GAME' ? 100 : 1_000_000], ['progressTotal', 1_000_000]]) {
         if (raw[key] === '' || raw[key] == null) continue
         const number = numberOrNull(raw[key], 0, max)
@@ -71,7 +82,11 @@ function normalizeEntry(raw, csv = false) {
         entry[key] = number
     }
     if (raw.status) {
-        if (!states.includes(raw.status) || (['watching', 'reading', 'playing'].includes(raw.status) && raw.status !== (mediaType === 'GAME' ? 'playing' : ['BOOK', 'MANGA'].includes(mediaType) ? 'reading' : 'watching'))) fail('Invalid status for this media type')
+        const active = mediaType === 'GAME' ? 'playing' : ['BOOK', 'MANGA'].includes(mediaType) ? 'reading' : 'watching'
+        if (raw.status === 'caught-up' ? mediaType !== 'GAME' :
+            !states.includes(raw.status) || (['watching', 'reading', 'playing'].includes(raw.status) && raw.status !== active)) {
+            fail('Invalid status for this media type')
+        }
         entry.status = raw.status
     }
     entry.progressUnit = raw.progressUnit || defaults[mediaType][1]
@@ -124,12 +139,13 @@ async function parseTransfer(content, format, options = {}) {
             for (const e of Array.isArray(values) ? values : [values]) raw.push({
                 mediaType, source: e.series_anilist_id ? 'ANILIST' : 'MAL', externalId: String(e.series_anilist_id || e[mediaType === 'ANIME' ? 'series_animedb_id' : 'series_mangadb_id'] || ''),
                 title: e.series_title, status: statusMap[e.my_status] ?? 'invalid', rating: e.my_score || 0,
+                ...(e.series_anilist_id && {malId:e[mediaType === 'ANIME' ? 'series_animedb_id' : 'series_mangadb_id']}),
                 progress: e[mediaType === 'ANIME' ? 'my_watched_episodes' : 'my_read_chapters'] || 0,
                 progressTotal: e[mediaType === 'ANIME' ? 'series_episodes' : 'series_chapters'] || 0,
                 ...(typeof e.my_comments === 'string' ? {notes: e.my_comments} : {}),
             })
         }
-        warning = 'Dates, repeat counts, manga volumes, custom shelves, and other MAL fields are not imported. MAL IDs require an exact AniList mapping.'
+        warning = 'Dates, repeat counts, manga volumes and custom shelves are not imported. A MAL work without a confirmed mapping can be added under review.'
     } else if (format === 'anilist-json') {
         let file
         try { file = JSON.parse(content) } catch { fail('Invalid JSON file') }
@@ -154,18 +170,26 @@ async function parseTransfer(content, format, options = {}) {
                         ...(score !== 0 && {rating:scoreMax[scoreFormat] === 10 ? score : score / scoreMax[scoreFormat] * 10}),
                         progress: e.progress ?? 0, progressTotal: mediaType === 'MANGA' ? e.media?.chapters ?? 0 : e.media?.episodes ?? 0,
                         ...(typeof e.notes === 'string' ? {notes: e.notes} : {}),
+                        malId:e.media?.idMal, image:e.media?.coverImage?.large, format:e.media?.format, genres:e.media?.genres,
+                        catalogEvidence:{
+                            aliases:[...Object.values(e.media?.title ?? {}), ...(Array.isArray(e.media?.synonyms) ? e.media.synonyms : [])]
+                                .filter(value => typeof value === 'string'),
+                            synopsis:e.media?.description,
+                            tags:Array.isArray(e.media?.tags) ? e.media.tags.map(tag => tag?.name) : [],
+                            creators:Array.isArray(e.media?.staff?.edges) ?
+                                e.media.staff.edges.map(edge => ({name:edge?.node?.name?.full, role:edge?.role})) : [],
+                        },
                         _private: e.private === true,
                     })
                 }
             }
         }
-        warning = 'Scores are converted to /10. Dates, repeat counts, volume progress, custom lists, and advanced scores are not imported. Private AniList entries are blocked because OmniList list membership is public.'
+        warning = 'Scores are converted to /10. Dates, repeat counts, volume progress, custom lists, and advanced scores are not imported. Private entries stay private.'
     } else fail('Unsupported import format')
     if (!raw.length) fail('No list entries found')
     if (raw.length > MAX_ROWS) fail(`Maximum ${MAX_ROWS} entries per file; split larger exports`)
     return {warning, rows: raw.map((entry, i) => {
         try {
-            if (entry._private) fail('Private AniList entry: skip it or explicitly make it public on AniList before exporting')
             return {row: i + 1, entry: normalizeEntry(entry, format === 'omnilist-csv')}
         } catch (error) { return {row: i + 1, title: typeof entry?.title === 'string' ? entry.title.slice(0, 500) : '', error: error.message} }
     })}

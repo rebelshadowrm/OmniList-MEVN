@@ -25,18 +25,23 @@ if (personal) app.use((req, res, next) => {
 app.use(cors(personal ? {origin: (origin, callback) => callback(null, personalOrigins.has(origin)), credentials: true} : undefined))
 app.get('/api/companion/v1/capabilities', (req, res) => {
     const available = companion.available()
+    const savedWork = require('./services/savedWorkCapabilities').describe(available)
     res.set('Cache-Control', 'no-store').json({
         apiRevision: 'companion-v1', available, deviceLink: available, linkHandoff: available, legacyTrackingWrites: false,
+        ...(savedWork && {savedWork}),
     })
 })
 app.use('/api/discovery', require('./routes/api/discovery'))
 // File content has a dedicated bounded parser; ordinary endpoints keep their limit.
 app.use('/api/list-transfer', require('./routes/api/listTransfer'))
 app.use('/api/companion/v1/reading-batches', companion.requireReady, require('./routes/api/readingBatches'))
+app.use('/api/companion/v1/game-refresh-batches', companion.requireReady, require('./routes/api/companionGameRefresh'))
 app.use('/api/companion/v1', companion.requireReady, require('./routes/api/companion'))
 app.use('/api/companion/catalog', companion.requireReady, require('./routes/api/catalogResolve'))
 app.use('/api/companion/link', companion.requireReady, require('./routes/api/companionLink'))
 app.use('/api/admin/reading-review', companion.requireReady, require('./routes/api/readingMaintainerReview'))
+app.use('/api/admin/work-review', require('./routes/api/savedWorkReview'))
+app.use('/api/work-tracking', require('./routes/api/workTracking'))
 
 // Middleware
 app.use(bodyParser.json())
@@ -87,7 +92,7 @@ if (process.env.NODE_ENV !== 'dev' && !(personal && process.env.OMNILIST_SITE_OR
     app.use(express.static(site))
 
     // Handle SPA
-    app.get(/.*/, (req, res) => res.sendFile(path.join(site, 'index.html')))
+    app.get(/.*/, (req, res) => res.sendFile('index.html', {root: site}))
 }
 
 const port = process.env.PORT || 5000

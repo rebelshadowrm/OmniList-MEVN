@@ -2,7 +2,11 @@ const Entity = require('../models/catalogEntity')
 
 async function visibleGameRecords(records, includeAdult = false) {
     if (includeAdult) return records
-    const idFor = item => item?.catalogEntityId ?? (item?.entityRef?.provider === 'OMNILIST' ? item.entityRef.externalId : null)
+    const idFor = item => {
+        const kind = item?.mediaType ?? item?.entityRef?.domain
+        if (kind && !['GAME','VN','AVN'].includes(kind)) return null
+        return item?.catalogEntityId ?? (item?.entityRef?.provider === 'OMNILIST' ? item.entityRef.externalId : null)
+    }
     const ids = records.map(idFor).filter(id => /^[a-f\d]{24}$/i.test(String(id ?? '')))
     if (!ids.length) return records
     const visible = new Set((await Entity.find({_id: {$in: ids}, adult: 'non-adult'}).select('_id').lean()).map(game => String(game._id)))

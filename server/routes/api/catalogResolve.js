@@ -3,6 +3,7 @@ const authenticateToken = require('../../security/authenticateToken')
 const companionAccount = require('../../security/companionAccount')
 const {ApiError} = require('../../utils/companionInput')
 const {resolve} = require('../../services/catalogResolve')
+const {requireRevision} = require('../../services/savedWorkCapabilities')
 
 const router = express.Router()
 router.post('/resolve', (req, res, next) => {
@@ -10,6 +11,7 @@ router.post('/resolve', (req, res, next) => {
     res.set('Referrer-Policy', 'no-referrer')
     next()
 }, authenticateToken.withCompanion, companionAccount, express.json({limit: '24kb'}), async (req, res) => {
+    if (req.body?.allowProviders === true) requireRevision()
     res.json(await resolve(String(req.account._id), req.body))
 })
 

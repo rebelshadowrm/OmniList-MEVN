@@ -10,8 +10,12 @@ const Enrichment = require('../../services/readingEnrichment')
 const ReadingResolution = require('../../services/readingResolution')
 const {isReadingChapter,readingResume} = require('../../utils/readingResumeInput')
 const {inventoryRow} = require('../../utils/readingInventoryInput')
+const {sourceKey:readingSourceKey, observation:readingObservation} = require('../../utils/readingBatchInput')
+const {enrollmentRow} = require('../../utils/gameEnrollmentInput')
+const {requireRevision} = require('../../services/savedWorkCapabilities')
 const service = require('../../services/companion')
 const contract = require('../../../shared/companion/v1/openapi.json')
+const savedWorkContract = require('../../../shared/companion/v1/saved-work.schema.json')
 const {ApiError, invalid, shape, id, key, choice, string, revision, array, identity, tracking} = require('../../utils/companionInput')
 
 const router = express.Router()
@@ -31,6 +35,7 @@ router.use((req, res, next) => {
     next()
 })
 router.get('/openapi.json', (req, res) => res.json(contract))
+router.get('/saved-work.schema.json', (req,res) => res.json(savedWorkContract))
 router.get('/catalog/public/:id', wrap(async (req, res) => {
     const media = await Catalog.byId(null, id(req.params.id), null)
     if (!media) throw new ApiError(404, 'not_found', 'Media identity not found')
@@ -86,7 +91,26 @@ router.post('/reading-inventory/resolve', wrap(async (req,res) => {
 }))
 
 router.get('/reading-inventory/:id', wrap(async (req,res) => {
-    res.json({rows:await service.readInventory(owner(req),id(req.params.id),requireReadingBrowser(req))})
+    const trackingId = id(req.params.id)
+    const device = requireReadingBrowser(req)
+    const revised = req.query.savedWorkRevision === undefined ? false : choice(req.query.savedWorkRevision,['1'],'saved work revision')
+    if (revised) return res.json(await service.readReadingBinding(owner(req),trackingId,device))
+    res.json({rows:await service.readInventory(owner(req),trackingId,device)})
+}))
+router.get('/reading-inventory/:id/sources/:sourceKey/observations', wrap(async (req,res) => {
+    res.json(await service.readInventoryObservations(owner(req), id(req.params.id), requireReadingBrowser(req),
+        readingSourceKey(req.params.sourceKey), req.query.after === undefined ? undefined : id(req.query.after, 'observation cursor')))
+}))
+router.post('/reading-inventory/:id/sources/:sourceKey/progress', wrap(async (req,res) => {
+    requireRevision()
+    const device = requireReadingBrowser(req)
+    const {baseTrackingRevision,baseSourceRevision,observation} = shape(req.body,
+        ['baseTrackingRevision','baseSourceRevision','observation'],'reading source progress')
+    res.json(await service.writeReadingProgress(owner(req),key(req.get('Idempotency-Key')),{
+        trackingId:id(req.params.id),sourceKey:readingSourceKey(req.params.sourceKey),
+        baseTrackingRevision:revision(baseTrackingRevision),baseSourceRevision:revision(baseSourceRevision),
+        observation:readingObservation(observation),
+    },device))
 }))
 router.post('/reading-inventory', wrap(async (req,res) => {
     const device = requireReadingBrowser(req)
@@ -185,7 +209,15 @@ router.post('/reading-resume/:id', wrap(async (req, res) => {
 
 router.post('/imports', wrap(async (req, res) => {
     const requestKey = key(req.get('Idempotency-Key'))
-    const body = shape(req.body, ['existing', 'rows'], 'import')
+    const body = shape(req.body, ['savedWorkRevision', 'existing', 'rows'], 'import')
+    if (body.savedWorkRevision !== undefined) {
+        choice(body.savedWorkRevision,[1],'saved work revision')
+        requireRevision()
+        const rows = array(body.rows,100,enrollmentRow,'game enrollment rows')
+        if (!rows.length) invalid('game enrollment rows')
+        const existing = choice(body.existing ?? 'skip',['skip','update'],'existing')
+        return res.json(await service.importCanonicalGames(owner(req),requestKey,{rows,existing}))
+    }
     const rows = array(body.rows, 100, value => {
         const row = shape(value, ['media', 'baseRevision', 'patch'], 'import row')
         return {media: ordinaryIdentity(row.media), baseRevision: revision(row.baseRevision), patch: tracking(row.patch === undefined ? {} : row.patch)}
@@ -193,6 +225,16 @@ router.post('/imports', wrap(async (req, res) => {
     if (!rows.length) invalid('import rows')
     const existing = choice(body.existing === undefined ? 'conflict' : body.existing, ['skip', 'conflict'], 'existing')
     res.json(await service.importRows(owner(req), requestKey, {rows, existing}))
+}))
+router.get('/tracking/:id/game-source-claims', wrap(async (req,res) => {
+    requireRevision()
+    res.json(await service.readGameSourceClaims(owner(req),id(req.params.id),
+        req.query.after === undefined ? undefined : id(req.query.after,'claim cursor')))
+}))
+
+router.get('/tracking/:id/history', wrap(async (req,res) => {
+    res.json(await service.readGameHistory(owner(req),id(req.params.id),
+        req.query.after === undefined ? undefined : id(req.query.after,'history cursor')))
 }))
 
 router.post('/mutations', wrap(async (req, res) => {
@@ -232,7 +274,10 @@ router.get('/sync', wrap(async (req, res) => {
     const after = queryInteger(req.query.after, 0, Number.MAX_SAFE_INTEGER, 'after')
     const limit = queryInteger(req.query.limit, 100, 200, 'limit')
     if (!limit) invalid('limit')
-    res.json(await service.sync(owner(req), after, limit))
+    const savedWorkRevision = req.query.savedWorkRevision === undefined ? undefined :
+        choice(req.query.savedWorkRevision,['1'],'saved work revision')
+    if (savedWorkRevision) requireRevision()
+    res.json(await service.sync(owner(req), after, limit, savedWorkRevision))
 }))
 router.get('/export', wrap(async (req, res) => {
     if (req.companionSession) throw new ApiError(403, 'insufficient_scope', 'Account export requires website authentication')

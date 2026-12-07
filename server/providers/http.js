@@ -7,7 +7,14 @@ async function requestJson(url, options = {}) {
         if (!response.ok) {
             const retry = response.headers.get('retry-after')
             const retryAfter = retry ? (/^\d+$/.test(retry) ? Number(retry) : Math.max(1, Math.ceil((Date.parse(retry) - Date.now()) / 1000))) : null
-            throw new GameError(response.status === 404 ? 'Source record not found' : 'Source request failed', response.status === 404 ? 404 : response.status === 429 ? 429 : 502, response.status === 429 ? 'rate_limited' : response.status === 404 ? 'not_found' : 'unavailable', Number.isFinite(retryAfter) ? retryAfter : null)
+            const known = {
+                401:['Source authentication required',401,'auth_required'],
+                403:['Source access forbidden',403,'provider_forbidden'],
+                404:['Source record not found',404,'not_found'],
+                429:['Source is rate limited',429,'rate_limited'],
+            }
+            const [message,status,code] = known[response.status] ?? ['Source request failed',502,'unavailable']
+            throw new GameError(message,status,code,Number.isFinite(retryAfter) ? retryAfter : null)
         }
         const chunks = []
         let size = 0

@@ -11,6 +11,8 @@ const DOMAIN_ALIASES = {
     VN: 'VN',
     AVN: 'AVN',
 }
+const comicCatalogProviders = new Set(['ANILIST','KITSU','MANGAUPDATES'])
+const comicCatalogDomains = ['MANGA','MANHWA','MANHUA','WEBCOMIC']
 
 function normalizeProvider(provider = 'ANILIST') {
     return `${provider ?? 'ANILIST'}`.trim().toUpperCase()
@@ -90,6 +92,21 @@ function entityRefFromPayload(payload = {}, fallback = {}) {
     })
 }
 
+function catalogRef(value) {
+    const ref = canonicalEntityRef(value)
+    if (ref && comicCatalogProviders.has(ref.provider) && comicCatalogDomains.includes(ref.domain)) {
+        return canonicalEntityRef({...ref,domain:'MANGA'})
+    }
+    return ref
+}
+
+function catalogRefKeys(value) {
+    const ref = catalogRef(value)
+    if (!ref) return []
+    return comicCatalogProviders.has(ref.provider) && ref.domain === 'MANGA' ?
+        comicCatalogDomains.map(domain => entityRefKey({...ref,domain})) : [ref.key]
+}
+
 function entityRefQuery(entityRef) {
     if (!entityRef?.key) {
         return null
@@ -100,6 +117,8 @@ function entityRefQuery(entityRef) {
 
 module.exports = {
     canonicalEntityRef,
+    catalogRef,
+    catalogRefKeys,
     entityRefFromPayload,
     entityRefKey,
     entityRefQuery,

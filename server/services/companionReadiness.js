@@ -13,8 +13,9 @@ async function initialize(connection) {
         if (!hello.setName && hello.msg !== 'isdbgrid') throw new Error('Companion requires MongoDB transaction support')
         const models = [
             require('../models/catalogEntity'), require('../models/entitySource'), require('../models/mediaListItem'),
-            require('../models/companionDevice'), require('../models/readingBatch'),
+            require('../models/companionDevice'), require('../models/readingBatch'), require('../models/readingBatch').Candidate,
             require('../models/readingProviderCooldown'), require('../models/readingMaintainerReview'),
+            require('../models/gameRefreshBatch'), require('../models/gameRefreshJob'),
             ...Object.values(require('../models/companion')),
         ]
         await Promise.all(models.map(model => model.createIndexes()))

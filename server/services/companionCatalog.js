@@ -1,7 +1,7 @@
 const Entity = require('../models/catalogEntity')
 const Source = require('../models/entitySource')
 const {Reference} = require('../models/companion')
-const {canonicalEntityRef, entityRefFromPayload} = require('../utils/entityRef')
+const {canonicalEntityRef, catalogRef, catalogRefKeys, entityRefFromPayload} = require('../utils/entityRef')
 const {sourceIdentity} = require('../utils/gameInput')
 const ReadingTitle = require('../utils/readingTitle')
 const {ApiError, invalid, gameKinds, kinds, readingKinds} = require('../utils/companionInput')
@@ -40,7 +40,8 @@ async function exact(owner, input, session, shared = false, limit = query => que
         if (existing) ids.add(String(existing._id))
     }
     if (refs.length) {
-        const records = await limit(Reference.find({owner: {$in: shared ? [null] : [owner, null]}, key: {$in: refs.map(ref => ref.key)}}).session(session).lean())
+        const records = await limit(Reference.find({owner: {$in: shared ? [null] : [owner, null]},
+            key: {$in:[...new Set(refs.flatMap(catalogRefKeys))]}}).session(session).lean())
         records.forEach(record => ids.add(String(record.mediaId)))
         const queries = refs.map(gameSource).filter(Boolean).map(({source, externalId}) => ({source, externalId}))
         if (queries.length) {
@@ -73,10 +74,15 @@ async function describeAll(entities, session) {
     return new Map(entities.map(media => [String(media._id), {
         id: String(media._id), kind: media.kind ?? 'GAME', title: media.overrides?.title || media.title,
         provisional: Boolean(media.provisionalOwner), revision: media.identityRevision ?? 0,
+        ...(media.workState && {workState:media.workState}),
         aliases: (media.aliases ?? []).map(({title, language}) => ({title, language})),
         ...(media.developer && {developer: media.developer}),
         classifications: media.classifications ?? [],
-        externalRefs: references.get(String(media._id)),
+        externalRefs: [...new Map(references.get(String(media._id)).map(ref => {
+            const canonical = catalogRef(ref)
+            const {provider,domain,externalId} = canonical
+            return [canonical.key,{provider,domain,externalId}]
+        })).values()],
         publication: {status: 'unknown', seasonBreaks: [], hiatuses: [], officialSources: [], ...media.publication},
     }]))
 }
@@ -105,7 +111,7 @@ async function attach(media, refs, session) {
     }
 }
 
-async function create(owner, input, session, {legacyListItemId} = {}) {
+async function create(owner, input, session, {legacyListItemId, workState, workIntakeKey, snapshot} = {}) {
     if (!input.kind || !input.title) invalid('identity kind or title')
     if (!input.shared && !input.localKey && !input.externalRefs?.length && !legacyListItemId) invalid('localKey for a title without external references')
     if ((input.publication?.officialSources || input.publication?.references) && !input.shared) invalid('publication links on a provisional identity')
@@ -117,7 +123,7 @@ async function create(owner, input, session, {legacyListItemId} = {}) {
         adult: input.kind === 'AVN' ? 'adult' : 'unknown',
         titleKeys: catalogTitleKeys(input.kind,input.title,input.aliases),
         provisionalOwner: input.shared ? undefined : owner,
-        localKey: input.localKey, legacyListItemId, publication: input.publication, identityRevision: 1,
+        localKey: input.localKey, legacyListItemId, publication: input.publication, identityRevision: 1, workState, workIntakeKey, snapshot,
     }], {session})
     await attach(media, input.externalRefs ?? [], session)
     return media.toObject()
@@ -230,19 +236,78 @@ async function matchPublicReading(title, session = null) {
         matches: [...(await describeAll(matches.slice(0, 20), session)).values()],
         truncated: matches.length > 20}
 }
-async function searchSharedComics(title, session) {
+async function searchSharedComics(titles, session) {
+    const terms = Array.isArray(titles) ? titles : [titles]
+    const keys = [...new Set(terms.flatMap(title => [titleKey(title),ReadingTitle.titleKey(title)]))]
     const matches = await Entity.find({kind:{$in:ReadingTitle.comics},provisionalOwner:null,mergedInto:null,
-        titleKeys:{$in:[titleKey(title),ReadingTitle.titleKey(title)]}})
+        $or:[{workIntakeKey:{$exists:false}}, {workState:'identified'}],
+        titleKeys:{$in:keys}})
         .sort('_id').limit(21).maxTimeMS(1500).session(session).lean()
     return {matches:[...(await describeAll(matches.slice(0,20),session)).values()],truncated:matches.length>20}
 }
 
-// A caller may use this only with a record resolved by a server connector.
-async function ensureProviderReading(input,session) {
-    const existing=await exact(null,{externalRefs:input.externalRefs},session,true)
-    if (existing.length>1) conflict(existing)
-    if (existing.length===1) return existing[0]
-    return create(null,{...input,shared:true},session)
+async function ensureSharedPlaceholder(input, intakeKey, session) {
+    const existing = await Entity.findOne({workIntakeKey:intakeKey}).session(session).lean()
+    if (existing) return existing.mergedInto ? byId(null, existing.mergedInto, session) : existing
+    const {kind,title,aliases,publication} = input
+    return create(null, {kind,title,aliases,publication,shared:true}, session,
+        {workState:'details-under-review', workIntakeKey:intakeKey})
 }
 
-module.exports = {byId, exact, serialize, describeAll, importIdentity, saveIdentity, match, matchPublicReading, searchSharedComics, ensureProviderReading, forLegacy}
+async function fenceSharedWork(id, session) {
+    const result = await Entity.updateOne({_id:id, provisionalOwner:null, mergedInto:null},
+        {$inc:{workWriteFence:1}}, {session, timestamps:false})
+    if (!result.matchedCount) throw new ApiError(409, 'concurrent_change', 'The work changed during the save. Retry against the current work.')
+}
+
+// A caller may use this only with a record resolved by a server connector.
+async function ensureProviderReading(input,session) {
+    return ensureSharedWork(input, session)
+}
+
+async function ensureSharedWork(input, session, details = {}) {
+    const existing=await exact(null,{externalRefs:input.externalRefs},session,true)
+    if (existing.length>1) conflict(existing)
+    if (existing.length===1) {
+        const media = existing[0]
+        if (media.kind !== input.kind && ![ReadingTitle.comics, gameKinds].some(group =>
+            group.includes(media.kind) && group.includes(input.kind))) {
+            throw new ApiError(409, 'kind_conflict', 'Source identity is attached to a different media kind')
+        }
+        const refs = input.externalRefs ?? []
+        const linked = await Reference.find({owner:null, mediaId:media._id, key:{$in:refs.map(ref => ref.key)}})
+            .select('key').session(session).lean()
+        const known = new Set(linked.map(ref => ref.key))
+        const additional = refs.filter(ref => !known.has(ref.key) && !gameSource(ref))
+        const updates = {}
+        if (details.snapshot) {
+            const snapshot = {...media.snapshot}
+            for (const [field,value] of Object.entries(details.snapshot)) {
+                if (snapshot[field] == null || snapshot[field] === '' || Array.isArray(snapshot[field]) && !snapshot[field].length) {
+                    snapshot[field] = value
+                    updates.snapshot = snapshot
+                }
+            }
+            if (media.workState === 'details-under-review' && details.workState === 'identified') {
+                updates.workState = 'identified'
+            }
+            const aliases = new Map((media.aliases ?? []).map(alias => [titleKey(alias.title),alias]))
+            const size = aliases.size
+            for (const alias of input.aliases ?? []) {
+                const key = titleKey(alias.title)
+                if (key !== titleKey(media.title) && !aliases.has(key)) aliases.set(key,alias)
+            }
+            if (aliases.size > size) {
+                updates.aliases = [...aliases.values()]
+                updates.titleKeys = catalogTitleKeys(media.kind,media.title,updates.aliases)
+            }
+        }
+        if (!additional.length && !Object.keys(updates).length) return media
+        if (additional.length) await attach(media, additional, session)
+        await Entity.updateOne({_id:media._id}, {$set:updates,$inc:{identityRevision:1}}, {session})
+        return byId(null, media._id, session)
+    }
+    return create(null,{...input,shared:true},session,details)
+}
+
+module.exports = {byId, exact, serialize, describeAll, importIdentity, saveIdentity, match, matchPublicReading, searchSharedComics, ensureProviderReading, ensureSharedWork, ensureSharedPlaceholder, fenceSharedWork, catalogTitleKeys, forLegacy}

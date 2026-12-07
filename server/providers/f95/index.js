@@ -1,5 +1,15 @@
 const {requestJson} = require('../http')
 const {GameError, sourceIdentity, numberOrNull, safeImage} = require('../../utils/gameInput')
+const {publicText} = require('../../utils/readingTitle')
+
+function tagArray(value) {
+    if (Array.isArray(value)) return value
+    if (typeof value !== 'string') return []
+    try {
+        const parsed = JSON.parse(value)
+        return Array.isArray(parsed) ? parsed : []
+    } catch { return [] }
+}
 
 function normalizeThread(raw, threadId, fetchedVia) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.INDEX_ERROR || typeof raw.name !== 'string' || !raw.name.trim() || typeof raw.version !== 'string') throw new GameError('F95 metadata unavailable or incompatible', 502, raw?.INDEX_ERROR ? 'unavailable' : 'schema_mismatch')
@@ -10,9 +20,15 @@ function normalizeThread(raw, threadId, fetchedVia) {
     // Preserve unknown numeric enums instead of guessing their meaning.
     const statusRaw = String(raw.status ?? '')
     const statuses = {1: 'ongoing', 2: 'completed', 3: 'on-hold', 4: 'abandoned'}
+    const indexed = tagArray(raw.tags)
+    const tagIds = [...new Set(indexed.filter(value => Number.isSafeInteger(value) && value > 0))]
+    const tags = [...new Set([...indexed,...tagArray(raw.unknown_tags)].flatMap(value => {
+        try { return [publicText(value,80)] } catch { return [] }
+    }))]
     return {
         metadata: {
             title: raw.name.slice(0, 500), description: typeof raw.description === 'string' ? raw.description.slice(0, 30000) : '',
+            tags, tagIds,
             threadId, threadUrl: sourceIdentity('F95', threadId).url,
             currentVersion: typeof raw.version === 'string' ? raw.version.slice(0, 120) : null,
             developer: typeof raw.developer === 'string' ? raw.developer.slice(0, 500) : null,

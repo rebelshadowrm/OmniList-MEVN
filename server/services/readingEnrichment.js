@@ -1,6 +1,7 @@
 const {connection} = require('mongoose')
 const Catalog = require('./companionCatalog')
-const {array, choice, invalid, readingKinds, shape, string} = require('../utils/companionInput')
+const {choice, invalid, readingKinds, shape, string} = require('../utils/companionInput')
+const {catalogTitleLimit, publicAliases} = require('../utils/readingTitle')
 const maxChoices = 6
 const maxStaged = 12
 const comicKinds = new Set(['MANGA','MANHWA','MANHUA','WEBCOMIC'])
@@ -14,7 +15,7 @@ function available(address) {
 }
 
 function publicTitle(value) {
-    const title = string(value, 180, 'public reading title')
+    const title = string(value, catalogTitleLimit, 'public reading title')
     if (!/\p{L}/u.test(title) || /[\p{Cc}\p{Cf}<>\\]|:\/\/|\b(?:https?|ftp|file):|\bwww\.|(?:[a-z0-9-]+\.)+[a-z]{2,24}\/|\b(?:token|password|cookie)\s*=/iu.test(title)) {
         invalid('public reading title')
     }
@@ -25,14 +26,8 @@ function consent(value) {
     const input = shape(value, ['title', 'aliases', 'kind', 'confirmed'], 'enrichment consent')
     if (input.confirmed !== true) invalid('public title confirmation')
     const title = publicTitle(input.title)
-    const aliases = input.aliases === undefined ? [] : array(input.aliases, 4, publicTitle, 'public aliases')
-    const seen = new Set([title.normalize('NFKC').toLowerCase()])
-    return {title, aliases: aliases.filter(value => {
-        const key = value.normalize('NFKC').toLowerCase()
-        if (seen.has(key)) return false
-        seen.add(key)
-        return true
-    }), kind:choice(input.kind, readingKinds, 'reading kind'), provenance:'owner-confirmed-public-title'}
+    return {title, aliases:publicAliases(input.aliases ?? [], title), kind:choice(input.kind, readingKinds, 'reading kind'),
+        provenance:'owner-confirmed-public-title'}
 }
 
 // Project at this boundary, even when the input came from a typed document.

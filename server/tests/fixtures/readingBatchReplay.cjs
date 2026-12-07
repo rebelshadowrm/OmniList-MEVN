@@ -27,8 +27,34 @@ global.fetch = async (input, options) => {
     if (url.href === 'https://graphql.anilist.co/') {
         const {variables} = JSON.parse(options.body)
         process.send({provider:'ANILIST', title:variables.title, url:String(url), body:options.body})
-        return Response.json({data:{Page:{media:[{id:7301, format:'MANGA', countryOfOrigin:'JP',
-            title:{english:variables.title}}]}}})
+        return Response.json({data:{Page:{pageInfo:{hasNextPage:false},media:[
+            {id:7301, format:'MANGA', countryOfOrigin:'JP', title:{english:variables.title},
+                staff:{edges:[{role:'Story',node:{name:{full:'Example Different Writer'}}}]}},
+            {id:7302, format:'MANGA', countryOfOrigin:'JP', title:{english:variables.title},
+                synonyms:Array.from({length:26}, (_, index) => 'Authorized Alias ' + index),
+                staff:{edges:[{role:'Story',node:{name:{full:'Example Confirmed Writer'}}}]}},
+        ]}}})
+    }
+    if (url.origin === 'http://127.0.0.1:1' && url.origin === process.env.F95_INDEXER_URL) {
+        const full = /^\/full\/(99021|99022)$/.exec(url.pathname)
+        const id = full?.[1] ?? url.searchParams.get('ids')
+        process.send({provider:'F95', title:id, path:url.pathname})
+        if (url.pathname === '/fast' && id === '99022' && process.env.FIXTURE_F95_AUTH !== 'available') {
+            return new Response('{}',{status:401})
+        }
+        if (url.pathname === '/fast' && ['99021','99022'].includes(id)) return Response.json({[id]:1700000000})
+        if (full) return Response.json({name:'Synthetic F95 catalogue work',version:'1.1',description:'Synthetic public F95 synopsis.',
+            status:'2',tags:'[42,50]',unknown_tags:'["Synthetic tag"]'})
+        throw new Error('Unexpected F95 fixture request')
+    }
+    if (url.href === 'https://api.vndb.org/kana/vn' && process.env.FIXTURE_VNDB_LOOKUP === '1') {
+        const {filters} = JSON.parse(options.body)
+        process.send({provider:'VNDB',filters})
+        if (JSON.stringify(filters) === JSON.stringify(['search','=','Synthetic VNDB Title'])) {
+            return Response.json({more:false,results:[{id:'v99033',title:'Synthetic VNDB Title',
+                aliases:['Synthetic VNDB Alias'],description:'Snapshot from the first lookup.',developers:[{name:'Example Studio'}]}]})
+        }
+        throw new Error('Unexpected VNDB request')
     }
     if (!kitsu && !updates) throw new Error('Unexpected outbound fixture request')
     const title = kitsu ? url.searchParams.get('filter[text]') : JSON.parse(options.body).search

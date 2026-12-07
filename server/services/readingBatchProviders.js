@@ -18,20 +18,23 @@ async function providerSearch(title, provider) {
     if (['candidates', 'unmatched'].includes(response.state)) return response
     const state = providerResult?.state ?? response.state
     const retryAfter = providerResult?.retryAfter ?? response.retryAfter
-    if (['blocked', 'rate_limited'].includes(state) && Number.isFinite(retryAfter)) {
+    if (['blocked', 'authentication_required', 'rate_limited'].includes(state) && Number.isFinite(retryAfter)) {
         await Cooldown.updateOne({_id:provider}, {$max:{until:new Date(Date.now() + Math.max(1, retryAfter) * 1000)},
             $set:{state}}, {upsert:true, writeConcern:{w:'majority'}})
     }
     return {state, retryAfter}
 }
 
-async function fallback(terms, {names, explicit}, {connectorIdentity, compare, findExisting}) {
+async function fallback(terms, {names, explicit}, {connectorIdentity, compare, findExisting}, {lookup, checkpoint} = {}) {
     const providers = configuredProviders()
     if (!providers.length) return {state:'deferred', reason:'providers-disabled'}
     const deadline = Date.now() + 10_000
-    let allEmpty = true
-    for (const title of names) {
-        for (const provider of providers) {
+    const configuration = providers.join(',')
+    const job = providers.flatMap(provider => names.filter(title => title.length <= 180).map(title => ({provider,title})))
+    const resume = lookup?.configuration === configuration ? lookup : {next:0, allEmpty:true}
+    let {allEmpty} = resume
+    for (let index = resume.next; index < job.length; index++) {
+            const {provider,title} = job[index]
             if (Date.now() >= deadline) return {state:'deferred', reason:'provider-budget', retryAfter:1}
             const response = await providerSearch(title, provider)
             if (!['candidates', 'unmatched'].includes(response.state)) {
@@ -55,10 +58,14 @@ async function fallback(terms, {names, explicit}, {connectorIdentity, compare, f
                     _id:String(existing._id), identityRevision:existing.identityRevision,
                 }})
             }
-            if (candidates.size) return {...compare([...candidates.values()], terms), source:'connector'}
-        }
+            if (candidates.size) {
+                const decision = compare([...candidates.values()],terms)
+                if (decision.state !== 'miss') return {...decision,source:'connector'}
+            }
+            if (checkpoint) await checkpoint({configuration,next:index + 1,allEmpty})
     }
-    return {state:'miss', reason:'no-catalog-match', source:'connector',
+    if (names.some(title => title.length > 180)) return {state:'deferred', reason:'provider-title-length'}
+    return {state:'miss', reason:allEmpty ? 'no-catalog-match' : 'no-compatible-edition', source:'connector',
         ...(allEmpty && {confirmedEmptyProviders:providers})}
 }
 

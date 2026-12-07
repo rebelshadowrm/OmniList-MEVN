@@ -3,36 +3,45 @@
           sortIconPosition="before">
     <template #head>
       <tr>
-        <th class="table-img-head"></th>
-        <OmniTh class="table-title-head" sortKey="title" defaultSort="desc">Title</OmniTh>
-        <OmniTh class="table-type-head" sortKey="mediaType">Type</OmniTh>
-        <OmniTh class="table-rating-head" sortKey="rating">Rating</OmniTh>
-        <OmniTh class="table-progress-head" sortKey="progress">Progress</OmniTh>
+        <th v-if="!compact" class="table-img-head" aria-label="Cover"></th>
+        <th v-if="profileList" class="table-title-head" scope="col">Title</th>
+        <OmniTh v-else class="table-title-head" sortKey="title" defaultSort="desc">Title</OmniTh>
+        <th v-if="profileList && !compact" class="table-type-head" scope="col">Type</th>
+        <OmniTh v-else-if="!compact" class="table-type-head" sortKey="mediaType">Type</OmniTh>
+        <th v-if="profileList" class="table-rating-head" scope="col">Rating</th>
+        <OmniTh v-else class="table-rating-head" sortKey="rating">Rating</OmniTh>
+        <th v-if="profileList && !compact" class="table-progress-head" scope="col">Progress</th>
+        <OmniTh v-else-if="!compact" class="table-progress-head" sortKey="progress">Progress</OmniTh>
       </tr>
     </template>
     <template #body="{ rows }">
-      <tr v-for="row in rows" :key="row.id">
-        <td class="table-img-row">
-          <router-link :to="mediaDetailPath(row)">
+      <tr v-for="row in rows" :key="row._id ?? row.id">
+        <td v-if="!compact" class="table-img-row">
+          <router-link v-if="mediaDetailPath(row)" :to="mediaDetailPath(row)">
             <img :src="imageSrc(row.image, 'poster', row.title)"
                  :alt="row.title"
                  @error="setFallbackImage($event, 'poster', row.title)">
           </router-link>
         </td>
         <td class="table-title-row">
-          <router-link :to="mediaDetailPath(row)">{{ row.title }}</router-link>
+          <component :is="mediaDetailPath(row) ? 'RouterLink' : 'span'" :to="mediaDetailPath(row)"><template
+              v-for="(part, index) in titleParts(row.title)" :key="index"><wbr v-if="index">{{ part }}</template></component>
+          <div v-if="compact || showStatus">
+            <small>{{ rowSummary(row) }}</small>
+          </div>
         </td>
-        <td class="table-type-row">
+        <td v-if="!compact" class="table-type-row">
           {{ mediaLabel(row) }}
         </td>
         <td class="table-rating-row">
           <select @change="updateRating(row, $event)"
-                  :disabled="loggedInUser?.user?._id !== user?._id"
-                  id="rating"
+                  :disabled="!canEdit(row)"
+                  :aria-label="'Rating for ' + row.title"
                   name="rating"
                   class="rating-dropdown"
                   :value="ratingValue(row)">
             <option value="0">-</option>
+            <option v-if="ratingValue(row) > 0 && !Number.isInteger(ratingValue(row))" :value="ratingValue(row)">{{ ratingValue(row) }}</option>
             <option value="1">1</option>
             <option value="2">2</option>
             <option value="3">3</option>
@@ -45,10 +54,11 @@
             <option value="10">10</option>
           </select>
         </td>
-        <td class="table-progress-row">
+        <td v-if="!compact" class="table-progress-row">
           <input @change="progressChange(row, $event)"
                  @keydown.enter.prevent="$event.target.blur()"
-                 :disabled="loggedInUser?.user?._id !== user?._id"
+                 :disabled="!canEdit(row)"
+                 :aria-label="'Progress for ' + row.title"
                  class="media-progress"
                  min="0"
                  inputmode="numeric"
@@ -56,7 +66,7 @@
                  :value="progressValue(row)">
           <span class="slash">&nbsp;/&nbsp;</span>
           <span class="totalEps">{{ progressTotal(row) ?? '-' }}</span>
-          <i v-if="loggedInUser?.user?._id === user?._id" @click="increase(row)" class="fas fa-plus addIcon"></i>
+          <i v-if="canEdit(row)" @click="increase(row)" class="fas fa-plus addIcon"></i>
         </td>
       </tr>
     </template>
@@ -67,7 +77,7 @@
 import useUser from "../composables/user"
 import MediaListService from "../services/MediaListService";
 import UserService from "../services/UserService";
-import {mediaConfig} from "../config/mediaTypes.js";
+import {MEDIA_TYPES, mediaConfig} from "../config/mediaTypes.js";
 import {imageOrFallback, useFallbackImage} from "../utils/fallbackImages";
 import OmniTable from "./table/OmniTable.vue";
 import OmniTh from "./table/OmniTh.vue";
@@ -81,6 +91,10 @@ export default {
   props: {
     mediaList: Array,
     animeList: Array,
+    profileList: Boolean,
+    profileOwnerId: String,
+    compact: Boolean,
+    showStatus: Boolean,
   },
   computed: {
     rows() {
@@ -92,6 +106,7 @@ export default {
     loggedInUser: {}
   }),
   async created() {
+    if (this.profileList) return
     try {
       const {getUser} = useUser()
       this.loggedInUser = getUser()
@@ -106,6 +121,20 @@ export default {
     }
   },
   methods: {
+    canEdit(row) {
+      if (this.profileList) return Boolean(this.profileOwnerId && row.editable)
+      return Boolean(this.user?._id && this.loggedInUser?.user?._id === this.user._id)
+    },
+    titleParts(title) {
+      return this.profileList ? String(title ?? '').split(/(\S{18})(?=\S)/u).filter(Boolean) : [title]
+    },
+    rowSummary(row) {
+      const status = {planning:'Planning', watching:'Watching', reading:'Reading', playing:'Playing',
+        repeating:'Repeating', 'caught-up':'Caught up', completed:'Completed', 'on-hold':'On Hold', dropped:'Dropped'}[row.status]
+      const progress = row.progressUnit === 'percent' ? this.progressValue(row) + '%' :
+        this.progressTotal(row) ? this.progressValue(row) + '/' + this.progressTotal(row) : null
+      return [this.compact && this.mediaLabel(row), this.showStatus && status, this.compact && progress].filter(Boolean).join(' · ')
+    },
     imageSrc(src, type, label) {
       return imageOrFallback(src, type, label)
     },
@@ -113,9 +142,9 @@ export default {
       useFallbackImage(event, type, label)
     },
     ratingValue(row) {
-      const rating = Number.parseInt(row?.rating, 10)
+      const rating = Number(row?.rating)
 
-      return Number.isNaN(rating) || rating < 1 ? 0 : rating
+      return !Number.isFinite(rating) || rating <= 0 ? 0 : rating
     },
     progressValue(row) {
       const progress = Number.parseInt(row?.progress, 10)
@@ -125,11 +154,12 @@ export default {
     async updateRating(row, e) {
       const mediaId = this.mediaId(row)
       const mediaType = this.mediaType(row)
-      const rating = Number.parseInt(e.target.value, 10) || 0
-      if (this?.user?._id) {
+      const rating = Number(e.target.value) || 0
+      const owner = this.profileList ? this.profileOwnerId : this.user?._id
+      if (owner && this.canEdit(row)) {
         try {
           const data = {rating}
-          const res = await MediaListService.updateMediaListItem(this?.user?._id, mediaType, mediaId, data)
+          const res = await MediaListService.updateMediaListItem(owner, mediaType, mediaId, data)
           if (res?.status === 200) {
             row.rating = rating
           }
@@ -164,10 +194,11 @@ export default {
       e.target.value = `${row.progress ?? 0}`
     },
     async updateListProgress(mediaId, mediaType, progress) {
-      if (this?.user?._id) {
+      const owner = this.profileList ? this.profileOwnerId : this.user?._id
+      if (owner) {
         try {
           const data = {progress}
-          const res = await MediaListService.updateMediaListItem(this?.user?._id, mediaType, mediaId, data)
+          const res = await MediaListService.updateMediaListItem(owner, mediaType, mediaId, data)
           return res?.status === 200
         } catch (err) {
           console.log(err.message)
@@ -183,12 +214,19 @@ export default {
       return row?.entityRef?.externalId ?? row?.externalId ?? row?.sourceId ?? row?.mediaId ?? row?.animeId
     },
     mediaDetailPath(row) {
-      const config = mediaConfig(this.mediaType(row))
+      if (row.workId) return `/works/${row.workId}`
+      const type = this.mediaType(row)
+      const id = this.mediaId(row)
+      if (this.profileList && (!id || (!row.firstPartyReading && !MEDIA_TYPES[type]))) return null
+      if (row.firstPartyReading) return `/reading/${id}`
+      const config = mediaConfig(type)
 
       return `/${config.path}/${this.mediaId(row)}`
     },
     mediaLabel(row) {
-      return mediaConfig(this.mediaType(row)).label
+      const type = this.mediaType(row)
+      if (!this.profileList) return mediaConfig(type).label
+      return row.classifications?.join(' / ') || MEDIA_TYPES[type]?.label || type
     },
     progressTotal(row) {
       const total = Number.parseInt(row?.progressTotal ?? row?.totalEpisodes, 10)

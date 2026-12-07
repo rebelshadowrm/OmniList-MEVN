@@ -4,6 +4,8 @@ const User = require('../../models/user/user')
 const Suggestion = require('../../models/gameSourceSuggestion')
 const {GameError, text, sourceIdentity} = require('../../utils/gameInput')
 const catalog = require('../../services/gameCatalog')
+const {workTracking} = require('../../services/companion')
+const {publicText} = require('../../utils/readingTitle')
 const router = express.Router()
 const owner = req => req.user?.user?._id
 const wrap = handler => async (req, res) => {
@@ -42,8 +44,11 @@ router.get('/games/search', wrap(async (req, res) => {
 }))
 router.post('/games/import', authenticateToken, wrap(async (req, res) => {
     await require('../../providers/budget').reserve(`GAME_WRITE:${owner(req)}`)
-    const id = await catalog.importGame(req.body.source, req.body.externalId ?? req.body.url, owner(req))
-    res.status(201).json(await catalog.gameDetail(id))
+    const title = req.body.title === undefined ? undefined : publicText(req.body.title, 500)
+    const {id,resolution} = await catalog.importGame(req.body.source, req.body.externalId ?? req.body.url, owner(req), {title})
+    const binding = await workTracking(owner(req),String(id),{baseRevision:0,patch:{status:'planning'}},
+        {game:true,keepExisting:true})
+    res.status(201).json({...await catalog.gameDetail(id),resolution,binding})
 }))
 router.get('/games/:entityId', wrap(async (req, res) => res.json(await catalog.gameDetail(req.params.entityId))))
 router.get('/games/:entityId/updates', wrap(async (req, res) => {

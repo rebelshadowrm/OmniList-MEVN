@@ -1,0 +1,20 @@
+# Desktop game refresh revision 1
+
+Use this workflow for a user-requested check of games already in their OmniList library. Enable it in the client when `GET /api/companion/v1/capabilities` advertises `savedWork.gameRefresh.revision: 1`. The [saved-work schema](saved-work.schema.json) defines `gameRefreshRequest` and `gameRefreshReceipt`. The [synthetic examples](fixtures/saved-work-v1.synthetic.json) show a request and a quota wait.
+
+1. Send `POST /api/companion/v1/game-refresh-batches` with an active OmniList Desktop Companion bearer, an `Idempotency-Key`, and JSON `{"gameIds":[...]}`. Send 1–20 distinct current canonical game IDs in at most 8 KiB. A batch can cover up to 40 F95/VNDB sources. Split the request if the server returns `422 refresh_source_limit`. The account can start one new batch per three seconds. A submission `429` includes `Retry-After` and `retryAt`.
+2. A `202` returns the durable batch and a `Location` header. Repeat the same ordered IDs and key after a transport failure. Replay returns the same batch with its latest receipt. A different payload under the same key returns `409 idempotency_conflict`. Use a new key for a deliberate new check.
+3. Read `GET /api/companion/v1/game-refresh-batches/:batchId` with the same account's active Desktop bearer. A receipt lasts 24 hours. Reading it does not start jobs or call providers. Use ordinary bounded polling while a request is active, honor source `retryAt` timestamps, and stop when the receipt is `complete`. A different account receives HTTP 404. A game that has left the account's library reads back as `not-tracked`.
+
+Each row is `accepted`, `not-tracked`, or `missing-source`. An accepted row has one or more registered F95/VNDB sources to report. Missing and untracked IDs share the `not-tracked` response. The source `runId` identifies the job generation, and concurrent requests for one source can share it. The result includes only the source record ID, provider, outcome, and the last good release version, publisher status and success time. A source with no previous success has `lastGood: null`. Tracking status, rating, installed version, last played version and history remain personal and refresh does not update them.
+
+| Source state | Handling |
+|---|---|
+| `queued`, `running` | Work is pending. `lastGood` may already have a prior snapshot. |
+| `quota-wait` | Work is pending until at least `retryAt`. The existing provider budget and source cooldown both feed this state. A worker-observed provider rate limit also carries `errorCode: "rate_limited"`. |
+| `provider-failed` | Show the failure and retain `lastGood`. A new Desktop-initiated job stops on a terminal provider failure. Offer an explicit retry with a new key after `retryAt`. A shared Website job may still be retrying, as indicated by `terminal: false`. |
+| `provider-disabled`, `missing-source` | Terminal for this receipt. Retry only after configuration or source linkage changes. |
+| `refreshed` | Terminal success for this run; use its `lastGood` and `finishedAt`. |
+| `result-unavailable` | Terminal receipt failure. The worker did not leave verifiable completion for this generation. Keep the last good snapshot and surface the missing result. |
+
+The existing Website `POST /api/catalog/games/:entityId/refresh` retains its Website-only authentication. The new endpoint accepts canonical IDs only and uses the existing trusted provider adapters and durable budget. The production capability requires Companion readiness, `OMNILIST_SAVED_WORK_V1_ENABLED=1`, and `OMNILIST_COMPANION_GAME_REFRESH_ENABLED=1`. Upgrade the Website and game refresh worker from the same source before enabling the last flag. The worker uses the same database as the Website and runs via `npm run worker:games`. Configure and authorize each provider independently. Disabling the capability stops Desktop submissions and receipt access. Saved snapshots and personal tracking stay readable, and previously queued jobs remain in the shared worker queue.

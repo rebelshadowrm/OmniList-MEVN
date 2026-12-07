@@ -1,4 +1,4 @@
-const {randomUUID} = require('node:crypto')
+const {createHash, randomUUID} = require('node:crypto')
 const {isDeepStrictEqual} = require('node:util')
 const Catalog = require('./companionCatalog')
 const Companion = require('./companion')
@@ -7,8 +7,10 @@ const Providers = require('./readingBatchProviders')
 const Item = require('../models/mediaListItem')
 const MaintainerReview = require('../models/readingMaintainerReview')
 const {ReadingRecovery} = require('../models/companion')
+const {saveObservations} = require('./readingObservations')
 const {ApiError} = require('../utils/companionInput')
-const {serialComic, titleKey} = require('../utils/readingTitle')
+const {publicText, serialComic} = require('../utils/readingTitle')
+const {validateSeriesObservation} = require('../utils/readingBatchInput')
 
 const termsFor = (capture, allowProviders) => ({
     title:capture.title, aliases:capture.aliases, creators:capture.creators,
@@ -16,9 +18,9 @@ const termsFor = (capture, allowProviders) => ({
 })
 const changed = () => new ApiError(409, 'reading_resolution_changed', 'Read the current catalog choices before linking this source.')
 
-async function decide(owner, capture, allowProviders, {localOnly = false} = {}) {
-    const existing = await ReadingRecovery.findOne({owner, sourceKey:capture.sourceKey}).select('trackingId').lean()
-    if (existing) {
+async function decide(owner, capture, allowProviders, {localOnly = false, lookup, checkpoint} = {}) {
+    const existing = await ReadingRecovery.findOne({owner, sourceKey:capture.sourceKey}).select('trackingId resolution').lean()
+    if (existing && (!existing.resolution || existing.resolution === 'identified')) {
         const item = await boundMedia(owner, existing.trackingId)
         if (item) return {state:'bound'}
     }
@@ -30,7 +32,7 @@ async function decide(owner, capture, allowProviders, {localOnly = false} = {}) 
     return Providers.fallback(terms, Resolution.termsFor(terms), {
         compare:Resolution.compare, connectorIdentity:Resolution.connectorIdentity,
         findExisting:identity => Catalog.exact(null, {externalRefs:identity.externalRefs}, null, true),
-    })
+    }, {lookup, checkpoint})
 }
 
 async function boundMedia(owner, trackingId) {
@@ -67,22 +69,15 @@ function mergeCapture(previous, capture) {
     return {...capture, progress, observations:observed}
 }
 
-function reviewChoices(decision, capture) {
-    return (decision.items ?? []).slice(0, 4).map(item => {
+function reviewChoices(decision) {
+    return (decision.items ?? []).map(item => {
         const choiceId = randomUUID()
         const source = decision.source
         const view = publicChoice({choiceId, item, source})
         if (source === 'omnilist') return {view, selection:{choiceId, source, item:{id:item.id, revision:item.revision}}}
 
         const {identity, existing} = item
-        const alias = [capture.title, ...capture.aliases].map(titleKey)
-            .map(key => identity.aliases.find(alias => key === titleKey(alias.title))).find(Boolean) ?? identity.aliases[0]
-        const credits = (identity.publication.editionDetails?.creatorCredits ?? []).filter(({name, role}) =>
-            Buffer.byteLength(name) <= 120 && (!role || Buffer.byteLength(role) <= 64)).slice(0, 4)
-        const compact = {kind:identity.kind, title:identity.title, externalRefs:identity.externalRefs,
-            aliases:alias ? [alias] : [], publication:{references:identity.publication.references,
-                ...(credits.length && {editionDetails:{creatorCredits:credits, creators:[...new Set(credits.map(({name}) => name))]}})}}
-        return {view, selection:{choiceId, source, item:{identity:compact, existing}}}
+        return {view, selection:{choiceId, source, item:{identity, existing}}}
     })
 }
 
@@ -123,7 +118,28 @@ async function selectedEntity(owner, capture, selection, session) {
     return Resolution.resolveDecision(owner, termsFor(capture, true), {state:'single', source, item}, session)
 }
 
-async function persist({owner, device, capture, decision, previous, save}) {
+function placeholderInput(capture) {
+    let description
+    try { description = publicText(capture.synopsis, 4000) } catch { /* Optional public description. */ }
+    const credits = capture.creators ?? []
+    return {kind:capture.medium ?? 'MANGA', title:capture.title,
+        aliases:capture.aliases.map(title => ({title, language:'und'})),
+        publication:{editionDetails:{...(description && {description}),
+            ...(credits.length && {creatorCredits:credits, creators:[...new Set(credits.map(credit => credit.name))]})}}}
+}
+
+function resolutionFor(decision, pending, review) {
+    if (!pending) return 'identified'
+    if (review) return 'ambiguous'
+    if (decision.state === 'deferred') {
+        return decision.reason === 'authentication_required' ? 'authentication-required' :
+            ['incomplete','partial','provider-title-length'].includes(decision.reason) ? 'incomplete' : 'retryable'
+    }
+    return decision.confirmedEmptyProviders?.length || decision.reason === 'no-compatible-edition' ? 'no-match' :
+        decision.reason === 'providers-not-requested' ? 'not-searched' : 'incomplete'
+}
+
+async function persist({owner, device, capture, decision, previous, save, savedWorkRevision, retryAt, evidenceRevision}) {
     return Companion.runReadingCapture(owner, device, async ({context, tracking, editTracking, linkTracking}) => {
         const {session} = context
         const filter = {owner, sourceKey:capture.sourceKey}
@@ -131,22 +147,35 @@ async function persist({owner, device, capture, decision, previous, save}) {
         const current = stored && tracking.get(String(stored.trackingId))
         if (stored && !current) throw changed()
         if (previous && (!current || String(current.resourceId) !== previous.trackingId ||
-            current.value.media.id !== previous.mediaId || !current.value.media.provisional)) throw changed()
+            current.value.media.id !== previous.mediaId || !(current.value.media.provisional ||
+                savedWorkRevision && stored.resolution === 'ambiguous'))) throw changed()
+        if (previous?.saved && savedWorkRevision && (current.sequence !== previous.saved.trackingRevision ||
+            current.value.media.revision !== previous.saved.mediaRevision)) throw changed()
 
-        const privateCapture = mergeCapture(stored?.capture, captureSource(capture))
+        const privateCapture = savedWorkRevision && stored ? stored.capture : mergeCapture(stored?.capture, captureSource(capture))
+        if (savedWorkRevision && stored) {
+            for (const event of capture.source.observations ?? []) validateSeriesObservation(event, stored.capture)
+        }
         if (decision.state === 'keep') {
+            if (savedWorkRevision) throw changed()
             const outcome = {state:'tentative', reason:'kept-private', mediaId:previous.mediaId, trackingId:previous.trackingId}
             await save({outcome}, session)
             return outcome
         }
 
         let entity
-        const alreadyLinked = current && !current.value.media.provisional
+        const alreadyLinked = current && !current.value.media.provisional &&
+            (!stored.resolution || stored.resolution === 'identified')
         if (alreadyLinked) entity = await Catalog.byId(null, current.value.media.id, session)
         else if (decision.state === 'bound') throw changed()
         else if (decision.state === 'select') entity = await selectedEntity(owner, capture, decision.selection, session)
         else if (decision.state === 'single') entity = await Resolution.resolveDecision(owner, termsFor(capture, true), decision, session)
-        else if (current) entity = await Catalog.byId(owner, current.value.media.id, session)
+        else if (current && (!savedWorkRevision || !current.value.media.provisional)) {
+            entity = await Catalog.byId(owner, current.value.media.id, session)
+        } else if (savedWorkRevision) {
+            const intakeKey = createHash('sha256').update(owner + ':' + capture.sourceKey).digest('hex')
+            entity = await Catalog.ensureSharedPlaceholder(placeholderInput(capture), intakeKey, session)
+        }
         else entity = await Catalog.importIdentity(owner, {kind:capture.medium ?? 'MANGA', title:capture.title,
             localKey:'browser-inventory:' + capture.sourceKey}, session)
         if (!entity) throw changed()
@@ -165,9 +194,10 @@ async function persist({owner, device, capture, decision, previous, save}) {
                     localKey:'browser-inventory:' + capture.sourceKey}, session)
         }
         const target = String(entity._id) === media.id ? media : await Catalog.serialize(entity, session)
+        if (savedWorkRevision && !target.provisional) await Catalog.fenceSharedWork(target.id, session)
         if (current && !multiple && current.value.media.id !== target.id) {
             const linked = await linkTracking(context, {id:trackingId, mediaId:target.id, baseRevision:current.sequence, patch:{}},
-                current, tracking, async (_media, duplicate) => {
+                current, tracking, savedWorkRevision ? undefined : async (_media, duplicate) => {
                     if (!duplicate) return
                     if (await ReadingRecovery.countDocuments({owner, trackingId}).session(session) !== 1) throw changed()
                     const {media:oldMedia, ...reading} = current.value
@@ -182,31 +212,63 @@ async function persist({owner, device, capture, decision, previous, save}) {
             if (existing) trackingId = String(existing.resourceId)
             else {
                 const {completedChapter, resumeChapter} = privateCapture.progress
-                const item = await editTracking(context, {baseRevision:0, patch:{status:'planning', completedChapter, resumeChapter}}, null, target)
+                const item = await editTracking(context, {baseRevision:0, patch:{status:capture.status ?? 'planning', completedChapter, resumeChapter}},
+                    null, target, {publicTracking:Boolean(savedWorkRevision)})
                 trackingId = item.id
             }
         }
-        if (!stored || trackingId !== String(stored.trackingId) || !isDeepStrictEqual(stored.capture, privateCapture)) {
-            await ReadingRecovery.updateOne(filter, {$set:{trackingId, capture:privateCapture}}, {upsert:true, session})
+        if (!savedWorkRevision && current && (capture.status !== undefined || capture.source.observations !== undefined) && !multiple &&
+            (!stored.capture.progress?.observedAt || capture.progress.observedAt > stored.capture.progress.observedAt) &&
+            String(current.resourceId) === trackingId && current.value.media.id === target.id) {
+            const {completedChapter, resumeChapter} = capture.progress
+            await editTracking(context, {baseRevision:current.sequence, patch:{
+                ...(capture.status !== undefined && {status:capture.status}), ...(completedChapter !== undefined && {completedChapter}),
+                ...(resumeChapter !== undefined && {resumeChapter}),
+            }}, current)
         }
-        const review = target.provisional && (multiple || ['review', 'private'].includes(decision.state))
-        const choices = review && !multiple ? reviewChoices(decision, capture) : []
+        const pending = target.provisional || Boolean(savedWorkRevision && !alreadyLinked && !['single','select'].includes(decision.state))
+        const review = pending && (multiple || ['review', 'private'].includes(decision.state))
+        const resolution = savedWorkRevision ? resolutionFor(decision, pending, review) : undefined
+        if (!stored || resolution !== stored.resolution || trackingId !== String(stored.trackingId) || !isDeepStrictEqual(stored.capture, privateCapture)) {
+            const captureChanged = !stored || !isDeepStrictEqual(stored.capture, privateCapture)
+            await ReadingRecovery.updateOne(filter, {$set:{trackingId, capture:privateCapture, ...(resolution && {resolution})},
+                ...(captureChanged && {$inc:{sourceRevision:1}})}, {upsert:true, session})
+        }
+        await saveObservations(owner, capture.sourceKey, capture.source.observations, session)
+        const choices = review && !multiple ? reviewChoices(decision) : []
         const reason = multiple ? 'duplicate-tracking' : decision.reason ?? (review ? 'multiple-candidates' : 'no-catalog-match')
-        const outcome = {state:target.provisional ? review ? 'review' : 'tentative' : 'linked', trackingId, mediaId:target.id,
-            ...(target.provisional && {reason}),
-            ...(review && {choices:choices.map(choice => choice.view)})}
+        const state = !pending ? 'linked' : review ? 'review' : retryAt ? 'deferred' : 'tentative'
+        const outcome = {state, trackingId, mediaId:target.id, ...(resolution && {resolution}),
+            ...(pending && {reason}),
+            ...(review && {choices:choices.map(({view}) => savedWorkRevision ? {
+                choiceId:view.choiceId, ...(view.mediaId && {mediaId:view.mediaId}), evidence:{
+                    kind:view.medium,title:view.title,aliases:view.aliases ?? [],creators:view.creators ?? [],
+                    ...(view.format && {format:view.format}), ...(view.synopsis && {synopsis:view.synopsis}),
+                },
+            } : view)}),
+            ...(review && (savedWorkRevision || Number.isInteger(decision.candidateCount)) && {
+                ...(decision.candidateCountLowerBound ? {candidateCountLowerBound:decision.candidateCountLowerBound} :
+                    {candidateCount:decision.candidateCount ?? choices.length}),
+                choicesComplete:choices.length >= 2 && decision.choicesComplete !== false,
+                ...(savedWorkRevision && {evidenceRevision}),
+            })}
         if (review && current) {
             await MaintainerReview.updateOne({owner, trackingId, state:'pending'}, {$set:{state:'superseded'}}, {session})
         }
-        if (outcome.state === 'tentative' && decision.confirmedEmptyProviders?.length) {
+        if (target.provisional && outcome.state === 'tentative' && decision.confirmedEmptyProviders?.length) {
             const currentCatalog = await Resolution.shared(owner, termsFor(capture, true), session)
             if (currentCatalog.state !== 'miss') throw changed()
             const {title, aliases, medium} = capture
             await MaintainerReview.updateOne({trackingId}, {$setOnInsert:{owner, provisionalId:target.id,
                 title, aliases, medium, providers:decision.confirmedEmptyProviders}}, {session, upsert:true})
         }
-        await save({outcome, ...(review && {choices:choices.map(choice => choice.selection)})}, session)
-        return outcome
+        const savedItem = await Item.findOne({_id:trackingId, user:owner}).select('+companion +companionPrivate +mediaIdentityId +notes +personalTags +playedVersion +installedVersion +savedVersion')
+            .session(session).lean()
+        if (!savedItem) throw changed()
+        const binding = await Companion.saveTrackingBinding(context, savedItem, entity)
+        await save({outcome:{...outcome, saved:{...binding, sourceKey:capture.sourceKey}}, retryAt,
+            ...(review && {choices:choices.map(choice => choice.selection)})}, session)
+        return {...outcome, saved:{...binding, sourceKey:capture.sourceKey}}
     })
 }
 

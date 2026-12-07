@@ -1,0 +1,471 @@
+{
+  "capabilities": {
+    "revision": 1,
+    "readingBatch": true,
+    "readingProgress": {"revision": 1},
+    "gameEnrollment": true,
+    "gameSourceClaims": {"revision": 1},
+    "gameLookup": {"revision": 1},
+    "gameRefresh": {"revision": 1, "maxGames": 20, "maxSources": 40, "receiptSeconds": 86400},
+    "gameTrackingStatuses": ["planning", "playing", "caught-up", "completed", "on-hold", "dropped"],
+    "publicPage": true,
+    "limits": {
+      "readingBatchBytes": 4194304,
+      "readingBatchCaptures": 1000,
+      "gameImportBytes": 524288,
+      "gameImportRows": 100,
+      "observationsPerSourcePerRequest": 50
+    }
+  },
+  "gameLookupProvider": {
+    "provider": "VNDB",
+    "state": "candidates",
+    "candidates": [
+      {"externalId": "v99033", "title": "Synthetic VNDB Title", "aliases": ["Synthetic VNDB Alias"]}
+    ]
+  },
+  "ownerGameSourceClaims": {
+    "trackingId": "000000000000000000000035",
+    "claims": [
+      {"provider": "F95", "domain": "GAME", "externalId": "99102", "verification": "unverified"}
+    ]
+  },
+  "readingProgressRequest": {
+    "baseTrackingRevision": 3,
+    "baseSourceRevision": 1,
+    "observation": {
+      "resumeUrl": "https://mangak.io/synthetic-harbor/chapter-35?view=synthetic#page-2",
+      "resumeChapter": "35",
+      "observedAt": "2026-01-01T12:03:00.000Z"
+    }
+  },
+  "gameRefreshRequest": {
+    "gameIds": ["000000000000000000000011", "000000000000000000000012"]
+  },
+  "gameRefreshReceipt": {
+    "batchId": "000000000000000000000001",
+    "expiresAt": "2026-01-02T12:00:00.000Z",
+    "state": "pending",
+    "rows": [
+      {
+        "gameId": "000000000000000000000011",
+        "state": "accepted",
+        "sources": [
+          {
+            "sourceRecordId": "000000000000000000000021",
+            "provider": "F95",
+            "runId": "000000000000000000000031",
+            "state": "quota-wait",
+            "terminal": false,
+            "retryAt": "2026-01-01T12:02:00.000Z",
+            "errorCode": "rate_limited",
+            "lastGood": {
+              "currentVersion": "1.0",
+              "publisherStatus": "completed",
+              "lastSuccessAt": "2026-01-01T12:00:00.000Z"
+            }
+          }
+        ]
+      },
+      {"gameId": "000000000000000000000012", "state": "missing-source", "sources": []}
+    ]
+  },
+  "readingBatch": {
+    "savedWorkRevision": 1,
+    "allowProviders": true,
+    "captures": [
+      {
+        "sourceKey": "0000000000000000000000000000000000000000000000000000000000000001",
+        "title": "Synthetic Harbor",
+        "aliases": [
+          "Harbor Lights",
+          "Harbor Tales",
+          "Harbor Story",
+          "The Old Harbor",
+          "Fifth distinct title"
+        ],
+        "creators": [
+          {
+            "name": "Example Author",
+            "role": "writer"
+          },
+          {
+            "name": "Example Author",
+            "role": "artist"
+          }
+        ],
+        "medium": "MANGA",
+        "status": "reading",
+        "source": {
+          "resumeUrl": "https://reader.example.test/series/synthetic/chapter/35",
+          "series": "synthetic",
+          "observations": [
+            {
+              "resumeUrl": "https://reader.example.test/series/synthetic",
+              "resumeChapter": null,
+              "observedAt": "2026-12-06T12:00:00.000Z"
+            },
+            {
+              "resumeUrl": "https://reader.example.test/series/synthetic/chapter/34",
+              "resumeChapter": "34",
+              "observedAt": "2026-12-06T12:01:00.000Z"
+            },
+            {
+              "resumeUrl": "https://reader.example.test/series/synthetic/chapter/35",
+              "resumeChapter": "35",
+              "observedAt": "2026-12-06T12:02:00.000Z"
+            }
+          ]
+        },
+        "progress": {
+          "completedChapter": "34",
+          "resumeChapter": "35",
+          "observedAt": "2026-12-06T12:02:00.000Z"
+        }
+      }
+    ]
+  },
+  "linked": {
+    "state": "linked",
+    "resolution": "identified",
+    "sourceKey": "0000000000000000000000000000000000000000000000000000000000000001",
+    "saved": {
+      "mediaId": "600000000000000000000023",
+      "mediaRevision": 1,
+      "trackingId": "600000000000000000000021",
+      "trackingRevision": 2,
+      "workState": "identified",
+      "tracking": {
+        "status": "reading",
+        "visibility": "public",
+        "completedChapter": "34",
+        "resumeChapter": "35"
+      },
+      "providerRefs": [
+        {
+          "provider": "KITSU",
+          "domain": "MANGA",
+          "externalId": "901"
+        }
+      ],
+      "sourceKey": "0000000000000000000000000000000000000000000000000000000000000001"
+    }
+  },
+  "miss": {
+    "state": "tentative",
+    "resolution": "no-match",
+    "saved": {
+      "mediaId": "600000000000000000000023",
+      "mediaRevision": 1,
+      "trackingId": "600000000000000000000021",
+      "trackingRevision": 2,
+      "workState": "details-under-review",
+      "tracking": {
+        "status": "reading",
+        "visibility": "public",
+        "completedChapter": "34",
+        "resumeChapter": "35"
+      },
+      "providerRefs": [],
+      "sourceKey": "0000000000000000000000000000000000000000000000000000000000000001"
+    }
+  },
+  "review": {
+    "state": "review",
+    "resolution": "ambiguous",
+    "candidateCount": 2,
+    "choicesComplete": true,
+    "saved": {
+      "mediaId": "600000000000000000000023",
+      "mediaRevision": 1,
+      "trackingId": "600000000000000000000021",
+      "trackingRevision": 2,
+      "workState": "details-under-review",
+      "tracking": {
+        "status": "reading",
+        "visibility": "public",
+        "completedChapter": "34",
+        "resumeChapter": "35"
+      },
+      "providerRefs": [],
+      "sourceKey": "0000000000000000000000000000000000000000000000000000000000000001"
+    },
+    "choices": [
+      {
+        "choiceId": "example-one",
+        "evidence": {
+          "kind": "MANGA",
+          "title": "Synthetic Harbor",
+          "creators": [
+            {
+              "name": "Example Author",
+              "role": "writer"
+            }
+          ]
+        }
+      },
+      {
+        "choiceId": "example-two",
+        "evidence": {
+          "kind": "MANGA",
+          "title": "Synthetic Harbor",
+          "creators": [
+            {
+              "name": "Another Author",
+              "role": "writer"
+            }
+          ]
+        }
+      }
+    ],
+    "evidenceRevision": 1
+  },
+  "largerReview": {
+    "state": "review",
+    "resolution": "ambiguous",
+    "candidateCount": 6,
+    "choicesComplete": false,
+    "saved": {
+      "mediaId": "600000000000000000000023",
+      "mediaRevision": 1,
+      "trackingId": "600000000000000000000021",
+      "trackingRevision": 2,
+      "workState": "details-under-review",
+      "tracking": {
+        "status": "reading",
+        "visibility": "public",
+        "completedChapter": "34",
+        "resumeChapter": "35"
+      },
+      "providerRefs": [],
+      "sourceKey": "0000000000000000000000000000000000000000000000000000000000000001"
+    },
+    "choices": [],
+    "evidenceRevision": 1
+  },
+  "deferred": {
+    "state": "deferred",
+    "resolution": "retryable",
+    "reason": "rate_limited",
+    "retryAt": "2026-12-06T12:04:00.000Z",
+    "saved": {
+      "mediaId": "600000000000000000000023",
+      "mediaRevision": 1,
+      "trackingId": "600000000000000000000021",
+      "trackingRevision": 2,
+      "workState": "details-under-review",
+      "tracking": {
+        "status": "reading",
+        "visibility": "public",
+        "completedChapter": "34",
+        "resumeChapter": "35"
+      },
+      "providerRefs": [],
+      "sourceKey": "0000000000000000000000000000000000000000000000000000000000000001"
+    }
+  },
+  "authRequired": {
+    "state": "deferred",
+    "resolution": "authentication-required",
+    "reason": "provider-authentication-required",
+    "saved": {
+      "mediaId": "600000000000000000000023",
+      "mediaRevision": 1,
+      "trackingId": "600000000000000000000021",
+      "trackingRevision": 2,
+      "workState": "details-under-review",
+      "tracking": {
+        "status": "reading",
+        "visibility": "public",
+        "completedChapter": "34",
+        "resumeChapter": "35"
+      },
+      "providerRefs": [],
+      "sourceKey": "0000000000000000000000000000000000000000000000000000000000000001"
+    }
+  },
+  "reviewCommand": {
+    "sourceKey": "0000000000000000000000000000000000000000000000000000000000000001",
+    "choiceId": "example-one",
+    "mediaRevision": 1,
+    "trackingRevision": 2,
+    "baseEvidenceRevision": 1
+  },
+  "gameImport": {
+    "savedWorkRevision": 1,
+    "existing": "skip",
+    "rows": [
+      {
+        "media": {
+          "kind": "GAME",
+          "title": "Synthetic Game",
+          "externalRefs": [
+            {
+              "provider": "F95",
+              "domain": "GAME",
+              "externalId": "900000000001"
+            }
+          ],
+          "allowPublicPlaceholder": true
+        },
+        "baseRevision": 0,
+        "patch": {
+          "status": "caught-up",
+          "installedVersion": {
+            "value": "1.0"
+          },
+          "lastPlayedVersion": {
+            "value": "0.9"
+          }
+        },
+        "history": [
+          {
+            "eventKey": "synthetic:played-1",
+            "occurredAt": "2026-12-05T12:00:00.000Z",
+            "kind": "played",
+            "version": {
+              "value": "0.9"
+            }
+          }
+        ]
+      },
+      {
+        "media": {
+          "id": "600000000000000000000014"
+        },
+        "baseRevision": 0,
+        "patch": {
+          "status": "planning"
+        }
+      }
+    ]
+  },
+  "approvedCaughtUpEdit": {
+    "savedWorkRevision": 1,
+    "existing": "update",
+    "rows": [
+      {
+        "media": {
+          "id": "600000000000000000000014"
+        },
+        "trackingId": "600000000000000000000017",
+        "baseRevision": 31,
+        "patch": {
+          "status": "caught-up",
+          "rating": 8.5,
+          "lastPlayedVersion": {
+            "value": "0.9"
+          }
+        },
+        "history": [
+          {
+            "eventKey": "synthetic:played-1",
+            "occurredAt": "2026-12-05T12:00:00.000Z",
+            "kind": "played",
+            "version": {
+              "value": "0.9"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "gameEnrollmentReceipt": {
+    "results": [
+      {
+        "row": 0,
+        "state": "saved",
+        "outcome": {
+          "state": "linked",
+          "resolution": "identified",
+          "saved": {
+            "mediaId": "600000000000000000000014",
+            "mediaRevision": 1,
+            "trackingId": "600000000000000000000017",
+            "trackingRevision": 32,
+            "workState": "identified",
+            "providerRefs": [
+              {
+                "provider": "F95",
+                "domain": "GAME",
+                "externalId": "900000000001"
+              }
+            ],
+            "tracking": {
+              "visibility": "public",
+              "status": "caught-up",
+              "installedVersion": {
+                "value": "1.0"
+              },
+              "lastPlayedVersion": {
+                "value": "0.9"
+              }
+            },
+            "historyCompleteness": "complete"
+          }
+        },
+        "acceptedEventKeys": [
+          "synthetic:played-1"
+        ],
+        "skippedEventKeys": []
+      }
+    ]
+  },
+  "ownerTrackingSync": {
+    "cursor": 33,
+    "hasMore": false,
+    "changes": [
+      {
+        "type": "tracking",
+        "id": "600000000000000000000017",
+        "revision": 32,
+        "deleted": false,
+        "value": {
+          "mediaId": "600000000000000000000014",
+          "mediaRevision": 1,
+          "trackingId": "600000000000000000000017",
+          "trackingRevision": 32,
+          "workState": "identified",
+          "providerRefs": [
+            {
+              "provider": "F95",
+              "domain": "GAME",
+              "externalId": "900000000001"
+            }
+          ],
+          "tracking": {
+            "visibility": "public",
+            "status": "caught-up",
+            "installedVersion": {
+              "value": "1.0"
+            },
+            "lastPlayedVersion": {
+              "value": "0.9"
+            }
+          },
+          "historyCompleteness": "complete"
+        }
+      },
+      {
+        "type": "tracking",
+        "id": "600000000000000000000012",
+        "revision": 33,
+        "deleted": true,
+        "replacementTrackingId": "600000000000000000000017"
+      }
+    ]
+  },
+  "ownerHistory": {
+    "trackingId": "600000000000000000000017",
+    "events": [
+      {
+        "eventKey": "synthetic:played-1",
+        "occurredAt": "2026-12-05T12:00:00.000Z",
+        "kind": "played",
+        "version": {
+          "value": "0.9"
+        }
+      }
+    ]
+  }
+}

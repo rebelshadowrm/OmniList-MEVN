@@ -1,7 +1,8 @@
 const {Observation, Import} = require('../models/discovery')
-const {Entity, Source, materializeSource, requireGame, enqueueRefresh} = require('./gameCatalog')
+const {Entity, Source, importGame, materializeSource, requireGame, enqueueRefresh} = require('./gameCatalog')
+const {workTracking} = require('./companion')
 const Item = require('../models/mediaListItem')
-const {GameError, gameRef, objectId, sourceIdentity, sourceIdOnly} = require('../utils/gameInput')
+const {GameError, gameRef, gameStatuses, objectId, sourceIdentity, sourceIdOnly} = require('../utils/gameInput')
 const {parseDiscovery, hash, titleKey, proposedTierScore} = require('../utils/discoveryInput')
 const {releaseSummary} = require('../utils/discoveryStatus')
 
@@ -59,13 +60,18 @@ async function describe(user, id) {
 }
 async function apply(user, id) {
     const draft = await getDraft(user, id)
+    let providerBudget = 3
     // Every operation is replayable. No lock expiry can cause lost or destructive writes.
     for (const row of draft.rows) {
         if (row.error || draft.applied.includes(row.index)) continue
         let entityId
         if (row.identity) {
-            entityId = await materializeSource(row.origin === 'browser'
-                ? sourceIdentity(row.identity.source, row.identity.externalId) : row.identity, null, user)
+            const source = row.origin === 'browser' ? sourceIdentity(row.identity.source, row.identity.externalId) : row.identity
+            if (source.source === 'F95' && providerBudget > 0 && process.env.F95_PROVIDER && process.env.F95_PROVIDER !== 'disabled' &&
+                !await Source.exists({source:source.source,externalId:source.externalId})) {
+                providerBudget--
+                entityId = (await importGame(source.source,source.externalId,user,{title:row.title})).id
+            } else entityId = await materializeSource(source, null, user, {title:row.title})
             await Entity.updateOne({_id: entityId, title: `${row.identity.source} ${row.identity.externalId}`}, {$set: {title: row.title}})
         }
         const query = {user, key: row.key}
@@ -154,7 +160,7 @@ async function trackedGame(user, id) {
     if (!record.entityId) throw new GameError('Match a source before adding to the library')
     const game = await requireGame(record.entityId)
     const raw = record.personal ?? {}
-    const status = ['planning', 'playing', 'completed', 'on-hold', 'dropped'].includes(raw.status) ? raw.status : 'planning'
+    const status = gameStatuses.includes(raw.status) ? raw.status : 'planning'
     // Do not map an external score into a different rating scale. Original score/tier stay visible.
     const defaults = {title: game.overrides?.title || game.title, source: 'OMNILIST', mediaType: 'GAME',
         externalId: String(game._id), sourceId: String(game._id), entityRef: gameRef(game._id), status,
@@ -163,9 +169,9 @@ async function trackedGame(user, id) {
 }
 async function promote(user, id) {
     const {filter, defaults} = await trackedGame(user, id)
-    try { await Item.updateOne(filter, {$setOnInsert: defaults}, {upsert: true, runValidators: true}) }
-    catch (error) { if (error.code !== 11000) throw error }
-    return {message: 'Library entry saved; existing personal fields preserved'}
+    const binding = await workTracking(user,String(filter.catalogEntityId),{baseRevision:0,patch:{status:defaults.status,
+        notes:defaults.notes}}, {game:true,keepExisting:true})
+    return {message:'Library entry saved; existing personal fields preserved',binding}
 }
 async function follow(user, id, followed) {
     if (typeof followed !== 'boolean') throw new GameError('Use a boolean follow value')

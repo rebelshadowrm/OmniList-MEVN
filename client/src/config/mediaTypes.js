@@ -63,6 +63,12 @@ const BOOK_SUBJECTS = [
 ]
 
 export const MEDIA_TYPES = {
+  GAME: {
+    type: 'GAME', source: 'OMNILIST', path: 'games', catalogPath: 'games',
+    label: 'Games', noun: 'game', browseRoute: 'GameBrowse', detailRoute: 'Game',
+    progressLabel: 'Progress (%)', progressUnit: 'percent', totalField: 'progressTotal',
+    activeStatus: 'playing', activeStatusLabel: 'Playing', defaultSort: '', sortOptions: [], genreOptions: [],
+  },
   ANIME: {
     type: 'ANIME',
     source: 'ANILIST',

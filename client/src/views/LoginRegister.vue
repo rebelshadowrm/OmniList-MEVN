@@ -1,7 +1,8 @@
 <template>
   <div class="forms">
+    <p v-if="registered && !isLoggedIn" role="status">Account created. Sign in with your email and password.</p>
     <Login @toggle-form="toggleForm" v-if="hasAccount === true && isLoggedIn === false"/>
-    <Register @toggle-form="toggleForm" v-if="hasAccount === false && isLoggedIn === false"/>
+    <Register @toggle-form="toggleForm" @registered="registered = true" v-if="hasAccount === false && isLoggedIn === false"/>
   </div>
 </template>
 
@@ -11,6 +12,7 @@ import Register from '../components/Register.vue'
 import useUser from "../composables/user";
 export default {
   name: "LoginRegister",
+  props: {redirectAfterLogin: {type: Boolean, default: true}},
   components: {
     Login,
     Register
@@ -18,7 +20,8 @@ export default {
   data() {
     return {
       loggedInState: null,
-      hasAccount: false,
+      hasAccount: true,
+      registered: false,
     }
   },
   async created() {
@@ -31,7 +34,7 @@ export default {
     }
   },
   async updated() {
-    if(this.isLoggedIn === true) await this.$router.push({name: 'Home'})
+    if (this.isLoggedIn && this.redirectAfterLogin) await this.$router.push({name: 'Home'})
   },
   methods: {
     toggleForm(e) {

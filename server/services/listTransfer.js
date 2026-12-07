@@ -8,10 +8,13 @@ const {GameError, sourceIdentity, gameRef, libraryPatch} = require('../utils/gam
 const {Entity, Source, materializeSource} = require('./gameCatalog')
 const {requestJson} = require('../providers/http')
 const {budgeted} = require('../providers/budget')
+const {websiteRef, saveWebsiteWork} = require('./savedWork')
+const {saveWebsiteTracking} = require('./companion')
+const {fenceSharedWork} = require('./companionCatalog')
 
 const lockSchema = new mongoose.Schema({_id: mongoose.Schema.Types.ObjectId, token: String, until: Date}, {collection: 'listImportLocks'})
 const Lock = mongoose.model('ListImportLock', lockSchema)
-const privateFields = '+notes +personalTags +installedVersion +playedVersion'
+const privateFields = '+notes +personalTags +installedVersion +playedVersion +companionPrivate'
 const editable = ['status', 'progress', 'progressTotal', 'progressUnit', 'rating', 'notes', 'personalTags', 'installedVersion', 'playedVersion']
 const fingerprint = item => createHash('sha256').update(JSON.stringify(editable.map(k => item[k] ?? null))).digest('hex')
 const validId = id => /^[a-f\d]{24}$/i.test(String(id ?? ''))
@@ -30,7 +33,8 @@ async function resolveIdentity(entry) {
     if (entry.mediaType !== 'GAME') {
         if (entry.source === 'MAL' && ['ANIME', 'MANGA'].includes(entry.mediaType)) {
             if (!/^[1-9]\d{0,8}$/.test(entry.externalId)) throw new GameError('Invalid MAL ID')
-            return {issue: 'MAL ID needs an AniList match. Resolve IDs, or enter the matching AniList ID.'}
+            entry.entityRef = websiteRef(entry.mediaType, 'MAL', entry.externalId)
+            return {issue:'No confirmed AniList identity. Add under review or supply a matching AniList ID.', canSavePlaceholder:true}
         }
         if (entry.source !== defaults[entry.mediaType][0]) throw new GameError('Unsupported source for this media type')
         if (entry.source === 'OPENLIBRARY') {
@@ -96,7 +100,7 @@ async function prepareRows(rows, user) {
         try {
             const resolution = await resolveIdentity(row.entry)
             Object.assign(row, resolution)
-            if (row.issue) { row.state = 'unmatched'; continue }
+            if (row.issue && !row.canSavePlaceholder) { row.state = 'unmatched'; continue }
             const key = rowKey(row.entry)
             if (seen.has(key)) { row.state = 'duplicate'; row.issue = 'Duplicate identity in this file; first entry is kept'; continue }
             seen.add(key)
@@ -104,7 +108,7 @@ async function prepareRows(rows, user) {
             if (matches.length > 1) { row.state = 'invalid'; row.issue = 'Multiple existing entries have this identity; resolve them before importing'; continue }
             if (matches[0]) {
                 row.state = 'existing'; row.existingId = String(matches[0]._id); row.existingFingerprint = fingerprint(matches[0])
-            } else row.state = 'ready'
+            } else row.state = row.canSavePlaceholder ? 'unmatched' : 'ready'
         } catch (error) { row.state = 'invalid'; row.issue = error.message }
     }
     return rows
@@ -156,7 +160,10 @@ async function resolveMal(user, id, request = requestJson) {
         for (const row of draft.rows) if (row.entry?.source === 'MAL' && row.entry.mediaType === type && ids.includes(Number(row.entry.externalId))) {
             row.malAttempted = true
             if (byMal.get(Number(row.entry.externalId))) {
+                row.entry.malId = row.entry.externalId
                 row.entry.source = 'ANILIST'; row.entry.externalId = String(byMal.get(Number(row.entry.externalId)))
+                row.malMappingVerified = true
+                delete row.canSavePlaceholder
             }
         }
         draft.rows = await prepareRows(draft.rows, user)
@@ -171,14 +178,63 @@ async function mapRow(user, id, rowNumber, externalId) {
         if (draft.state !== 'preview') throw new GameError('This import has already been applied', 409)
         const row = draft.rows.find(r => r.row === rowNumber)
         if (!row?.entry || row.state !== 'unmatched') throw new GameError('Only unmatched rows can be mapped')
-        const entry = {...row.entry, externalId, source: defaults[row.entry.mediaType][0]}
+        const entry = {...row.entry, externalId, source: defaults[row.entry.mediaType][0],
+            ...(row.entry.source === 'MAL' && {malId:row.entry.externalId})}
         const resolution = await resolveIdentity(entry)
         if (resolution.issue) throw new GameError(resolution.issue)
         row.entry = entry
+        delete row.canSavePlaceholder
         draft.rows = await prepareRows(draft.rows, user)
         draft.markModified('rows'); await draft.save()
         return preview(draft)
     })
+}
+
+async function saveImportedGame(user, entry, row, mode) {
+    let state
+    const saved = await saveWebsiteTracking(user, async session => {
+        const workId = entry.pendingSource
+            ? await materializeSource(entry.pendingSource,null,user,{session,title:entry.title})
+            : entry.catalogEntityId
+        const media = await Entity.findOne({_id:workId,provisionalOwner:null,mergedInto:null,
+            kind:{$in:['GAME','VN','AVN',null]}}).session(session).lean()
+        if (!media) throw new GameError('Game identity changed; upload again')
+        await fenceSharedWork(workId,session)
+        const matches = await Item.find({user,catalogEntityId:workId})
+            .select(privateFields + ' +mediaIdentityId +companion +savedVersion').limit(2).session(session)
+        if (matches.length > 1) throw new GameError('Multiple existing entries have this identity')
+        const existing = matches[0]
+        if (existing && (mode === 'skip' || !row.existingId)) {
+            state = 'skipped'
+            return {item:existing,media,created:false}
+        }
+        if (row.existingId && (!existing || String(existing._id) !== row.existingId || fingerprint(existing) !== row.existingFingerprint)) {
+            throw new GameError('Entry changed since preview; upload again before updating it')
+        }
+        const patch = Object.fromEntries(editable.filter(key => entry[key] !== undefined).map(key => [key,entry[key]]))
+        const sources = await Source.find({entityId:workId}).session(session).lean()
+        for (const key of ['installedVersion','playedVersion']) if (patch[key]) {
+            const {source:ref,...version} = patch[key]
+            if (ref) {
+                const identity = sourceIdentity(ref.source,ref.externalId)
+                const source = sources.find(row => row.source === identity.source && row.externalId === identity.externalId)
+                if (!source) throw new GameError('Version source is not attached to this game')
+                version.sourceRecordId = String(source._id)
+            }
+            patch[key] = version
+        }
+        Object.assign(patch,libraryPatch(patch,sources.map(source => source._id)),{progressTotal:100})
+        const item = existing ?? new Item({user,mediaType:'GAME',source:'OMNILIST',
+            externalId:String(workId),sourceId:String(workId),entityRef:gameRef(workId),
+            catalogEntityId:workId,mediaIdentityId:workId,title:media.overrides?.title || media.title,
+            ...(entry.visibility === 'private' && {companionPrivate:true}),
+            status:'planning',progress:0,rating:0,totalEpisodes:100,progressUnit:defaults.GAME[1]})
+        item.set(patch)
+        await item.save({session})
+        state = existing ? 'updated' : 'added'
+        return {item,media,created:!existing}
+    })
+    return {state,binding:saved.binding}
 }
 
 async function applyPreview(user, id, selectedRows, mode) {
@@ -189,54 +245,40 @@ async function applyPreview(user, id, selectedRows, mode) {
         if (draft.state === 'done') return draft.result
         const selected = new Set(selectedRows)
         if (!selected.size) throw new GameError('Select at least one entry')
-        if (selected.size !== selectedRows.length || [...selected].some(n => !draft.rows.some(r => r.row === n && ['ready', 'existing'].includes(r.state)))) throw new GameError('Selection contains invalid or unmatched rows')
+        if (selected.size !== selectedRows.length || [...selected].some(n => !draft.rows.some(r => r.row === n &&
+            (['ready', 'existing'].includes(r.state) || (r.state === 'unmatched' && r.canSavePlaceholder))))) {
+            throw new GameError('Selection contains invalid or unmatched rows')
+        }
         const result = {added: 0, updated: 0, skipped: 0, failed: 0, rows: []}
         for (const row of draft.rows.filter(r => selected.has(r.row))) {
             try {
                 const entry = {...row.entry}
-                if (entry.pendingSource) {
-                    entry.catalogEntityId = String(await materializeSource(entry.pendingSource, null, user))
-                    entry.source = 'OMNILIST'; entry.externalId = entry.catalogEntityId; entry.entityRef = gameRef(entry.catalogEntityId)
+                if (entry.mediaType !== 'GAME') {
+                    const ref = websiteRef(entry.mediaType, entry.source, entry.externalId)
+                    const additionalRefs = row.malMappingVerified && entry.malId ?
+                        [websiteRef(entry.mediaType, 'MAL', entry.malId)] : []
+                    const patch = Object.fromEntries(editable.filter(key => entry[key] !== undefined).map(key => [key, entry[key]]))
+                    const applyUpdate = mode === 'update' && row.existingId
+                    const saved = await saveWebsiteWork({owner:user, ref, additionalRefs, evidence:entry.catalogEvidence,
+                        filter:identityQuery(user, entry), row:{user, mediaType:entry.mediaType, source:entry.source, externalId:ref.externalId,
+                            sourceId:ref.externalId, entityRef:ref, title:entry.title, status:'planning', progress:0, rating:0,
+                            image:entry.image, format:entry.format, genres:entry.genres,
+                            progressTotal:0, totalEpisodes:patch.progressTotal ?? 0, progressUnit:defaults[entry.mediaType][1],
+                            ...(entry.visibility === 'private' && {companionPrivate:true}), ...patch},
+                        ...(applyUpdate && {update(current) {
+                            if (!current || String(current._id) !== row.existingId || fingerprint(current) !== row.existingFingerprint) {
+                                throw new GameError('Entry changed since preview; upload again before updating it')
+                            }
+                            current.set(patch)
+                        }}),
+                    })
+                    const state = saved.created ? 'added' : applyUpdate ? 'updated' : 'skipped'
+                    result[state]++; result.rows.push({row:row.row, state, binding:saved.binding})
+                    continue
                 }
-                const matches = await Item.find(identityQuery(user, entry)).select(privateFields).lean()
-                if (matches.length > 1) throw new GameError('Multiple existing entries have this identity')
-                const existing = matches[0]
-                if (existing && (mode === 'skip' || !row.existingId)) { result.skipped++; result.rows.push({row: row.row, state: 'skipped'}); continue }
-                if (row.existingId && (!existing || String(existing._id) !== row.existingId || fingerprint(existing) !== row.existingFingerprint)) throw new GameError('Entry changed since preview; upload again before updating it')
-                const patch = Object.fromEntries(editable.filter(k => entry[k] !== undefined).map(k => [k, entry[k]]))
-                if (entry.mediaType === 'GAME') {
-                    const game = await Entity.findById(entry.catalogEntityId).lean()
-                    if (!game || game.mergedInto) throw new GameError('Game identity changed; upload again')
-                    const sources = await Source.find({entityId: entry.catalogEntityId}).lean()
-                    for (const key of ['installedVersion', 'playedVersion']) if (patch[key]) {
-                        const version = {...patch[key]}, ref = version.source
-                        delete version.source
-                        if (ref) {
-                            const identity = sourceIdentity(ref.source, ref.externalId)
-                            const source = sources.find(s => s.source === identity.source && s.externalId === identity.externalId)
-                            if (!source) throw new GameError('Version source is not attached to this game')
-                            version.sourceRecordId = String(source._id)
-                        }
-                        patch[key] = version
-                    }
-                    Object.assign(patch, libraryPatch(patch, sources.map(s => s._id)))
-                    entry.title = game.overrides?.title || game.title
-                    patch.progressTotal = 100
-                }
-                if (existing) {
-                    // Use a snapshot condition so concurrent edits are not overwritten.
-                    const filter = {_id: existing._id, user}
-                    for (const key of editable) filter[key] = existing[key] === undefined ? {$exists: false} : existing[key]
-                    const update = await Item.updateOne(filter, {$set: {...patch, updatedAt: new Date()}}, {runValidators: true})
-                    if (!update.matchedCount) throw new GameError('Entry changed during import; upload again')
-                    result.updated++; result.rows.push({row: row.row, state: 'updated'})
-                } else {
-                    await Item.create({user, mediaType: entry.mediaType, source: entry.source, externalId: entry.externalId, sourceId: entry.externalId,
-                        entityRef: entry.entityRef, catalogEntityId: entry.catalogEntityId, title: entry.title,
-                        status: 'planning', progress: 0, rating: 0, progressTotal: 0, totalEpisodes: patch.progressTotal ?? 0, progressUnit: defaults[entry.mediaType][1],
-                        ...patch})
-                    result.added++; result.rows.push({row: row.row, state: 'added'})
-                }
+                const saved = await saveImportedGame(user,entry,row,mode)
+                result[saved.state]++
+                result.rows.push({row:row.row,...saved})
             } catch (error) { result.failed++; result.rows.push({row: row.row, state: 'failed', message: error.status ? error.message : 'Entry could not be saved'}) }
         }
         draft.state = 'done'; draft.result = result; await draft.save()
@@ -247,14 +289,16 @@ async function applyPreview(user, id, selectedRows, mode) {
 async function exportList(user, format) {
     if (!['json', 'csv'].includes(format)) throw new GameError('Choose JSON or CSV')
     const items = await Item.find({user}).select(privateFields).sort({_id: 1}).lean()
-    const sourceRecords = await Source.find({entityId: {$in: items.filter(i => i.catalogEntityId).map(i => i.catalogEntityId)}}).lean()
+    const sourceRecords = await Source.find({entityId: {$in: items.filter(i => i.mediaType === 'GAME' && i.catalogEntityId).map(i => i.catalogEntityId)}}).lean()
     const entries = items.map(item => {
-        const mediaType = item.catalogEntityId ? 'GAME' : item.mediaType ?? 'ANIME'
+        const mediaType = item.mediaType ?? 'ANIME'
+        const game = mediaType === 'GAME' && item.catalogEntityId
         const sources = sourceRecords.filter(s => String(s.entityId) === String(item.catalogEntityId))
-        const entry = {mediaType, source: item.source ?? 'ANILIST', externalId: item.catalogEntityId ? String(item.catalogEntityId) : item.entityRef?.externalId ?? item.externalId ?? item.sourceId ?? String(item.mediaId ?? item.animeId ?? ''), title: item.title}
+        const entry = {mediaType, source: item.source ?? 'ANILIST', externalId: game ? String(item.catalogEntityId) : item.entityRef?.externalId ?? item.externalId ?? item.sourceId ?? String(item.mediaId ?? item.animeId ?? ''), title: item.title,
+            ...(item.companionPrivate === true && {visibility:'private'})}
         for (const key of editable) if (item[key] !== undefined) entry[key] = item[key]
         for (const key of ['progress', 'rating', 'progressTotal']) if (entry[key] < 0) entry[key] = 0
-        if (item.catalogEntityId) {
+        if (game) {
             entry.source = 'OMNILIST'; entry.sources = sources.map(s => ({source: s.source, externalId: s.externalId}))
             for (const key of ['installedVersion', 'playedVersion']) if (entry[key]) {
                 const version = entry[key], source = sources.find(s => String(s._id) === String(version.sourceRecordId))

@@ -122,6 +122,11 @@ test('game catalog lifecycle, concurrency, ownership and outage recovery', async
     })
     await t.test('durable refresh deduplicates, recovers expired leases and preserves data on failure', async () => {
         process.env.F95_PROVIDER = 'self-hosted'; process.env.F95_INDEXER_URL = upstreamBase
+        const tracked = await request(`/api/library/games/${id}`,{method:'PUT',
+            body:{status:'caught-up',playedVersion:{value:'Chapter 2',sourceRecordId:String(f95._id)}}})
+        assert.equal(tracked.status,200)
+        assert.equal(tracked.body.status,'caught-up')
+        assert.equal((await Source.findById(f95._id).lean()).metadata.currentVersion,'Chapter 2')
         await Job.deleteMany({})
         await Promise.all(Array.from({length: 5}, () => enqueueRefresh(f95, true)))
         assert.equal(await Job.countDocuments(), 1)
@@ -130,7 +135,10 @@ test('game catalog lifecycle, concurrency, ownership and outage recovery', async
         const refreshed = await Source.findById(f95._id).lean()
         assert.equal(refreshed.metadata.currentVersion, 'Chapter 3')
         assert.equal(refreshed.fetchedVia, 'self-hosted')
-        assert.equal((await request(`/api/library/games/${id}`)).body.notes, 'private note')
+        const afterRelease = (await request(`/api/library/games/${id}`)).body
+        assert.equal(afterRelease.notes,'private note')
+        assert.equal(afterRelease.status,'caught-up')
+        assert.equal(afterRelease.playedVersion.value,'Chapter 2')
         upstreamFailure = true
         await mongoose.connection.collection('gameProviderBudgets').updateMany({}, {$set: {nextAt: new Date(0)}})
         await Job.updateOne({_id: f95._id}, {$set: {state: 'pending', nextAt: new Date(0)}})

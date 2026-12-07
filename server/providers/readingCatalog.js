@@ -62,14 +62,13 @@ function aliases(title, pairs) {
         seen.add(key)
         kept.push({title: name, language: typeof locale === 'string' && /^[a-z]{2,3}(?:[-_][a-z]{2,10})?$/i.test(locale)
             ? locale.replace('_', '-').toLowerCase() : 'und'})
-        if (kept.length === 24) break
     }
     return kept
 }
 function uniqueCreators(values) {
     return [...new Map(values.filter(value => value.name).map(value => [
         normalizedKey(value.name) + '|' + normalizedKey(value.role), value,
-    ])).values()].slice(0, 16)
+    ])).values()]
 }
 function kitsuStaff(row, included) {
     const resources = new Map(list(included).slice(0, 300).filter(value => value && numericId(value.id) &&
@@ -85,7 +84,7 @@ function kitsuStaff(row, included) {
 function normalizeKitsu(row, included, now) {
     const id = numericId(row?.id), a = row?.attributes
     if (!id || row?.type !== 'manga' || !isObject(a)) return null
-    const tagged = isObject(a.titles) ? Object.entries(a.titles).slice(0, 30).map(([lang, title]) => [title, lang]) : []
+    const tagged = isObject(a.titles) ? Object.entries(a.titles).map(([lang, title]) => [title, lang]) : []
     const title = safeText(a.canonicalTitle, catalogTitleLimit) || tagged.map(([name]) => safeText(name, catalogTitleLimit)).find(Boolean)
     if (!title) return null
     const format = safeText(a.subtype ?? a.mangaType, 40) || null
@@ -94,7 +93,7 @@ function normalizeKitsu(row, included, now) {
         providers.KITSU.base + '/manga/' + id
     return {...provenance('KITSU', id, url, now), title, format,
         kind: kinds.get(format?.toLowerCase()) ?? null,
-        aliases: aliases(title, [...tagged, ...list(a.abbreviatedTitles).slice(0, 30).map(name => [name, 'und'])]),
+        aliases: aliases(title, [...tagged, ...list(a.abbreviatedTitles).map(name => [name, 'und'])]),
         creators: kitsuStaff(row, included), ...(safeText(a.synopsis, 350) && {synopsis:safeText(a.synopsis, 350)}),
         originalLanguage: typeof a.originalLanguage === 'string' && /^[a-z]{2,3}$/i.test(a.originalLanguage) ? a.originalLanguage : null}
 }
@@ -118,8 +117,8 @@ function normalizeMangaUpdates(row, now) {
     })
     return {...provenance('MANGAUPDATES', id, mangaUpdatesUrl(row.url, id), now), title, format,
         kind: kinds.get(format?.toLowerCase()) ?? null,
-        aliases: aliases(title, list(row.associated).slice(0, 45).map(item => [item?.title, 'und'])),
-        creators: uniqueCreators(list(row.authors).slice(0, 35).map(person =>
+        aliases: aliases(title, list(row.associated).map(item => [item?.title, 'und'])),
+        creators: uniqueCreators(list(row.authors).map(person =>
             ({name: safeText(person?.name, 160), role: safeText(person?.type ?? person?.role, 60) || 'Contributor'}))),
         publishers: rawPublishers.slice(0, 12), ...(safeText(row.description, 350) && {synopsis:safeText(row.description, 350)})}
 }
@@ -209,7 +208,8 @@ function createReadingProviderLookup({fetcher = fetch, clock = Date.now} = {}) {
             } catch (error) {
                 const status = error?.providerStatus
                 if ([401, 403, 429].includes(status)) {
-                    const state = status === 429 ? 'rate_limited' : 'blocked', retryAfter = error.retryAfter
+                    const state = status === 429 ? 'rate_limited' : status === 401 ? 'authentication_required' : 'blocked'
+                    const retryAfter = error.retryAfter
                     cooldown.set(provider, {state, until: clock() + retryAfter * 1000})
                     return {provider, state, retryAfter}
                 }
@@ -234,6 +234,10 @@ function createReadingProviderLookup({fetcher = fetch, clock = Date.now} = {}) {
             : payload.results.slice(0, LIMIT).map(result => normalizeMangaUpdates(result?.record, now))
         const candidates = [...new Map(results.filter(Boolean).map(r => [r.externalId, r])).values()]
         if (results.length && !candidates.length) throw new Error('Search schema did not include valid edition records')
+        const total = Number(provider === 'KITSU' ? payload.meta?.count : payload.total_hits)
+        const truncated = provider === 'KITSU' && Boolean(payload.links?.next) ||
+            (Number.isFinite(total) ? total > results.length : results.length === LIMIT)
+        if (truncated || results.some(item => !item)) return {provider,state:'incomplete',candidates}
         return {provider, state: candidates.length ? 'candidates' : 'unmatched', candidates}
     }
     function summarize(results) {

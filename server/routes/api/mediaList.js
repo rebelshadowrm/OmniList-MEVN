@@ -6,6 +6,7 @@ const authenticateToken = require("../../security/authenticateToken");
 const {entityRefFromPayload, entityRefQuery, normalizeDomain, normalizeExternalId, normalizeProvider} = require('../../utils/entityRef')
 
 const {publicLibraryResult} = require('../../utils/gameVisibility')
+const {websiteRef, saveWebsiteWork} = require('../../services/savedWork')
 const router = express.Router()
 
 // Private game fields are excluded by the schema on all legacy reads. Legacy
@@ -181,58 +182,31 @@ router.get('/:userId/:animeId/', authenticateToken, async (req, res) => {
 
 // Add media list item.
 router.post('/', authenticateToken, async (req, res) => {
-    if(req?.body?.user == 'undefined') {
-        res.sendStatus(400)
-    } else {
-        const mediaId = mediaIdFromBody(req?.body)
-        const mediaType = normalizeMediaType(req?.body?.mediaType)
-        const source = normalizeSource(req?.body?.source)
-        const entityRef = entityRefFromPayload(req.body, {
-            mediaType,
-            source,
-            externalId: mediaId,
-        })
-        if (mediaId == null) {
-            return res.sendStatus(400)
-        }
-        const listItemExists = await MediaListItemModel
-            .find(mediaFindQuery({
-                user: req?.body?.user,
-                mediaId,
-                mediaType,
-                source,
-            }))
-        if(listItemExists?.length < 1) {
-            const numericId = Number(mediaId)
-            const mediaListItem = await MediaListItemModel.create({
-                user: req?.body?.user,
-                ...(Number.isSafeInteger(numericId) && {mediaId:numericId}),
-                mediaType,
-                source,
-                externalId: entityRef?.externalId ?? normalizeExternalId(mediaId),
-                entityRef,
-                sourceId: req?.body?.sourceId ?? `${mediaId}`,
-                animeId: req?.body?.animeId ?? (mediaType === defaultMediaType ? mediaId : undefined),
-                title: req?.body?.title,
-                status: req?.body?.status,
-                progress: req?.body?.progress,
-                progressTotal: progressTotalFromBody(req?.body),
-                progressUnit: req?.body?.progressUnit,
-                totalEpisodes: req?.body?.totalEpisodes ?? progressTotalFromBody(req?.body),
-                rating: req?.body?.rating,
-                image: req?.body?.image,
-                format: req?.body?.format,
-                genres: req?.body?.genres
-            })
-            if(mediaListItem) {
-                res.status(201).send(await mediaListItem.populate('user', 'userName img role'))
-            } else {
-                res.sendStatus(400)
-            }
-        } else {
-            res.sendStatus(400)
-        }
+    const {body} = req
+    const owner = req.user.user._id
+    const mediaType = normalizeMediaType(body.mediaType)
+    const source = normalizeSource(body.source)
+    const entityRef = websiteRef(mediaType, source, mediaIdFromBody(body))
+    const mediaId = entityRef.externalId
+    const numericId = Number(mediaId)
+    const row = {
+        ...(Number.isSafeInteger(numericId) && {mediaId:numericId}),
+        mediaType, source, externalId:mediaId, entityRef, sourceId:mediaId,
+        ...(mediaType === defaultMediaType && {animeId:numericId}),
+        title:body.title, status:body.status, progress:body.progress,
+        progressTotal:progressTotalFromBody(body), progressUnit:body.progressUnit,
+        totalEpisodes:body.totalEpisodes ?? progressTotalFromBody(body),
+        rating:body.rating, image:body.image, format:body.format, genres:body.genres,
     }
+    const result = await saveWebsiteWork({owner, row, ref:entityRef, evidence:body.catalogEvidence,
+        filter:mediaFindQuery({user:owner, mediaId, mediaType, source})})
+    const item = await result.item.populate('user', 'userName img role')
+    res.status(result.created ? 201 : 200).send({...item.toObject(), binding:result.binding})
+})
+
+router.use((error, req, res, next) => {
+    if (!error.status) return next(error)
+    res.status(error.status).json({code:error.code, message:error.message})
 })
 
 // Update media list item.

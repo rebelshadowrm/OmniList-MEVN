@@ -29,6 +29,8 @@
           :value="homePreferences"
           :message="homePreferenceMessage"
           @save="saveHomePreferences"/>
+      <SettingsListTransferPanel v-if="currentUser?._id" class="settings-section"/>
+      <router-link v-if="currentUser?._id" to="/link">Manage connected apps</router-link>
     </div>
   </section>
 </template>
@@ -38,6 +40,7 @@ import ColorPicker from "../components/theme/ColorPicker.vue"
 import HomePreferencePanel from "../components/home/HomePreferencePanel.vue"
 import SettingsAccountPanel from "../components/settings/SettingsAccountPanel.vue"
 import SettingsProfilePanel from "../components/settings/SettingsProfilePanel.vue"
+import SettingsListTransferPanel from "../components/settings/SettingsListTransferPanel.vue"
 import UserService from "../services/UserService"
 import useUser from "../composables/user"
 import {imageOrFallback} from "../utils/fallbackImages";
@@ -55,6 +58,7 @@ export default {
     HomePreferencePanel,
     SettingsAccountPanel,
     SettingsProfilePanel,
+    SettingsListTransferPanel,
   },
   data() {
     return {

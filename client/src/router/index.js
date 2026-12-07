@@ -15,6 +15,14 @@ import AdminPanel from "../views/AdminPanel.vue";
 import LoginRegister from "../views/LoginRegister.vue";
 
 const routes = [
+    {path: '/discovery', name: 'Discovery', component: () => import('../views/Discovery.vue')},
+    {path: '/link', name: 'CompanionLink', component: () => import('../views/CompanionLink.vue')},
+    {path: '/reading/:id([a-f0-9]{24})', name: 'ReadingEdition', component: () => import('../views/ReadingEdition.vue'), props:true},
+    {path: '/works/:id([a-f0-9]{24})', name: 'SavedWork', component: () => import('../views/ReadingEdition.vue'), props:true},
+    {path: '/games', name: 'GameBrowse', component: () => import('../views/GameBrowse.vue')},
+    {path: '/vn', name: 'VnBrowse', component: () => import('../views/GameBrowse.vue'), props: {classification: 'VN'}},
+    {path: '/avn', name: 'AvnBrowse', component: () => import('../views/GameBrowse.vue'), props: {classification: 'AVN'}},
+    {path: '/games/:id', name: 'Game', component: () => import('../views/Game.vue'), props: true},
     {
         path: '/',
         name: 'Home',
@@ -166,12 +174,14 @@ router.beforeEach(async (to, from, next) => {
     const isAuthenticated = getIsLoggedIn().value
     const {user} = getUser().value
     const authUser = async (to) => {
+        if (['CompanionLink', 'ReadingEdition', 'SavedWork', 'Profile'].includes(to.name)) return true
+        if (['GameBrowse', 'VnBrowse', 'AvnBrowse', 'Game'].includes(to.name)) return true
 
         // Logged in
         if(isAuthenticated) {
+            if(to.name === 'Discovery') return true
             if(to.name === 'Home') return true
             if(to.name === 'About') return true
-            if(to.name === 'Profile') return true
             if(to.name === 'AnimeBrowse') return true
             if(to.name === 'MangaBrowse') return true
             if(to.name === 'MovieBrowse') return true

@@ -8,10 +8,35 @@ const {createVndbProvider} = require('../utils/vndbProvider')
 const {createF95Provider} = require('../providers/f95')
 const {requestJson} = require('../providers/http')
 const {budgeted} = require('../providers/budget')
+const Catalog = require('./companionCatalog')
+const {enqueueRefresh} = require('./gameRefreshQueue')
 
 const searchCacheSchema = new mongoose.Schema({_id: String, result: mongoose.Schema.Types.Mixed, expiresAt: Date}, {collection: 'gameSearchCache'})
 searchCacheSchema.index({expiresAt: 1}, {expireAfterSeconds: 0})
 const SearchCache = mongoose.model('GameSearchCache', searchCacheSchema)
+
+function enabledGameProviders() {
+    const enabled = new Set((process.env.OMNILIST_GAME_ENROLLMENT_PROVIDERS ?? '').split(',')
+        .map(value => value.trim().toUpperCase()).filter(value => ['F95','VNDB'].includes(value)))
+    if (!process.env.F95_PROVIDER || process.env.F95_PROVIDER === 'disabled') enabled.delete('F95')
+    return enabled
+}
+
+async function rememberGameEvidence(provider, results) {
+    const distinct = new Map(results.map(result => [result.externalId,result]))
+    if (!distinct.size) return
+    const expiresAt = new Date(Date.now() + 15 * 60_000)
+    await SearchCache.bulkWrite([...distinct].map(([externalId,result]) => ({updateOne:{
+        filter:{_id:'verified:' + provider + ':' + externalId},
+        update:{$set:{result,expiresAt}}, upsert:true,
+    }})))
+}
+
+async function readGameEvidence(provider, externalId) {
+    const cached = await SearchCache.findOne({_id:'verified:' + provider + ':' + externalId,
+        expiresAt:{$gt:new Date()}}).select('result').lean()
+    return cached?.result
+}
 
 async function fetchSource(identity) {
     const request = (...args) => budgeted(identity.source, () => requestJson(...args))
@@ -41,40 +66,49 @@ function snapshotPatch(result) {
 
 // Reserve the source first. Its stable entityId lets a retry recover a crash between
 // the two writes, without orphan entities or requiring a MongoDB replica set.
-async function materializeSource(identity, result, user) {
+async function materializeSource(identity, result, user, {session, title} = {}) {
     let source
     const insert = {...identity, entityId: new mongoose.Types.ObjectId(), linkedBy: user,
         ...(result ? snapshotPatch(result) : {})}
     try {
-        source = await Source.findOneAndUpdate({source: identity.source, externalId: identity.externalId}, {$setOnInsert: insert}, {upsert: true, new: true, runValidators: true})
+        source = await Source.findOneAndUpdate({source: identity.source, externalId: identity.externalId}, {$setOnInsert: insert}, {upsert: true, new: true, runValidators: true, session})
     } catch (error) {
-        if (error.code !== 11000) throw error
+        if (error.code !== 11000 || session) throw error
         source = await Source.findOne({source: identity.source, externalId: identity.externalId})
     }
     await Entity.updateOne({_id: source.entityId}, {$setOnInsert: {
-        title: source.metadata?.title || `${source.source} ${source.externalId}`,
+        title: source.metadata?.title || title || `${source.source} ${source.externalId}`,
         classifications: source.source === 'VNDB' ? ['VN'] : [], adult: 'unknown', kind: 'GAME',
-    }}, {upsert: true, runValidators: true})
+        workState:source.metadata?.title ? 'identified' : 'details-under-review',
+    }}, {upsert: true, runValidators: true, session})
     return source.entityId
 }
 
-async function importGame(provider, input, user) {
+async function importGame(provider, input, user, {title} = {}) {
     const identity = sourceIdentity(provider, input)
     if (!['VNDB', 'F95'].includes(identity.source)) throw new GameError('Start a game with VNDB or an F95 thread; attach storefronts afterwards')
     const existing = await Source.findOne({source: identity.source, externalId: identity.externalId})
     if (existing) {
         await materializeSource(identity, null, user)
-        return existing.entityId
+        return {id:existing.entityId, resolution:existing.metadata?.title ? 'identified' : 'incomplete'}
     }
     // Disabled F95 can still be saved as a clearly labeled link; no invented metadata.
-    const result = identity.source === 'F95' && (!process.env.F95_PROVIDER || process.env.F95_PROVIDER === 'disabled') ? null : await fetchSource(identity)
-    return materializeSource(identity, result, user)
+    let result, resolution = 'not-searched'
+    if (identity.source !== 'F95' || (process.env.F95_PROVIDER && process.env.F95_PROVIDER !== 'disabled')) {
+        try {
+            result = await fetchSource(identity)
+            resolution = 'identified'
+        } catch (error) {
+            resolution = error.status === 401 ? 'authentication-required' : error.status === 404 ? 'no-match' : 'retryable'
+        }
+    }
+    const id = await materializeSource(identity, result, user, {title})
+    return {id,resolution}
 }
 
 async function requireGame(id) {
-    const game = await Entity.findOne({_id: objectId(id), kind: {$in: ['GAME', 'VN', 'AVN', null]}, provisionalOwner: null}).lean()
-    if (!game) throw new GameError('Game not found', 404, 'not_found')
-    if (game.mergedInto) throw new GameError('Game has moved', 409, 'merged')
+    const game = await Catalog.byId(null,objectId(id),null)
+    if (!game || !['GAME','VN','AVN',null].includes(game.kind ?? null)) throw new GameError('Game not found', 404, 'not_found')
     return game
 }
 
@@ -90,7 +124,9 @@ function summarize(game, sources = []) {
         title: {english: title.value, userPreferred: title.value}, description: description.value,
         // Covers with unknown content classification are withheld from general UI.
         coverImage: {large: game.adult === 'non-adult' ? image.value : ''},
-        classifications: game.classifications, adult: game.adult, provenance: {title, description},
+        classifications: game.classifications, adult: game.adult,
+        workState:sources.some(source => source.lastSuccessAt && source.metadata?.title) ? 'identified' : game.workState ?? 'identified',
+        provenance: {title, description},
         progressTotal: 100, progressUnit: 'percent', format: 'GAME', sources: sources.map(item => ({
             id: String(item._id), source: item.source, externalId: item.externalId, url: item.url, relation: item.relation,
             metadata: {...item.metadata, image: undefined}, fetchedVia: item.fetchedVia, lastSuccessAt: item.lastSuccessAt,
@@ -99,7 +135,7 @@ function summarize(game, sources = []) {
         }))}
 }
 
-async function gameDetail(id, {refresh = true} = {}) {
+async function gameDetail(id, {refresh = false} = {}) {
     const game = await requireGame(id)
     const sources = await Source.find({entityId: game._id}).lean()
     if (refresh) await Promise.all(sources.map(source => enqueueRefresh(source)))
@@ -109,17 +145,6 @@ async function gameDetail(id, {refresh = true} = {}) {
         {$group: {_id: null, average: {$avg: '$rating'}, count: {$sum: 1}}},
     ])
     return {...summarize(game, sources), communityRating: {average: ratings[0]?.average ?? null, count: ratings[0]?.count ?? 0, scale: 10, source: 'OMNILIST'}}
-}
-
-async function enqueueRefresh(source, force = false) {
-    if (!['VNDB', 'F95'].includes(source.source)) return null
-    if (source.source === 'F95' && (!process.env.F95_PROVIDER || process.env.F95_PROVIDER === 'disabled')) return null
-    if (!force && source.freshUntil && +source.freshUntil > Date.now()) return null
-    // A page view doesn't restart exhausted jobs; explicit refresh may, after cooldown.
-    try { await Job.updateOne({_id: source._id}, {$setOnInsert: {state: 'pending', attempts: 0, nextAt: new Date()}}, {upsert: true}) } catch (e) { if (e.code !== 11000) throw e }
-    const allowed = force ? ['done', 'failed'] : ['done']
-    await Job.updateOne({_id: source._id, state: {$in: allowed}, updatedAt: {$lte: new Date(Date.now() - 60_000)}}, {$set: {state: 'pending', attempts: 0, nextAt: new Date(), error: null}})
-    return Job.findById(source._id).lean()
 }
 
 async function attachSource(entityId, provider, input, user) {
@@ -150,4 +175,4 @@ async function resolveGamePayload(payload) {
     if (!source) throw new GameError('Import this source before using it in your library or discussions', 404, 'not_found')
     return requireGame(source.entityId)
 }
-module.exports = {Entity, Source, Job, fetchSource, snapshotPatch, materializeSource, importGame, requireGame, summarize, gameDetail, enqueueRefresh, attachSource, searchVndb, resolveGamePayload}
+module.exports = {Entity, Source, Job, fetchSource, snapshotPatch, materializeSource, importGame, requireGame, summarize, gameDetail, enqueueRefresh, attachSource, searchVndb, resolveGamePayload, enabledGameProviders, rememberGameEvidence, readGameEvidence}

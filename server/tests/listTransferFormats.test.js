@@ -41,7 +41,7 @@ test('MAL XML keeps anime/manga IDs distinct and flags invalid rows individually
     assert.equal(result.rows[3].entry.progress, 25)
 })
 
-test('AniList uses media IDs, explicit score scales, and blocks private membership', async () => {
+test('AniList uses media IDs, explicit score scales, and preserves private membership', async () => {
     const file = {data: {MediaListCollection: {lists: [{entries: [
         {id: 999, mediaId: 17, status: 'REPEATING', score: 85, progress: 3, media: {id: 17, type: 'ANIME', title: {romaji: 'Title'}, episodes: 12}},
         {mediaId: 18, private: true, status: 'PLANNING', media: {id: 18, type: 'ANIME', title: {romaji: 'Private'}}},
@@ -51,7 +51,7 @@ test('AniList uses media IDs, explicit score scales, and blocks private membersh
     assert.equal(rows[0].entry.externalId, '17')
     assert.equal(rows[0].entry.rating, 8.5)
     assert.equal(rows[0].entry.status, 'watching')
-    assert.match(rows[1].error, /Private AniList/)
+    assert.equal(rows[1].entry.visibility, 'private')
 })
 
 test('AniList reading wrapper preserves decimal ratings and rereading without emitting a zero-score update', async () => {

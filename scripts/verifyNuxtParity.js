@@ -4,6 +4,10 @@ const path = require('node:path')
 const root = path.resolve(__dirname, '..')
 
 const requiredPages = [
+  ['/games', 'nuxt-app/app/pages/games/index.vue', 'GameBrowse'],
+  ['/vn', 'nuxt-app/app/pages/vn/index.vue', 'VnBrowse'],
+  ['/avn', 'nuxt-app/app/pages/avn/index.vue', 'AvnBrowse'],
+  ['/games/:id', 'nuxt-app/app/pages/games/[id].vue', 'Game'],
   ['/', 'nuxt-app/app/pages/index.vue', 'Home'],
   ['/about', 'nuxt-app/app/pages/about.vue', 'About'],
   ['/login', 'nuxt-app/app/pages/login.vue', 'LoginRegister'],

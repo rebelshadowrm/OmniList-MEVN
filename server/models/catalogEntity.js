@@ -13,9 +13,15 @@ const schema = new mongoose.Schema({
     aliases: [{_id: false, title: String, language: String}],
     titleKeys: [String],
     identityRevision: Number,
+    workState: {type: String, enum: ['identified', 'details-under-review']},
+    workIntakeKey: {type:String, select:false},
+    workWriteFence: {type:Number, select:false},
+    snapshot: mongoose.Schema.Types.Mixed,
     publication: mongoose.Schema.Types.Mixed,
 }, {timestamps: true, collection: 'catalogEntities'})
 schema.index({classifications: 1, updatedAt: -1})
 schema.index({provisionalOwner: 1, localKey: 1}, {unique: true, partialFilterExpression: {localKey: {$type: 'string'}}})
 schema.index({provisionalOwner: 1, kind: 1, titleKeys: 1})
+schema.index({workIntakeKey:1}, {unique:true, partialFilterExpression:{workIntakeKey:{$type:'string'}}})
+schema.index({workState:1, _id:1})
 module.exports = mongoose.model('CatalogEntity', schema)

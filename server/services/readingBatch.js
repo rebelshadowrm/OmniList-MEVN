@@ -1,5 +1,6 @@
 const {createHash, randomUUID} = require('node:crypto')
 const Batch = require('../models/readingBatch')
+const Candidate = Batch.Candidate
 const {ApiError} = require('../utils/companionInput')
 
 const leaseMs = 120_000
@@ -15,7 +16,7 @@ function receipt(batch, offset = 0, now = Date.now()) {
     const counts = {queued:0, deferred:0, linked:0, tentative:0, review:0}
     let retryAt = Infinity
     const outcomes = batch.rows.map(row => {
-        const outcome = row.outcome ?? {state:'queued'}
+        const outcome = row.outcome ?? {state:'queued', ...(batch.savedWorkRevision && {resolution:'not-searched'})}
         counts[outcome.state]++
         if (row.retryAt) retryAt = Math.min(retryAt, +row.retryAt)
         return {sourceKey:row.capture.sourceKey, ...outcome, ...(row.retryAt && {retryAt:row.retryAt})}
@@ -31,7 +32,7 @@ function receipt(batch, offset = 0, now = Date.now()) {
 
 async function status(owner, batchId, offset) {
     const batch = await Batch.findOne({_id:batchId, owner})
-        .select('lease rows.capture.sourceKey rows.outcome rows.retryAt').lean()
+        .select('lease savedWorkRevision rows.capture.sourceKey rows.outcome rows.retryAt').lean()
     if (!batch) throw missing()
     return receipt(batch, offset)
 }
@@ -41,22 +42,28 @@ async function stage(owner, key, input) {
     const selector = {owner, key}
     try {
         const now = new Date()
-        await Batch.updateOne(selector, {$setOnInsert:{digest, allowProviders:input.allowProviders, createdAt:now, updatedAt:now,
+        await Batch.updateOne(selector, {$setOnInsert:{digest, allowProviders:input.allowProviders, savedWorkRevision:input.savedWorkRevision, createdAt:now, updatedAt:now,
             rows:input.captures.map(capture => ({capture}))}}, {upsert:true, timestamps:false, writeConcern:{w:'majority'}})
     } catch (error) {
         if (error.code !== 11000) throw error
     }
-    const batch = await Batch.findOne(selector).select('digest lease rows.capture.sourceKey rows.outcome rows.retryAt').lean()
+    const batch = await Batch.findOne(selector).select('digest lease savedWorkRevision rows.capture.sourceKey rows.outcome rows.retryAt').lean()
     if (batch.digest !== digest) throw new ApiError(409, 'idempotency_conflict', 'Idempotency key was used for a different reading batch.')
     return receipt(batch)
 }
 
 async function readSource(owner, batchId, sourceKey) {
     const filter = {'capture.sourceKey':sourceKey}
-    const batch = await Batch.findOne({_id:batchId, owner, rows:{$elemMatch:filter}}, {rows:{$elemMatch:filter}}).lean()
+    const batch = await Batch.findOne({_id:batchId, owner, rows:{$elemMatch:filter}},
+        {rows:{$elemMatch:filter},savedWorkRevision:1}).lean()
     const row = batch?.rows[0]
     if (!row) throw missing()
-    return {capture:row.capture, outcome:row.outcome ?? {state:'queued'}, ...(row.retryAt && {retryAt:row.retryAt})}
+    const full = batch.savedWorkRevision && row.outcome?.state === 'review' ?
+        await Candidate.find({owner,batchId,sourceKey}).select('choiceId selection.item.identity').lean() : []
+    return {capture:row.capture, outcome:row.outcome ?? {state:'queued', ...(batch.savedWorkRevision && {resolution:'not-searched'})},
+        ...(row.retryAt && {retryAt:row.retryAt}),
+        ...(full.length && {connectorChoices:full.flatMap(({choiceId,selection}) => selection?.item?.identity ?
+            [{choiceId,identity:selection.item.identity}] : [])})}
 }
 
 async function claim(owner, batchId, token, extra = {}) {
@@ -73,13 +80,19 @@ function release(batch, token) {
 async function checkpoint(batch, token, index, {outcome, choices, retryAt, selectedChoice}, session) {
     const path = 'rows.' + index + '.'
     const update = {$set:{[path + 'outcome']:outcome}, $unset:{}, $inc:{[path + 'attempts']:1}}
-    for (const [field, value] of Object.entries({choices, retryAt, selectedChoice})) {
+    const pointers = choices?.map(({choiceId}) => ({choiceId}))
+    for (const [field, value] of Object.entries({choices:pointers, retryAt, selectedChoice})) {
         if (value === undefined) update.$unset[path + field] = 1
         else update.$set[path + field] = value
     }
     const result = await Batch.updateOne({_id:batch._id, owner:batch.owner, 'lease.token':token,
         'lease.until':{$gt:new Date()}}, update, session ? {session} : {writeConcern:{w:'majority'}})
     if (!result.matchedCount) throw new ApiError(409, 'reading_batch_lease_lost', 'Resume the batch to continue processing.')
+    if (choices?.length) {
+        const filter = {owner:batch.owner,batchId:batch._id,sourceKey:batch.rows[index].capture.sourceKey}
+        await Candidate.deleteMany(filter,{session})
+        await Candidate.insertMany(choices.map(selection => ({...filter,choiceId:selection.choiceId,selection})),{session})
+    }
 }
 
 function retry(decision) {
@@ -112,13 +125,25 @@ function createReadingBatchService({decide, persist}) {
                 const save = (result, session) => checkpoint(batch, token, index, result, session)
                 const {capture} = row
                 try {
-                    const decision = await decide(owner, capture, batch.allowProviders, {localOnly})
+                    const decision = await decide(owner, capture, batch.allowProviders, {localOnly, lookup:row.lookup,
+                        checkpoint:async lookup => {
+                            const update = await Batch.updateOne({_id:batch._id,'lease.token':token,'lease.until':{$gt:new Date()}},
+                                {$set:{['rows.' + index + '.lookup']:lookup}}, {writeConcern:{w:'majority'}})
+                            if (!update.matchedCount) throw new ApiError(409,'reading_batch_lease_lost','Resume the batch.')
+                        }})
                     if (decision.state === 'needs-provider') continue
-                    if (decision.state === 'deferred') await save(retry(decision))
-                    else await persist({owner, device, capture, decision, save})
+                    if (decision.state === 'deferred' && !batch.savedWorkRevision) await save(retry(decision))
+                    else await persist({owner, device, capture, decision, save,savedWorkRevision:batch.savedWorkRevision,
+                        evidenceRevision:(row.attempts ?? 0) + 1,
+                        ...(decision.state === 'deferred' && {retryAt:retry(decision).retryAt})})
                 } catch (error) {
                     if (!retryable.has(error.code)) throw error
-                    await save(retry({reason:'concurrent-change', retryAfter:1}))
+                    const pending = retry({reason:'concurrent-change', retryAfter:1})
+                    if (batch.savedWorkRevision) {
+                        pending.outcome.resolution = 'retryable'
+                        if (row.outcome?.saved) pending.outcome.saved = row.outcome.saved
+                    }
+                    await save(pending)
                 }
             }
         } finally {
@@ -127,7 +152,7 @@ function createReadingBatchService({decide, persist}) {
         return status(owner, batchId)
     }
 
-    async function review(owner, device, batchId, sourceKey, choiceId) {
+    async function review(owner, device, batchId, sourceKey, choiceId, revisions) {
         const token = randomUUID()
         const batch = await claim(owner, batchId, token)
         if (!batch) {
@@ -140,9 +165,15 @@ function createReadingBatchService({decide, persist}) {
             if (!row) throw missing()
             if (row.selectedChoice === choiceId) return row.outcome
             const keep = choiceId === 'keep-private'
-            const selection = row.choices?.find(choice => choice.choiceId === choiceId)
+            const pointer = row.choices?.find(choice => choice.choiceId === choiceId)
+            const selection = pointer?.source ? pointer : pointer &&
+                (await Candidate.findOne({owner,batchId,sourceKey,choiceId}).select('selection').lean())?.selection
             if (row.outcome?.state !== 'review' || (!keep && !selection)) throw invalidChoice()
-            return await persist({owner, device, capture:row.capture, previous:row.outcome,
+            if (batch.savedWorkRevision && (keep || !row.outcome.choicesComplete ||
+                revisions?.mediaRevision !== row.outcome.saved.mediaRevision ||
+                revisions?.trackingRevision !== row.outcome.saved.trackingRevision ||
+                revisions?.baseEvidenceRevision !== row.outcome.evidenceRevision)) throw invalidChoice()
+            return await persist({owner, device, capture:row.capture, previous:row.outcome,savedWorkRevision:batch.savedWorkRevision,
                 decision:keep ? {state:'keep'} : {state:'select', selection}, save:async (result, session) => {
                     await checkpoint(batch, token, index, {...result, selectedChoice:choiceId}, session)
                 }})

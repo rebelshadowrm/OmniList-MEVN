@@ -9,6 +9,9 @@ export type CatalogDomain =
   | 'AVN'
 
 export type ProviderId =
+  | 'OMNILIST'
+  | 'STEAM'
+  | 'ITCHIO'
   | 'ANILIST'
   | 'TMDB'
   | 'OPENLIBRARY'
@@ -107,6 +110,11 @@ export interface CatalogDetail extends CatalogSummary {
 }
 
 export interface LibraryEntry {
+  catalogEntityId?: string
+  installedVersion?: GameVersion
+  playedVersion?: GameVersion
+  personalTags?: string[]
+  notes?: string
   _id?: string
   mediaId?: number | string
   animeId?: number | string
@@ -126,6 +134,38 @@ export interface LibraryEntry {
   format?: string
   genres?: string[]
   [key: string]: unknown
+}
+
+export interface GameVersion {
+  value: string
+  sourceRecordId?: string | null
+  channel?: string
+  platform?: string
+}
+
+export interface GameSource {
+  id: string
+  source: 'VNDB' | 'F95' | 'STEAM' | 'ITCHIO'
+  externalId: string
+  url: string
+  metadata: {
+    title?: string
+    currentVersion?: string | null
+    status?: string
+    developer?: string | null
+    rating?: CatalogRating
+    sourceUpdatedAt?: string | null
+  }
+  stale: boolean
+  lastSuccessAt?: string
+  error?: { code: string; message: string } | null
+}
+
+export interface GameDetail extends CatalogDetail {
+  catalogEntityId: string
+  classifications: Array<'VN' | 'AVN'>
+  adult: 'unknown' | 'adult' | 'non-adult'
+  sources: GameSource[]
 }
 
 export interface ThreadSubjectRef {

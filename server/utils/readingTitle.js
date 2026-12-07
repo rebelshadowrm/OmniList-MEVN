@@ -16,6 +16,17 @@ function publicText(value, limit=180) {
     return text
 }
 
+function publicAliases(value, title) {
+    if (!Array.isArray(value)) invalid('public aliases')
+    const seen = new Set([titleKey(title)])
+    return value.map(alias => publicText(alias, catalogTitleLimit)).filter(alias => {
+        const key = titleKey(alias)
+        if (seen.has(key)) return false
+        seen.add(key)
+        return true
+    })
+}
+
 const names=item=>[item.title,...(item.aliases??[]).map(alias=>alias?.title??alias)]
 const sameTitle=(item, term)=>names(item).some(value=>titleKey(value)===titleKey(term))
 
@@ -26,4 +37,4 @@ function serialComic(item, medium) {
         !labels.some(value=>['one shot','oneshot','novel','light novel','web novel','anime'].includes(titleKey(value)))
 }
 
-module.exports = {catalogTitleLimit,comics,names,publicText,sameTitle,serialComic,titleKey}
+module.exports = {catalogTitleLimit,comics,names,publicAliases,publicText,sameTitle,serialComic,titleKey}

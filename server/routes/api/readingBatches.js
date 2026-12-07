@@ -3,8 +3,9 @@ const authenticateToken = require('../../security/authenticateToken')
 const companionAccount = require('../../security/companionAccount')
 const {createReadingBatchService} = require('../../services/readingBatch')
 const {decide, persist} = require('../../services/readingBatchCatalog')
-const {ApiError, id, invalid, key, shape} = require('../../utils/companionInput')
+const {ApiError, id, invalid, key, revision, shape} = require('../../utils/companionInput')
 const {request, sourceKey} = require('../../utils/readingBatchInput')
+const {requireRevision} = require('../../services/savedWorkCapabilities')
 
 const router = express.Router()
 const batches = createReadingBatchService({decide, persist})
@@ -24,7 +25,9 @@ router.use((req, res, next) => {
 
 router.post('/', async (req, res) => {
     if (!req.is('application/json')) throw new ApiError(415, 'unsupported_format', 'Send a JSON reading batch.')
-    const receipt = await batches.stage(owner(req), key(req.get('Idempotency-Key')), request(req.body))
+    const input = request(req.body)
+    if (input.savedWorkRevision) requireRevision()
+    const receipt = await batches.stage(owner(req), key(req.get('Idempotency-Key')), input)
     res.location(req.baseUrl + '/' + receipt.batchId).status(202).json(receipt)
 })
 router.get('/:batchId', async (req, res) => {
@@ -40,8 +43,12 @@ router.get('/:batchId/sources/:sourceKey', async (req, res) => {
     res.json(await batches.readSource(owner(req), id(req.params.batchId), sourceKey(req.params.sourceKey)))
 })
 router.post('/:batchId/review', async (req, res) => {
-    const body = shape(req.body, ['sourceKey', 'choiceId'], 'reading batch review')
-    res.json(await batches.review(owner(req), device(req), id(req.params.batchId), sourceKey(body.sourceKey), key(body.choiceId)))
+    const body = shape(req.body, ['sourceKey','choiceId','mediaRevision','trackingRevision','baseEvidenceRevision'], 'reading batch review')
+    const revisions = body.baseEvidenceRevision === undefined ? undefined : {
+        mediaRevision:revision(body.mediaRevision), trackingRevision:revision(body.trackingRevision),
+        baseEvidenceRevision:revision(body.baseEvidenceRevision),
+    }
+    res.json(await batches.review(owner(req), device(req), id(req.params.batchId), sourceKey(body.sourceKey), key(body.choiceId), revisions))
 })
 router.use((req, res) => res.status(404).json({code:'not_found', message:'Reading batch endpoint not found'}))
 router.use((error, req, res, next) => {

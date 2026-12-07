@@ -1,0 +1,1397 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OmniList saved-work revision 1",
+  "description": "Negotiated work and tracking contract. Named $defs are the roots specified for each operation in saved-works.md.",
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{24}$"
+    },
+    "kind": {
+      "enum": [
+        "ANIME",
+        "MANGA",
+        "MANHWA",
+        "MANHUA",
+        "WEBCOMIC",
+        "BOOK",
+        "TV",
+        "MOVIE",
+        "GAME",
+        "VN",
+        "AVN"
+      ]
+    },
+    "status": {
+      "enum": [
+        "planning",
+        "watching",
+        "reading",
+        "playing",
+        "caught-up",
+        "completed",
+        "on-hold",
+        "dropped",
+        "repeating"
+      ]
+    },
+    "providerRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "provider": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_-]{0,31}$"
+        },
+        "domain": {
+          "$ref": "#/$defs/kind"
+        },
+        "externalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        }
+      },
+      "required": [
+        "provider",
+        "domain",
+        "externalId"
+      ]
+    },
+    "credit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "publicEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/kind"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "creators": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/credit"
+          }
+        },
+        "synopsis": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "genres": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "maxItems": 80
+        },
+        "format": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "externalRefs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/providerRef"
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "title"
+      ]
+    },
+    "version": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "channel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "platform": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "sourceRecordId": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "value"
+      ]
+    },
+    "trackingPatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/status"
+        },
+        "visibility": {
+          "enum": [
+            "public",
+            "private"
+          ]
+        },
+        "rating": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 10
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "progress": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1000000000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "progressTotal": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1000000000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "progressUnit": {
+          "enum": [
+            "episodes",
+            "chapters",
+            "books",
+            "movie",
+            "percent"
+          ]
+        },
+        "completedChapter": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resumeChapter": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "notes": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 10000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "following": {
+          "type": "boolean"
+        },
+        "installedVersion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/version"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastPlayedVersion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/version"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastSavedVersion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/version"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "observation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "resumeUrl": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://",
+          "maxLength": 2048
+        },
+        "resumeChapter": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "resumeUrl",
+        "resumeChapter",
+        "observedAt"
+      ]
+    },
+    "readingSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "resumeUrl": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://",
+          "maxLength": 2048
+        },
+        "series": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "chapterPattern": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400
+        },
+        "observations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/observation"
+          },
+          "maxItems": 50
+        }
+      },
+      "required": [
+        "resumeUrl"
+      ]
+    },
+    "readingProgressRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "baseTrackingRevision": {"type": "integer", "minimum": 1},
+        "baseSourceRevision": {"type": "integer", "minimum": 0},
+        "observation": {"$ref": "#/$defs/observation"}
+      },
+      "required": ["baseTrackingRevision", "baseSourceRevision", "observation"]
+    },
+    "readingProgressReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sourceKey": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "sourceRevision": {"type": "integer", "minimum": 0},
+        "eventKey": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "projected": {"type": "boolean"},
+        "binding": {"$ref": "#/$defs/binding"}
+      },
+      "required": ["sourceKey", "sourceRevision", "eventKey", "projected", "binding"]
+    },
+    "readingCapture": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sourceKey": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "creators": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/credit"
+          }
+        },
+        "synopsis": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "medium": {
+          "enum": [
+            "MANGA",
+            "MANHWA",
+            "MANHUA",
+            "WEBCOMIC"
+          ]
+        },
+        "status": {
+          "enum": [
+            "planning",
+            "reading",
+            "completed",
+            "on-hold",
+            "dropped",
+            "repeating"
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/readingSource"
+        },
+        "progress": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "completedChapter": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "resumeChapter": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "observedAt": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        }
+      },
+      "required": [
+        "sourceKey",
+        "title",
+        "source"
+      ]
+    },
+    "readingBatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "savedWorkRevision": {
+          "const": 1
+        },
+        "allowProviders": {
+          "type": "boolean"
+        },
+        "captures": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/readingCapture"
+          },
+          "maxItems": 1000,
+          "minItems": 1
+        }
+      },
+      "required": [
+        "savedWorkRevision",
+        "captures"
+      ]
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "revision": {
+          "const": 1
+        },
+        "readingBatch": {
+          "type": "boolean"
+        },
+        "readingProgress": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"revision": {"const": 1}},
+          "required": ["revision"]
+        },
+        "gameEnrollment": {
+          "type": "boolean"
+        },
+        "gameSourceClaims": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"revision": {"const": 1}},
+          "required": ["revision"]
+        },
+        "gameLookup": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"revision": {"const": 1}},
+          "required": ["revision"]
+        },
+        "gameRefresh": {
+          "$ref": "#/$defs/gameRefreshCapability"
+        },
+        "gameTrackingStatuses": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": ["planning", "playing", "caught-up", "completed", "on-hold", "dropped"]
+          }
+        },
+        "publicPage": {
+          "type": "boolean"
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "readingBatchBytes": {
+              "const": 4194304
+            },
+            "readingBatchCaptures": {
+              "const": 1000
+            },
+            "gameImportBytes": {
+              "const": 524288
+            },
+            "gameImportRows": {
+              "const": 100
+            },
+            "observationsPerSourcePerRequest": {
+              "const": 50
+            }
+          },
+          "required": [
+            "readingBatchBytes",
+            "readingBatchCaptures",
+            "gameImportBytes",
+            "gameImportRows",
+            "observationsPerSourcePerRequest"
+          ]
+        }
+      },
+      "required": [
+        "revision",
+        "readingBatch",
+        "gameEnrollment",
+        "publicPage",
+        "limits"
+      ]
+    },
+    "gameRefreshCapability": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "revision": {"const": 1},
+        "maxGames": {"const": 20},
+        "maxSources": {"const": 40},
+        "receiptSeconds": {"const": 86400}
+      },
+      "required": ["revision", "maxGames", "maxSources", "receiptSeconds"]
+    },
+    "gameRefreshRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gameIds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/id"}
+        }
+      },
+      "required": ["gameIds"]
+    },
+    "gameRefreshReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "batchId": {"$ref": "#/$defs/id"},
+        "expiresAt": {"type": "string", "format": "date-time"},
+        "state": {"enum": ["pending", "complete"]},
+        "rows": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {"$ref": "#/$defs/gameRefreshRow"}
+        }
+      },
+      "required": ["batchId", "expiresAt", "state", "rows"]
+    },
+    "gameRefreshRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gameId": {"$ref": "#/$defs/id"},
+        "state": {"enum": ["accepted", "not-tracked", "missing-source"]},
+        "sources": {
+          "type": "array",
+          "maxItems": 40,
+          "items": {"$ref": "#/$defs/gameRefreshSource"}
+        }
+      },
+      "required": ["gameId", "state", "sources"]
+    },
+    "gameRefreshSource": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sourceRecordId": {"$ref": "#/$defs/id"},
+        "provider": {"enum": ["F95", "VNDB"]},
+        "runId": {"$ref": "#/$defs/id"},
+        "state": {
+          "enum": [
+            "queued", "running", "quota-wait", "provider-failed", "provider-disabled",
+            "missing-source", "refreshed", "result-unavailable"
+          ]
+        },
+        "terminal": {"type": "boolean"},
+        "retryAt": {"type": "string", "format": "date-time"},
+        "finishedAt": {"type": "string", "format": "date-time"},
+        "errorCode": {"type": "string"},
+        "lastGood": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/gameRefreshSnapshot"}]}
+      },
+      "required": ["sourceRecordId", "provider", "state", "terminal", "lastGood"],
+      "allOf": [
+        {
+          "if": {"properties": {"state": {"enum": ["queued", "running", "quota-wait"]}}},
+          "then": {"properties": {"terminal": {"const": false}}, "required": ["runId"]}
+        },
+        {
+          "if": {"properties": {"state": {"const": "quota-wait"}}},
+          "then": {"required": ["retryAt"]}
+        },
+        {
+          "if": {"properties": {"state": {"enum": ["provider-disabled", "missing-source", "refreshed", "result-unavailable"]}}},
+          "then": {"properties": {"terminal": {"const": true}}}
+        },
+        {
+          "if": {"properties": {"state": {"const": "refreshed"}}},
+          "then": {
+            "properties": {"lastGood": {"$ref": "#/$defs/gameRefreshSnapshot"}},
+            "required": ["runId", "finishedAt"]
+          }
+        }
+      ]
+    },
+    "gameRefreshSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "currentVersion": {"type": ["string", "null"]},
+        "publisherStatus": {"type": "string"},
+        "lastSuccessAt": {"type": "string", "format": "date-time"}
+      },
+      "required": ["currentVersion", "publisherStatus", "lastSuccessAt"]
+    },
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mediaId": {
+          "$ref": "#/$defs/id"
+        },
+        "mediaRevision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "trackingId": {
+          "$ref": "#/$defs/id"
+        },
+        "trackingRevision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "workState": {
+          "enum": [
+            "identified",
+            "details-under-review"
+          ]
+        },
+        "tracking": {
+          "$ref": "#/$defs/trackingPatch",
+          "required": [
+            "status",
+            "visibility"
+          ],
+          "type": "object"
+        },
+        "providerRefs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/providerRef"
+          }
+        },
+        "sourceKey": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "historyCompleteness": {
+          "enum": [
+            "complete",
+            "partial",
+            "not-supplied"
+          ]
+        }
+      },
+      "required": [
+        "mediaId",
+        "mediaRevision",
+        "trackingId",
+        "trackingRevision",
+        "workState",
+        "tracking",
+        "providerRefs"
+      ]
+    },
+    "resolutionState": {
+      "enum": [
+        "identified",
+        "not-searched",
+        "no-match",
+        "ambiguous",
+        "authentication-required",
+        "retryable",
+        "incomplete"
+      ]
+    },
+    "choice": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "choiceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "mediaId": {
+          "$ref": "#/$defs/id"
+        },
+        "evidence": {
+          "$ref": "#/$defs/publicEvidence"
+        }
+      },
+      "required": [
+        "choiceId",
+        "evidence"
+      ]
+    },
+    "outcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "enum": [
+            "queued",
+            "linked",
+            "tentative",
+            "review",
+            "deferred"
+          ]
+        },
+        "resolution": {
+          "$ref": "#/$defs/resolutionState"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "sourceKey": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "saved": {
+          "$ref": "#/$defs/binding"
+        },
+        "retryAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "candidateCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "choices": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/choice"
+          },
+          "maxItems": 4
+        },
+        "choicesComplete": {
+          "type": "boolean"
+        },
+        "trackingId": {
+          "$ref": "#/$defs/id"
+        },
+        "mediaId": {
+          "$ref": "#/$defs/id"
+        },
+        "evidenceRevision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "candidateCountLowerBound": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "state",
+        "resolution"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "linked",
+                  "tentative",
+                  "review"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "saved"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "linked"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "resolution": {
+                "const": "identified"
+              },
+              "saved": {
+                "properties": {
+                  "workState": {
+                    "const": "identified"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "review"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "resolution": {
+                "const": "ambiguous"
+              }
+            },
+            "required": [
+              "choices",
+              "choicesComplete",
+              "evidenceRevision"
+            ],
+            "anyOf": [
+              {
+                "required": [
+                  "candidateCount"
+                ]
+              },
+              {
+                "required": [
+                  "candidateCountLowerBound"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "choicesComplete": {
+                "const": true
+              }
+            },
+            "required": [
+              "choicesComplete"
+            ]
+          },
+          "then": {
+            "properties": {
+              "choices": {
+                "minItems": 2,
+                "maxItems": 4,
+                "type": "array"
+              },
+              "candidateCount": {
+                "minimum": 2,
+                "maximum": 4,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "candidateCount",
+              "choices"
+            ]
+          }
+        }
+      ]
+    },
+    "reviewCommand": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sourceKey": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "choiceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "mediaRevision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "trackingRevision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "baseEvidenceRevision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "sourceKey",
+        "choiceId",
+        "mediaRevision",
+        "trackingRevision",
+        "baseEvidenceRevision"
+      ]
+    },
+    "gameRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "media": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/id"
+            },
+            "kind": {
+              "enum": [
+                "GAME",
+                "VN",
+                "AVN"
+              ]
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            },
+            "aliases": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 500
+              }
+            },
+            "developer": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 160
+            },
+            "externalRefs": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/providerRef"
+              }
+            },
+            "localKey": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 180
+            },
+            "allowPublicPlaceholder": {
+              "type": "boolean"
+            }
+          },
+          "required": [],
+          "anyOf": [
+            {
+              "required": [
+                "id"
+              ]
+            },
+            {
+              "properties": {
+                "externalRefs": {
+                  "type": "array",
+                  "minItems": 1
+                }
+              },
+              "required": [
+                "externalRefs"
+              ]
+            },
+            {
+              "properties": {
+                "allowPublicPlaceholder": {
+                  "const": true
+                }
+              },
+              "required": [
+                "kind",
+                "title",
+                "localKey",
+                "allowPublicPlaceholder"
+              ]
+            }
+          ],
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "allowPublicPlaceholder": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "allowPublicPlaceholder"
+                ]
+              },
+              "then": {
+                "required": [
+                  "kind",
+                  "title"
+                ]
+              }
+            }
+          ]
+        },
+        "trackingId": {
+          "$ref": "#/$defs/id"
+        },
+        "baseRevision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "patch": {
+          "$ref": "#/$defs/trackingPatch"
+        },
+        "history": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/gameHistory"
+          }
+        }
+      },
+      "required": [
+        "media",
+        "baseRevision",
+        "patch"
+      ]
+    },
+    "gameImport": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "savedWorkRevision": {
+          "const": 1
+        },
+        "existing": {
+          "enum": [
+            "skip",
+            "update"
+          ]
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/gameRow"
+          },
+          "maxItems": 100,
+          "minItems": 1
+        }
+      },
+      "required": [
+        "savedWorkRevision",
+        "existing",
+        "rows"
+      ]
+    },
+    "gameHistory": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "eventKey": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$"
+        },
+        "occurredAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "kind": {
+          "enum": [
+            "played",
+            "saved",
+            "completed"
+          ]
+        },
+        "version": {
+          "$ref": "#/$defs/version"
+        },
+        "progress": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1000000000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "eventKey",
+        "occurredAt",
+        "kind"
+      ]
+    },
+    "gameEnrollmentResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "row": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "state": {
+          "enum": [
+            "saved",
+            "skipped"
+          ]
+        },
+        "outcome": {
+          "$ref": "#/$defs/outcome"
+        },
+        "acceptedEventKeys": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 180
+          },
+          "uniqueItems": true
+        },
+        "skippedEventKeys": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 180
+          },
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "row",
+        "state",
+        "outcome",
+        "acceptedEventKeys",
+        "skippedEventKeys"
+      ]
+    },
+    "gameEnrollmentReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "results": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/gameEnrollmentResult"
+          }
+        }
+      },
+      "required": [
+        "results"
+      ]
+    },
+    "ownerHistory": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "trackingId": {
+          "$ref": "#/$defs/id"
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/gameHistory"
+          }
+        },
+        "next": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "trackingId",
+        "events"
+      ]
+    },
+    "gameLookupProvider": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "provider": {"enum": ["F95", "VNDB", "STEAM", "ITCHIO"]},
+        "state": {"enum": ["candidates", "no-match", "incomplete", "not-configured", "authentication-required",
+          "blocked", "rate-limited", "malformed", "unavailable"]},
+        "reason": {"const": "title-search-unavailable"},
+        "retryAt": {"type": "string", "format": "date-time"},
+        "candidates": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "externalId": {"type": "string", "minLength": 1, "maxLength": 180},
+              "title": {"type": "string"},
+              "aliases": {"type": "array", "items": {"type": "string"}},
+              "developer": {"type": "string"}
+            },
+            "required": ["externalId", "title"]
+          }
+        }
+      },
+      "required": ["provider", "state", "candidates"]
+    },
+    "ownerGameSourceClaims": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "trackingId": {"$ref": "#/$defs/id"},
+        "claims": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "provider": {"enum": ["F95", "VNDB", "STEAM", "ITCHIO"]},
+              "domain": {"const": "GAME"},
+              "externalId": {"type": "string", "minLength": 1, "maxLength": 180},
+              "verification": {"enum": ["unverified", "verified"]}
+            },
+            "required": ["provider", "domain", "externalId", "verification"]
+          }
+        },
+        "next": {"$ref": "#/$defs/id"}
+      },
+      "required": ["trackingId", "claims"]
+    },
+    "ownerTrackingSync": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "hasMore": {
+          "type": "boolean"
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "type": {
+                    "const": "tracking"
+                  },
+                  "id": {
+                    "$ref": "#/$defs/id"
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "deleted": {
+                    "const": false
+                  },
+                  "value": {
+                    "$ref": "#/$defs/binding"
+                  }
+                },
+                "required": [
+                  "type",
+                  "id",
+                  "revision",
+                  "deleted",
+                  "value"
+                ]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "type": {
+                    "const": "tracking"
+                  },
+                  "id": {
+                    "$ref": "#/$defs/id"
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "deleted": {
+                    "const": true
+                  },
+                  "replacementTrackingId": {
+                    "$ref": "#/$defs/id"
+                  }
+                },
+                "required": [
+                  "type",
+                  "id",
+                  "revision",
+                  "deleted"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "required": [
+        "cursor",
+        "hasMore",
+        "changes"
+      ]
+    }
+  }
+}

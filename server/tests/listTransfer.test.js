@@ -4,7 +4,7 @@ const mongoose = require('mongoose')
 const express = require('express')
 const jwt = require('jsonwebtoken')
 const {once} = require('node:events')
-const {MongoMemoryServer} = require('mongodb-memory-server-core')
+const {MongoMemoryReplSet} = require('mongodb-memory-server-core')
 const Item = require('../models/mediaListItem')
 const transfer = require('../services/listTransfer')
 const {Entity, Source} = require('../services/gameCatalog')
@@ -15,7 +15,7 @@ process.env.ACCESS_TOKEN_SECRET = 'list-transfer-tests-only'
 const file = entries => JSON.stringify({format: 'omnilist-list', version: 1, entries})
 const anime = (id, patch = {}) => ({mediaType: 'ANIME', source: 'ANILIST', externalId: String(id), title: `Title ${id}`, status: 'watching', rating: 8, progress: 3, progressTotal: 12, ...patch})
 before(async () => {
-    mongo = await MongoMemoryServer.create()
+    mongo = await MongoMemoryReplSet.create({replSet:{count:1, ip:'127.0.0.1'}})
     await mongoose.connect(mongo.getUri())
     await Promise.all([Item, transfer.Draft, transfer.Lock, Entity, Source].map(m => m.init()))
     const app = express(); app.use('/api/list-transfer', require('../routes/api/listTransfer'))
@@ -73,7 +73,7 @@ test('MAL mapping is exact, domain-specific and does not use MAL IDs as AniList 
     const xml = '<myanimelist><anime><series_animedb_id>123</series_animedb_id><series_title>Mapped</series_title><my_status>Completed</my_status></anime><anime><series_animedb_id>456</series_animedb_id><series_title>Unmapped</series_title><my_status>Plan to Watch</my_status></anime></myanimelist>'
     const draft = await transfer.createPreview(user, xml, 'mal-xml')
     assert.ok(draft.rows.every(r => r.state === 'unmatched'))
-    await assert.rejects(transfer.applyPreview(user, draft.id, [1], 'skip'))
+    assert.ok(draft.rows.every(r => r.canSavePlaceholder))
     const mapped = await transfer.resolveMal(user, draft.id, async (url, request) => {
         assert.equal(url, 'https://graphql.anilist.co')
         assert.deepEqual(JSON.parse(request.body).variables, {ids: [123, 456], type: 'ANIME'})
@@ -82,23 +82,25 @@ test('MAL mapping is exact, domain-specific and does not use MAL IDs as AniList 
     assert.equal(mapped.rows[0].entry.externalId, '987')
     assert.equal(mapped.rows[0].entry.source, 'ANILIST')
     assert.equal(mapped.rows[1].state, 'unmatched')
-    await transfer.applyPreview(user, draft.id, [1], 'skip')
+    const saved = await transfer.applyPreview(user, draft.id, [1], 'skip')
+    assert.deepEqual(saved.rows[0].binding.providerRefs.map(ref => [ref.provider,ref.externalId]), [['ANILIST','987'], ['MAL','123']])
     assert.equal(await Item.countDocuments({user, externalId: '123'}), 0)
     assert.equal(await Item.countDocuments({user, externalId: '987'}), 1)
 })
 
 test('manual AVN imports create one canonical game and retain contextual versions across JSON/CSV', async () => {
-    const entry = {mediaType: 'AVN', source: 'F95', externalId: '294820', title: 'Manual title', status: 'playing', progress: 25, notes: 'private game note',
+    const entry = {mediaType: 'AVN', source: 'F95', externalId: '294820', title: 'Manual title', status: 'caught-up', progress: 25, notes: 'private game note',
         installedVersion: {value: 'Chapter 2', source: 'F95', externalId: '294820', platform: 'Windows'}}
     const first = await transfer.createPreview(user, file([entry]), 'omnilist-json')
     assert.equal(first.rows[0].state, 'ready')
-    assert.equal(await Entity.countDocuments(), 0)
+    assert.equal(await Entity.countDocuments({kind:'GAME'}), 0)
     assert.equal((await transfer.applyPreview(user, first.id, [1], 'skip')).added, 1)
-    const game = await Entity.findOne().lean()
+    const game = await Entity.findOne({kind:'GAME'}).lean()
     assert.deepEqual(game.classifications, [])
     assert.equal(game.adult, 'unknown')
     const item = await Item.findOne({user, catalogEntityId: game._id}).select('+notes +installedVersion').lean()
     assert.equal(item.progress, 25)
+    assert.equal(item.status, 'caught-up')
     assert.equal(item.progressTotal, 100)
     assert.equal(item.notes, 'private game note')
     const again = await transfer.createPreview(user, file([entry]), 'omnilist-json')
@@ -108,7 +110,9 @@ test('manual AVN imports create one canonical game and retain contextual version
         const output = await transfer.exportList(user, format)
         const roundTrip = await transfer.createPreview(user, output, `omnilist-${format}`)
         assert.ok(roundTrip.rows.every(r => r.state === 'existing'))
-        const version = roundTrip.rows.find(r => r.entry.mediaType === 'GAME').entry.installedVersion
+        const gameEntry = roundTrip.rows.find(r => r.entry.mediaType === 'GAME').entry
+        assert.equal(gameEntry.status, 'caught-up')
+        const version = gameEntry.installedVersion
         assert.equal(version.source.source, 'F95')
         assert.equal(version.platform, 'Windows')
         const selected = roundTrip.rows.find(r => r.entry.mediaType === 'GAME').row

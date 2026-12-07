@@ -53,7 +53,7 @@ router.get('/:username', async (req, res) => {
     const isOwner = req.user?.user?._id === String(profile._id)
     const rows = await Item.find({user:profile._id, ...(!isOwner && {companionPrivate:{$ne:true}})})
         .select(publicFields).lean()
-    const games = rows.filter(row => row.catalogEntityId || ['GAME','VN','AVN'].includes(row.mediaType))
+    const games = rows.filter(row => ['GAME','VN','AVN'].includes(row.mediaType))
     const publicGames = await visibleGameRecords(games, isOwner || (signedIn && req.query.includeAdult === 'true'))
     const allowedGames = new Set(publicGames)
     const gameIds = [...new Set(publicGames.map(row => row.catalogEntityId).filter(Boolean).map(String))]
@@ -73,11 +73,12 @@ router.get('/:username', async (req, res) => {
         const game = byId.get(String(row.catalogEntityId))
         if (gameRows.has(row) && (!allowedGames.has(row) || !game)) return []
         const mediaType = game ? 'GAME' : row.entityRef?.domain ?? row.mediaType ?? 'ANIME'
-        const id = String(row.catalogEntityId ?? row.entityRef?.externalId ?? row.externalId ?? row.sourceId ?? row.mediaId ?? row.animeId ?? '')
+        const id = String(game ? row.catalogEntityId : row.entityRef?.externalId ?? row.externalId ?? row.sourceId ?? row.mediaId ?? row.animeId ?? '')
         const externalId = /^[a-z\d_.-]{1,180}$/i.test(id) ? id : undefined
         const privateEntry = row.companionPrivate === true
         return [{
             _id:row._id, title:row.title, mediaType, ...(!privateEntry && {externalId}), status:row.status, rating:row.rating,
+            ...(!privateEntry && !game && row.catalogEntityId && {workId:String(row.catalogEntityId)}),
             progress:row.progress, progressTotal:row.progressTotal ?? row.totalEpisodes, progressUnit:row.progressUnit,
             image:publicImage(row.image), genres:[...new Set([...facets(row.genres ?? []), ...(gameTags.get(id) ?? [])])].slice(0,80),
             ...(game && {classifications:[...new Set([game.kind,...(game.classifications ?? [])])].filter(kind => ['VN','AVN'].includes(kind))}),

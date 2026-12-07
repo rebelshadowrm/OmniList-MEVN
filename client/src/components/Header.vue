@@ -15,6 +15,8 @@
       <router-link to="/movies">Movies</router-link>
       <router-link to="/books">Books</router-link>
       <router-link to="/tv">TV</router-link>
+      <router-link to="/games">Games / VNs</router-link>
+      <router-link v-if="isLoggedIn" to="/discovery">Discovery</router-link>
       <router-link v-if="isLoggedIn" to="/discussions">Discussions</router-link>
       <router-link v-if="isLoggedIn" to="/reviews">Reviews</router-link>
     </div>

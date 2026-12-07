@@ -7,6 +7,7 @@ const row = new Schema({
     choices: Mixed,
     retryAt: Date,
     attempts: Number,
+    lookup: Mixed,
     selectedChoice: String,
 }, {_id:false})
 
@@ -15,10 +16,21 @@ const batch = new Schema({
     key: {type:String, required:true},
     digest: {type:String, required:true},
     allowProviders: {type:Boolean, required:true},
+    savedWorkRevision: Number,
     rows: {type:[row], required:true},
     lease: {token:String, until:Date},
 }, {timestamps:true, collection:'companionReadingBatches'})
 
 batch.index({owner:1, key:1}, {unique:true})
 
+const choice = new Schema({
+    owner:{type:ObjectId, required:true},
+    batchId:{type:ObjectId, required:true},
+    sourceKey:{type:String, required:true},
+    choiceId:{type:String, required:true},
+    selection:{type:Mixed, required:true},
+}, {collection:'companionReadingBatchChoices'})
+choice.index({owner:1,batchId:1,sourceKey:1,choiceId:1}, {unique:true})
+
 module.exports = model('CompanionReadingBatch', batch)
+module.exports.Candidate = model('CompanionReadingBatchChoice', choice)

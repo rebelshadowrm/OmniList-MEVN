@@ -16,6 +16,8 @@ const Entity = require('../models/catalogEntity')
 const Item = require('../models/mediaListItem')
 const User = require('../models/user/user')
 const {generateAccessToken} = require('../security/authenticateUser')
+const {compare} = require('../services/readingResolution')
+const {catalogRef,catalogRefKeys} = require('../utils/entityRef')
 
 const prefix = '/api/companion/v1'
 const path = prefix + '/reading-batches'
@@ -27,9 +29,21 @@ const capture = (title, key = title) => ({
     progress:{resumeChapter:'12.5', completedChapter:'12', observedAt:'2026-12-04T20:30:00.000Z'},
 })
 
+test('serial provider IDs share one namespace and wide conflicts retain their size', () => {
+    const manhwa = catalogRef({provider:'ANILIST',domain:'MANHWA',externalId:'120'})
+    assert.equal(manhwa.key,'ANILIST:MANGA:120')
+    assert.ok(catalogRefKeys(manhwa).includes('ANILIST:MANHWA:120'))
+    assert.ok(!catalogRefKeys(manhwa).includes('ANILIST:ANIME:120'))
+    const decision = compare(Array.from({length:6},(_,index)=>({title:'Synthetic title',id:String(index)})),
+        {rankMetadata:true,aliases:[],creators:[]})
+    assert.equal(decision.state,'review')
+    assert.equal(decision.candidateCount,6)
+    assert.equal(decision.choicesComplete,false)
+    assert.deepEqual(decision.items,[])
+})
+
 test('Website reading batches stage and resume across processes, resolve, and keep source data private', {timeout:90_000}, async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omnilist-reading-batch-'))
-    process.env.MONGOMS_RUNTIME_DOWNLOAD = 'false'
     process.env.ACCESS_TOKEN_SECRET = randomUUID()
     process.env.REFRESH_TOKEN_SECRET = randomUUID()
     let replica, server, base, log = ''
@@ -39,6 +53,7 @@ test('Website reading batches stage and resume across processes, resolve, and ke
             cwd, execArgv:['--require', require.resolve('./fixtures/readingBatchReplay.cjs')], silent:true,
             env:{SystemRoot:process.env.SystemRoot, PATH:process.env.PATH, TEMP:process.env.TEMP,
                 HOST:'127.0.0.1', PORT:'0', MONGODB_URI:replica.getUri(),
+                OMNILIST_SITE_ORIGIN:'http://127.0.0.1',
                 ACCESS_TOKEN_SECRET:process.env.ACCESS_TOKEN_SECRET, REFRESH_TOKEN_SECRET:process.env.REFRESH_TOKEN_SECRET,
                 OMNILIST_READING_BATCH_PROVIDERS:providers, FIXTURE_HOLD_TITLE:holdTitle,
                 FIXTURE_KEEP_RATE_LIMIT:rateLimit ? '1' : '0', OMNILIST_READING_BATCH_ANILIST_AUTHORIZED:aniList ? '1' : '0'},
@@ -228,8 +243,8 @@ test('Website reading batches stage and resume across processes, resolve, and ke
         assert.equal(preserved.value.resumeChapter, '14')
 
         await User.updateOne({_id:alice.id}, {$set:{role:'ADMIN'}})
-        const shared = async (creator, role) => (await ok(prefix + '/mutations', (await alice.login()).accessToken, {
-            type:'identity', baseRevision:0, media:{shared:true, title:'Two Editions', kind:'MANGA',
+        const shared = async (creator, role, title='Two Editions', aliases=[]) => (await ok(prefix + '/mutations', (await alice.login()).accessToken, {
+            type:'identity', baseRevision:0, media:{shared:true, title, aliases, kind:'MANGA',
                 publication:{editionDetails:{creators:[creator], creatorCredits:[{name:creator, role}]}}},
         })).results[0].id
         const editionA = await shared('Shared Creator', 'writer')
@@ -259,6 +274,20 @@ test('Website reading batches stage and resume across processes, resolve, and ke
         assert.equal(kept.state, 'tentative')
         assert.equal(kept.reason, 'kept-private')
         assert.equal((await send(pub(kept.mediaId))).status, 404)
+
+        const charlie = await register('batch-charlie')
+        const cDevice = await issue(charlie.id)
+        await ok(prefix + '/imports', cDevice, {rows:[{media:{id:editionA}, baseRevision:0, patch:{status:'reading'}}]})
+        const matching = await finish(await stage(cDevice, [
+            {...clear, sourceKey:hash('known-owner-homonym')},
+            {...capture('Different Source Display', 'late-alias'), aliases:[
+                'First Display Variant', 'Second Display Variant', 'Third Display Variant',
+                'Fourth Display Variant', 'Fifth Display Variant', 'Cold Alias',
+            ]},
+        ]), cDevice)
+        assert.equal(matching.outcomes[0].mediaId, editionB)
+        assert.equal(matching.outcomes[1].mediaId, linked.mediaId)
+        assert.equal(calls.length, callsBeforeWarm)
 
         const duplicate = await finish(await stage(a2, [capture('Two Editions', 'existing-target')]), a2)
         const pending = duplicate.outcomes[0]
@@ -305,8 +334,14 @@ test('Website reading batches stage and resume across processes, resolve, and ke
 
         await stop()
         await start({aniList:true})
-        const preferred = await finish(await stage(b, [capture('Authorized Fixture')]), b)
+        const preferred = await finish(await stage(b, [{...capture('Authorized Fixture'),
+            creators:[{name:'Example Confirmed Writer',role:'writer'}]}]), b)
         assert.equal(preferred.outcomes[0].state, 'linked')
+        const preferredPage = await ok(pub(preferred.outcomes[0].mediaId))
+        assert.equal(preferredPage.externalRefs[0].externalId, '7302')
+        assert.ok(preferredPage.aliases.some(alias => alias.title === 'Authorized Alias 25'))
+        assert.deepEqual(preferredPage.publication.editionDetails.creatorCredits, [{name:'Example Confirmed Writer',role:'Story'}])
+        assert.match(JSON.parse(calls.at(-1).body).query, /staff\(page: 1, perPage: 20\)/)
         assert.deepEqual(calls.filter(call => call.title === 'Authorized Fixture').map(call => call.provider), ['ANILIST'])
 
         const queue = '/api/admin/reading-review'
@@ -411,6 +446,149 @@ test('Website reading batches stage and resume across processes, resolve, and ke
         assert.equal((await send(prefix + '/reading-inventory/' + firstOutcome.trackingId, a2)).status, 404)
         assert.doesNotMatch(JSON.stringify(await ok(pub(canonicalId))), /reader\.example|chapterPattern|trackingId/)
         assert.equal(await Item.countDocuments({user:bob.id, companionPrivate:true, mediaIdentityId:canonicalId}), 1)
+
+        const v1Stage = async (input, allowProviders = true, requestKey = randomUUID()) => {
+            const result = await send(path, cDevice, {savedWorkRevision:1, allowProviders, captures:[input]}, requestKey)
+            assert.equal(result.status, 202)
+            return result.body
+        }
+        const catalogueName = 'Synthetic Conflicting Writer'
+        const claimedAlias = 'Fixture Misattributed Alias'
+        const wrongWriter = await shared('Different Writer','writer',catalogueName,[{title:claimedAlias,language:'en'}])
+        const compatible = await shared('Example Artist','artist',catalogueName)
+        await ok(prefix + '/imports',cDevice,{rows:[{media:{id:wrongWriter},baseRevision:0,patch:{rating:7}}]})
+        const matchingCalls = calls.length
+        const contradicted = await processBatch(await v1Stage({...capture(catalogueName), aliases:[claimedAlias],
+            creators:[{name:'Observed Writer',role:'writer'}]}),cDevice)
+        assert.equal(contradicted.outcomes[0].mediaId,compatible)
+        assert.equal(calls.length,matchingCalls)
+        const root = 'https://mangak.io/synthetic-harbor'
+        const observedAt = '2026-12-05T12:01:00.000Z'
+        const durable = {...capture('Synthetic Public Placeholder'), status:'reading',
+            source:{series:'synthetic-harbor', resumeUrl:root + '/chapter-34', observations:[
+                {resumeUrl:root, resumeChapter:null, observedAt:'2026-12-05T12:00:00.000Z'},
+                {resumeUrl:root + '/chapter-34', resumeChapter:'34', observedAt},
+            ]},
+            progress:{completedChapter:'34', resumeChapter:'34', observedAt}}
+        const wrongSeries = structuredClone(durable)
+        wrongSeries.source.observations[0].resumeUrl = 'https://mangak.io/different-series'
+        assert.equal((await send(path, cDevice, {savedWorkRevision:1, allowProviders:true,captures:[wrongSeries]})).status, 400)
+        const revisionKey = randomUUID()
+        const stagedV1 = await v1Stage(durable, true, revisionKey)
+        const waitingV1 = await processBatch(stagedV1,cDevice)
+        const waitingRow = waitingV1.outcomes[0]
+        assert.equal(waitingRow.state,'deferred')
+        assert.equal(waitingRow.resolution,'retryable')
+        assert.equal(waitingRow.reason,'providers-disabled')
+        assert.equal(waitingRow.saved.tracking.status,'reading')
+        assert.equal(waitingRow.saved.tracking.visibility,'public')
+        assert.equal((await v1Stage(durable,true,revisionKey)).outcomes[0].trackingId,waitingRow.trackingId)
+        const currentPage = await ok('/api/catalog/works/' + waitingRow.mediaId)
+        assert.equal(currentPage.workState,'details-under-review')
+        assert.doesNotMatch(JSON.stringify(currentPage), /mangak\.io|resumeUrl|trackingId/)
+
+        await stop()
+        await start({providers:'KITSU'})
+        await Batch.updateOne({_id:stagedV1.batchId},{$set:{'rows.0.retryAt':new Date(0)}})
+        const genuineMiss = (await processBatch(stagedV1,cDevice)).outcomes[0]
+        assert.equal(genuineMiss.resolution,'no-match')
+        assert.equal(genuineMiss.trackingId,waitingRow.trackingId)
+        assert.equal(genuineMiss.mediaId,waitingRow.mediaId)
+
+        assert.equal((await ok(prefix + '/capabilities')).savedWork.readingProgress.revision,1)
+        const updatedV1 = genuineMiss
+        const inventoryPath = prefix + '/reading-inventory/' + updatedV1.trackingId
+        const sourcePath = inventoryPath + '/sources/' + durable.sourceKey
+        const historyPath = sourcePath + '/observations'
+        const progressPath = sourcePath + '/progress'
+        const ownerPath = '/api/work-tracking/' + updatedV1.mediaId
+        const readInventory = () => ok(inventoryPath + '?savedWorkRevision=1',cDevice)
+        const firstBinding = await readInventory()
+        const exactObservedUrl = root + '/chapter-35?view=synthetic#page-2'
+        const updateAt = '2026-12-05T12:02:00.000Z'
+        const advance = {baseTrackingRevision:firstBinding.binding.trackingRevision,
+            baseSourceRevision:firstBinding.rows[0].sourceRevision,
+            observation:{resumeUrl:exactObservedUrl,resumeChapter:'35',observedAt:updateAt}}
+        assert.equal((await send(progressPath,b,advance)).status,404)
+        assert.equal((await send(progressPath,charlie.website,advance)).status,403)
+        const corrected = (await ok(ownerPath,charlie.website,{baseRevision:advance.baseTrackingRevision,
+            patch:{resumeChapter:'36',rating:9}},randomUUID(),'PUT')).binding
+        const rejected = await send(progressPath,cDevice,advance)
+        assert.equal(rejected.status,409)
+        assert.equal(rejected.body.code,'revision_conflict')
+        assert.equal((await ok(ownerPath,charlie.website)).resume,undefined)
+        const lateCapture = {...durable, status:'completed', source:{...durable.source, resumeUrl:exactObservedUrl, observations:[]},
+            progress:{resumeChapter:'35',completedChapter:'35',observedAt:updateAt}}
+        assert.equal((await processBatch(await v1Stage(lateCapture,false),cDevice)).outcomes[0].saved.tracking.resumeChapter,'36')
+        assert.equal((await ok(historyPath,cDevice)).observations.length,2)
+        const revision = (await ok(ownerPath,charlie.website,{baseRevision:corrected.trackingRevision,
+            patch:{resumeChapter:'34'}},randomUUID(),'PUT')).binding.trackingRevision
+        const request = {...advance,baseTrackingRevision:revision}
+        const bad = {...request,observation:{...request.observation,resumeUrl:'https://mangak.io/wrong-series/chapter-35#page-2'}}
+        assert.equal((await send(progressPath,cDevice,bad)).status,400)
+        const key = randomUUID()
+        const advanced = await ok(progressPath,cDevice,request,key)
+        assert.equal(advanced.projected,true)
+        assert.equal(advanced.binding.tracking.completedChapter,'34')
+        assert.equal(advanced.binding.tracking.resumeChapter,'35')
+        assert.equal(advanced.binding.tracking.status,'reading')
+        assert.equal(advanced.binding.tracking.rating,9)
+        assert.equal(advanced.binding.trackingId,updatedV1.trackingId)
+        assert.equal(advanced.sourceRevision,advance.baseSourceRevision + 1)
+        assert.deepEqual(await ok(progressPath,cDevice,request,key),advanced)
+        const stale = await send(progressPath,cDevice,{...request,baseTrackingRevision:advanced.binding.trackingRevision})
+        assert.equal(stale.status,409)
+        assert.equal(stale.body.code,'source_revision_conflict')
+        assert.deepEqual((await ok(historyPath,cDevice)).observations.map(row => row.resumeChapter),[null,'34','35'])
+        assert.equal((await ok(historyPath,cDevice)).observations.at(-1).eventKey,advanced.eventKey)
+        assert.equal((await send(historyPath,b)).status,404)
+        assert.equal((await send('/api/admin/work-review',bob.website)).status,403)
+        const queueV1 = await ok('/api/admin/work-review',adminToken)
+        assert.ok(queueV1.rows.some(row => row.id === updatedV1.mediaId))
+        assert.doesNotMatch(JSON.stringify(queueV1), /mangak\.io|resumeUrl|trackingId/)
+
+        const readOwner = await ok(ownerPath,charlie.website)
+        assert.equal(readOwner.resume.url,exactObservedUrl)
+        assert.deepEqual(await ok(ownerPath,bob.website),{binding:null})
+        const target = await ok('/api/catalog/works/' + canonicalId)
+        const mergePath = '/api/admin/work-review/' + updatedV1.mediaId
+        const detailV1 = await ok(mergePath,adminToken)
+        const command = {action:'merge',baseRevision:detailV1.revision,targetRevision:target.revision,
+            targetId:canonicalId,compatibleProgress:true}
+        const merged = await ok(mergePath,adminToken,command)
+        assert.equal(merged.mergedInto,canonicalId)
+        assert.deepEqual(await ok(mergePath,adminToken,command),merged)
+        assert.equal((await ok('/api/catalog/works/' + updatedV1.mediaId)).id,canonicalId)
+        const authoritative = await ok('/api/work-tracking/' + canonicalId,(await charlie.login()).accessToken)
+        assert.equal(authoritative.binding.trackingId,updatedV1.trackingId)
+        assert.equal(authoritative.binding.tracking.rating,9)
+        assert.equal(authoritative.binding.tracking.completedChapter,'34')
+        assert.equal(authoritative.binding.tracking.resumeChapter,'35')
+        assert.equal(authoritative.resume.url,exactObservedUrl)
+        assert.equal((await ok(historyPath,cDevice)).observations.length,3)
+        const bindingAfterMerge = await ok(prefix + '/reading-inventory/' + updatedV1.trackingId + '?savedWorkRevision=1',cDevice)
+        assert.equal(bindingAfterMerge.binding.mediaId,canonicalId)
+        assert.equal(bindingAfterMerge.binding.tracking.resumeChapter,'35')
+
+        const darren = await register('batch-darren')
+        const dDevice = await issue(darren.id)
+        const stagedReview = await send(path,dDevice,{savedWorkRevision:1,captures:[capture('Two Editions','v1-reader-review')]})
+        assert.equal(stagedReview.status,202)
+        const afterReview = await processBatch(stagedReview.body,dDevice)
+        const publicReview = afterReview.outcomes[0]
+        assert.equal(publicReview.resolution,'ambiguous')
+        assert.equal(publicReview.candidateCount,2)
+        assert.equal(publicReview.choicesComplete,true)
+        assert.equal((await ok('/api/catalog/works/' + publicReview.mediaId)).workState,'details-under-review')
+        const choose = {sourceKey:publicReview.sourceKey,choiceId:publicReview.choices.find(choice => choice.mediaId === editionB).choiceId,
+            mediaRevision:publicReview.saved.mediaRevision,trackingRevision:publicReview.saved.trackingRevision,
+            baseEvidenceRevision:publicReview.evidenceRevision}
+        const decidePath = path + '/' + stagedReview.body.batchId + '/review'
+        assert.equal((await send(decidePath,dDevice,{...choose,trackingRevision:choose.trackingRevision + 1})).status,409)
+        const chosen = await ok(decidePath,dDevice,choose)
+        assert.equal(chosen.mediaId,editionB)
+        assert.equal(chosen.trackingId,publicReview.trackingId)
+        assert.deepEqual(await ok(decidePath,dDevice,choose),chosen)
     } finally {
         await stop()
         await mongoose.disconnect()

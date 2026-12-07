@@ -4,7 +4,7 @@
   <span v-if="errorMsg.length > 0" class="error">{{errorMsg}}</span>
   <div class="input">
     <label for="email">email</label>
-    <input id="email" name="email" v-model="email" type="text">
+    <input id="email" name="email" v-model.trim="email" type="email" maxlength="254" autocomplete="username" required>
   </div>
   <input id="extraToggle" name="extraToggle" v-model="extraToggle" type="checkbox">
   <label class="extra-details" for="extraToggle">Extra details...</label>
@@ -24,15 +24,15 @@
   </div>
   <div class="input">
     <label for="password">password</label>
-    <input id="password" name="password" v-model="password" type="password">
+    <input id="password" name="password" v-model="password" type="password" minlength="8" autocomplete="new-password" required>
   </div>
   <div class="input">
     <label for="repeatPassword">repeat password</label>
-    <input id="repeatPassword" name="repeatPassword" v-model="repeatPassword" type="password">
+    <input id="repeatPassword" name="repeatPassword" v-model="repeatPassword" type="password" autocomplete="new-password" required>
   </div>
   <input type="submit" value="register">
   <div class="toggle">
-    <p>Have an account?</p><button @click="hasAccount">Login</button>
+    <p>Have an account?</p><button type="button" @click="hasAccount">Login</button>
   </div>
 </form>
 </template>
@@ -66,7 +66,7 @@ export default {
         if(!this.email.match(regex)) {
           this.errorMsg = 'Invalid email format!'
         } else {
-          if(this.password.trim() === this.repeatPassword.trim()) {
+          if(this.password === this.repeatPassword) {
             await this.createUser(e)
           } else {
             this.errorMsg = "Passwords don't match"
@@ -96,6 +96,7 @@ export default {
         this.firstName = ''
         this.lastName = ''
         this.errorMsg = ''
+        this.$emit('registered')
         this.$emit('toggle-form', true)
       } else if(res.status === 422) {
         this.errorMsg = "Email already in use"

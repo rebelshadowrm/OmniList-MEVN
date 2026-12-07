@@ -1,4 +1,4 @@
-const {canonicalEntityRef} = require('./entityRef')
+const {canonicalEntityRef,catalogRef} = require('./entityRef')
 const {GameError, privateTrackingText, sourceIdentity} = require('./gameInput')
 
 const kinds = ['GAME', 'VN', 'AVN', 'ANIME', 'MANGA', 'MANHWA', 'MANHUA', 'WEBCOMIC', 'MOVIE', 'TV', 'BOOK']
@@ -97,7 +97,7 @@ function externalRef(value) {
             return canonicalEntityRef({provider, domain: 'GAME', externalId: sourceIdentity(provider, externalId).externalId})
         } catch { invalid('game externalId') }
     }
-    return canonicalEntityRef({provider, domain, externalId})
+    return catalogRef({provider, domain, externalId})
 }
 
 const title = value => string(value, 500, 'title')

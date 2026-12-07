@@ -1,10 +1,9 @@
 const {randomUUID} = require('node:crypto')
 const Catalog = require('./companionCatalog')
 const Connector = require('../providers/readingCatalog')
-const Item = require('../models/mediaListItem')
-const {canonicalEntityRef} = require('../utils/entityRef')
+const {catalogRef} = require('../utils/entityRef')
 const {ApiError,array,choice,invalid,shape} = require('../utils/companionInput')
-const {catalogTitleLimit,comics,publicText,sameTitle,serialComic,titleKey} = require('../utils/readingTitle')
+const {catalogTitleLimit,comics,publicAliases,publicText,sameTitle,serialComic,titleKey} = require('../utils/readingTitle')
 
 const tokens = new Map()
 const lifetime = 10*60_000
@@ -22,15 +21,10 @@ function request(value) {
     for (const flag of ['mixedScope','allowProviders']) {
         if (body[flag]!==undefined && typeof body[flag]!=='boolean') invalid(flag)
     }
-    const title=publicText(body.title)
-    const aliases=body.aliases===undefined?[]:array(body.aliases,4,alias=>publicText(alias),'public aliases')
-    const keys=new Set([titleKey(title)])
-    return {sourceKey:body.sourceKey,title,aliases:aliases.filter(alias=>{
-        const key=titleKey(alias)
-        if (keys.has(key)) return false
-        keys.add(key)
-        return true
-    }),kind:body.kind===undefined?undefined:choice(body.kind,comics,'reading medium'),
+    const title=publicText(body.title, catalogTitleLimit)
+    const aliases=publicAliases(body.aliases ?? [], title)
+    return {sourceKey:body.sourceKey,title,aliases,
+        kind:body.kind===undefined?undefined:choice(body.kind,comics,'reading medium'),
         creators:body.creators===undefined?[]:array(body.creators,8,name=>publicText(name,120),'public creator names'),
         mixedScope:body.mixedScope===true,allowProviders:body.allowProviders===true}
 }
@@ -50,13 +44,29 @@ function roles(value) {
     return recognized.length ? recognized : [key]
 }
 
+function creditsFor(item) {
+    const details = item.publication?.editionDetails
+    return item.creators?.length ? item.creators : details?.creatorCredits?.length ?
+        details.creatorCredits : (details?.creators ?? []).map(name => ({name}))
+}
+
+function contradicted(item, terms) {
+    const expected = new Map()
+    for (const credit of terms.creators) for (const role of roles(credit.role)) {
+        if (!expected.has(role)) expected.set(role,new Set())
+        expected.get(role).add(titleKey(credit.name))
+    }
+    return [...expected].some(([role,names]) => {
+        const assigned = creditsFor(item).filter(credit => roles(credit.role).includes(role))
+        return assigned.length > 0 && !assigned.some(credit => names.has(titleKey(credit.name)))
+    })
+}
+
 function metadataMatch(rows, terms) {
     const aliases = rows.filter(item => terms.aliases.some(alias => sameTitle(item, alias)))
     const nameOnly = [], byRole = []
     for (const item of rows) {
-        const details = item.publication?.editionDetails
-        const credits = item.creators?.length ? item.creators : details?.creatorCredits?.length
-            ? details.creatorCredits : (details?.creators ?? []).map(name => ({name}))
+        const credits = creditsFor(item)
         for (const input of terms.creators) {
             const key = titleKey(input.name)
             const expected = roles(input.role)
@@ -73,8 +83,9 @@ function metadataMatch(rows, terms) {
     const supported = groups.length ? rows.filter(item => groups.every(group => group.includes(item))) : []
     if (supported.length === 1) return supported[0]
     const synopsis = titleKey(terms.synopsis)
-    if (supported.length > 1 && synopsis.length >= 60) {
-        const exact = supported.filter(item => titleKey(item.synopsis ?? item.publication?.editionDetails?.description) === synopsis)
+    const remaining = groups.length ? supported : rows
+    if (remaining.length > 1 && synopsis.length >= 60) {
+        const exact = remaining.filter(item => titleKey(item.synopsis ?? item.publication?.editionDetails?.description) === synopsis)
         if (exact.length === 1) return exact[0]
     }
 }
@@ -82,11 +93,16 @@ function metadataMatch(rows, terms) {
 function compare(rows,terms) {
     if (terms.mixedScope) return {state:'private',reason:'mixed-source'}
     if (!rows.length) return {state:'miss'}
-    if (rows.length===1) return {state:'single',item:rows[0]}
+    if (terms.rankMetadata) {
+        rows = rows.filter(item => !contradicted(item,terms))
+        if (!rows.length) return {state:'miss',reason:'creator-conflict'}
+    }
+    if (rows.length===1) {
+        return {state:'single',item:rows[0]}
+    }
     if (terms.rankMetadata) {
         const item = metadataMatch(rows, terms)
-        return item ? {state:'single', item} : {state:'review', items:rows.slice(0, 4),
-            ...(rows.length > 4 && {reason:'more-candidates'})}
+        return item ? {state:'single', item} : review(rows)
     }
     const creatorKeys=values=>new Set(values.flatMap(value=>{
         const key=titleKey(value.name??value)
@@ -100,31 +116,29 @@ function compare(rows,terms) {
         return creators.some(name=>sourceCreators.has(titleKey(name))) && native.some(name=>sameTitle(item,name))
     })
     if (supported.length===1) return {state:'single',item:supported[0]}
-    return rows.length<=4?{state:'review',items:rows}:{state:'review',items:[],reason:'too-many'}
+    return review(rows)
+}
+
+function review(rows) {
+    if (rows.length <= 4) return {state:'review', items:rows}
+    return {state:'review', items:[], reason:'more-candidates', candidateCount:rows.length, choicesComplete:false}
 }
 
 async function shared(owner,terms,session=null) {
     const scope=termsFor(terms)
     const collected=new Map()
-    for (const [index,term] of scope.names.entries()) {
-        const {matches,truncated}=await Catalog.searchSharedComics(term,session)
-        if (truncated) return {state:'review',items:[],reason:'incomplete',source:'omnilist'}
+    const [first,...alternate] = scope.names
+    for (const query of [[first],alternate].filter(terms => terms.length)) {
+        const {matches,truncated}=await Catalog.searchSharedComics(query,session)
+        if (truncated) return {state:'review',items:[],reason:'incomplete',candidateCountLowerBound:21,source:'omnilist'}
         for (const item of matches) {
-            if (serialComic(item,terms.kind) && sameTitle(item,term) && (!scope.explicit||sameTitle(item,scope.explicit))) {
+            if (serialComic(item,terms.kind) && query.some(term => sameTitle(item,term)) && (!scope.explicit||sameTitle(item,scope.explicit))) {
                 collected.set(item.id,item)
             }
         }
-        if (index===0 && collected.size) break
+        if (collected.size === 1 && compare([...collected.values()],terms).state === 'single') break
     }
     const rows=[...collected.values()]
-    if (rows.length>1&&!terms.mixedScope) {
-        const ids=rows.map(item=>item.id)
-        const tracked=await Item.find({user:owner,$or:[{catalogEntityId:{$in:ids}},{mediaIdentityId:{$in:ids}}]})
-            .select('catalogEntityId mediaIdentityId').session(session).lean()
-        const trackedIds=new Set(tracked.map(item=>String(item.catalogEntityId??item.mediaIdentityId)))
-        const owned=rows.filter(item=>trackedIds.has(item.id))
-        if (owned.length===1) return {state:'single',source:'omnilist',item:owned[0]}
-    }
     return {...compare(rows,terms),source:'omnilist'}
 }
 
@@ -139,7 +153,7 @@ function connectorIdentity(item) {
     } catch { return null }
     // Store only attributed connector metadata. Never persist reader or owner fields in a shared page.
     try {
-        const creatorCredits = (item.creators ?? []).slice(0, 8).flatMap(creator => {
+        const creatorCredits = (item.creators ?? []).flatMap(creator => {
             try {
                 const name = publicText(creator.name, 120)
                 const role = creator.role ? publicText(creator.role, 64) : undefined
@@ -147,11 +161,11 @@ function connectorIdentity(item) {
             } catch { return [] }
         })
         let description
-        try { if (item.synopsis) description = publicText(item.synopsis, 350) } catch { /* Optional source metadata. */ }
+        try { if (item.synopsis) description = publicText(item.synopsis, 4000) } catch { /* Optional source metadata. */ }
         return {title:publicText(item.title, catalogTitleLimit),kind:item.kind,
-            aliases:(item.aliases??[]).slice(0,20).flatMap(alias=>{
+            aliases:(item.aliases??[]).flatMap(alias=>{
                 try { return [{title:publicText(alias.title??alias, catalogTitleLimit),language:'und'}] } catch { return [] }
-            }),externalRefs:[canonicalEntityRef({provider:item.provider,domain:item.kind,externalId:item.externalId})],
+            }),externalRefs:[catalogRef({provider:item.provider,domain:item.kind,externalId:item.externalId})],
             publication:{references:[reference], ...(creatorCredits.length || description ? {editionDetails:{
                 ...(creatorCredits.length && {creatorCredits, creators:[...new Set(creatorCredits.map(({name}) => name))]}),
                 ...(description && {description}),
@@ -162,6 +176,7 @@ function connectorIdentity(item) {
 async function fallback(owner,terms) {
     const scope=termsFor(terms)
     for (const term of scope.names) {
+        if (term.length > 180) continue
         // This is the entire outbound request. Aliases travel one at a time as public title queries.
         const response=await Connector.lookupReadingProviders({title:term,providers})
         if (unavailable.has(response.state)) return {state:'miss',reason:'provider-unavailable',source:'connector'}

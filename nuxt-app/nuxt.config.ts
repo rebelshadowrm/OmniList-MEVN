@@ -1,12 +1,19 @@
 import { fileURLToPath } from 'node:url'
+import { resolve } from 'node:path'
+
+const personalOutput = process.env.OMNILIST_NUXT_OUTPUT_DIR
 
 export default defineNuxtConfig({
   compatibilityDate: '2026-04-25',
   srcDir: 'app/',
   modules: ['@pinia/nuxt'],
   devtools: {
-    enabled: true,
+    enabled: !personalOutput,
   },
+  ...(personalOutput && {
+    buildDir: resolve(personalOutput, '../nuxt-build'),
+    nitro: {output: {dir: personalOutput, serverDir: resolve(personalOutput, 'server'), publicDir: resolve(personalOutput, 'public')}},
+  }),
   css: ['~/assets/styles/app.css'],
   alias: {
     '@omni/shared': fileURLToPath(new URL('../client/src', import.meta.url)),

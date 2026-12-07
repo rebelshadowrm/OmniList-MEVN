@@ -16,7 +16,6 @@ const models = require('../models/companion')
 const curated = require('../../shared/companion/v1/fixtures/reading-publisher-pilot.json')
 
 test('publisher catalog and private reading round-trip using only a disposable DB', async t => {
-    process.env.MONGOMS_RUNTIME_DOWNLOAD = 'false'
     process.env.ACCESS_TOKEN_SECRET = randomUUID()
     process.env.REFRESH_TOKEN_SECRET = randomUUID()
     delete process.env.OMNILIST_ENV

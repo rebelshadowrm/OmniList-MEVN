@@ -1,0 +1,48 @@
+const {id, key, choice, identity, revision, shape, tracking, invalid, gameKinds} = require('./companionInput')
+const {publicAliases, publicText} = require('./readingTitle')
+
+function version(value) {
+    if (value === null) return null
+    const body = shape(value, ['value','channel','platform'], 'installed version')
+    return tracking({lastPlayedVersion:body}).lastPlayedVersion
+}
+
+function event(value) {
+    const body = shape(value, ['eventKey','occurredAt','kind','version','progress'], 'game history event')
+    const time = new Date(typeof body.occurredAt === 'string' ? body.occurredAt : NaN)
+    if (!Number.isFinite(+time) || time.toISOString() !== body.occurredAt) invalid('game history timestamp')
+    const progress = body.progress === undefined ? undefined : tracking({progress:body.progress}).progress
+    return {eventKey:key(body.eventKey), occurredAt:time.toISOString(), kind:choice(body.kind,['played','saved','completed'],'history event kind'),
+        ...(body.version !== undefined && {version:version(body.version)}), ...(progress !== undefined && {progress})}
+}
+
+function enrollmentRow(value) {
+    const row = shape(value, ['media','trackingId','baseRevision','patch','history'], 'game enrollment row')
+    const {allowPublicPlaceholder, aliases, ...valueMedia} = shape(row.media,
+        ['id','kind','title','aliases','developer','externalRefs','localKey','allowPublicPlaceholder'], 'game identity')
+    const media = identity(valueMedia)
+    if (media.kind && !gameKinds.includes(media.kind)) invalid('game media kind')
+    if (media.title) media.title = publicText(media.title, 500)
+    if (media.developer) media.developer = publicText(media.developer,160)
+    if (aliases !== undefined) media.aliases = publicAliases(aliases, media.title).map(title => ({title, language:'und'}))
+    if (!media.id && !media.externalRefs?.length && !(media.localKey && allowPublicPlaceholder)) invalid('exact game identity or reviewed placeholder key')
+    if (allowPublicPlaceholder !== undefined && typeof allowPublicPlaceholder !== 'boolean') invalid('public placeholder permission')
+    if (allowPublicPlaceholder && (!media.kind || !media.title)) invalid('placeholder kind and title')
+    const allowed = ['status','rating','progress','progressTotal','progressUnit','notes','following',
+        'installedVersion','lastPlayedVersion','lastSavedVersion','visibility']
+    const {status, installedVersion, visibility, ...payload} = shape(row.patch, allowed, 'game tracking patch')
+    const patch = tracking({...payload, ...(status !== undefined && status !== 'caught-up' && {status})})
+    if (status === 'caught-up') patch.status = 'caught-up'
+    if (patch.status === 'paused') patch.status = 'on-hold'
+    if (patch.progressUnit && patch.progressUnit !== 'percent') invalid('game progress unit')
+    if (patch.progress > 100 || patch.progressTotal > 100) invalid('game progress')
+    if (installedVersion !== undefined) patch.installedVersion = version(installedVersion)
+    if (visibility !== undefined) patch.visibility = choice(visibility,['public','private'],'visibility')
+    if (row.history !== undefined && !Array.isArray(row.history)) invalid('game history')
+    const history = (row.history ?? []).map(event)
+    if (new Set(history.map(value => value.eventKey)).size !== history.length) invalid('distinct game history event keys')
+    return {media, allowPublicPlaceholder:allowPublicPlaceholder === true, patch, history, baseRevision:revision(row.baseRevision),
+        ...(row.trackingId !== undefined && {trackingId:id(row.trackingId,'tracking ID')})}
+}
+
+module.exports = {enrollmentRow}

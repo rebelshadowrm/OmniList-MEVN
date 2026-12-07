@@ -20,7 +20,7 @@ function createVndbProvider(request = requestJson) {
     const query = async body => {
         const data = await request('https://api.vndb.org/kana/vn', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({fields: FIELDS, ...body})})
         if (!Array.isArray(data?.results)) throw new GameError('Invalid VNDB response', 502, 'schema_mismatch')
-        return {results: data.results.map(normalizeVn), more: data.more === true}
+        return {results: data.results.map(normalizeVn), more: typeof data.more === 'boolean' ? data.more : null}
     }
     return {
         search: (search, page = 1) => query({filters: ['search', '=', search], sort: 'searchrank', results: 20, page}),

@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const mongoose = require('mongoose')
 const express = require('express')
 const jwt = require('jsonwebtoken')
-const {MongoMemoryServer} = require('mongodb-memory-server-core')
+const {MongoMemoryReplSet} = require('mongodb-memory-server-core')
 const {Observation, Import} = require('../models/discovery')
 const {Entity, Source, materializeSource} = require('../services/gameCatalog')
 const Item = require('../models/mediaListItem')
@@ -15,7 +15,7 @@ let mongo, server, base
 process.env.ACCESS_TOKEN_SECRET = 'isolated-discovery-tests'
 process.env.F95_PROVIDER = 'disabled'
 before(async () => {
-    mongo = await MongoMemoryServer.create()
+    mongo = await MongoMemoryReplSet.create({replSet:{count:1,ip:'127.0.0.1'}})
     await mongoose.connect(mongo.getUri())
     await Promise.all([Observation, Import, Entity, Source, Item].map(m => m.init()))
     const app = express(); app.use('/api/discovery', require('../routes/api/discovery'))

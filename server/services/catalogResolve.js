@@ -2,8 +2,10 @@ const Entity = require('../models/catalogEntity')
 const Source = require('../models/entitySource')
 const Catalog = require('./companionCatalog')
 const {canonicalEntityRef} = require('../utils/entityRef')
-const {sourceIdOnly, discoveryText} = require('../utils/gameInput')
+const {GameError, sourceIdOnly, discoveryText} = require('../utils/gameInput')
 const {ApiError, array, gameKinds, invalid, key, shape} = require('../utils/companionInput')
+const {publicText} = require('../utils/readingTitle')
+const {enabledGameProviders, fetchSource, rememberGameEvidence, readGameEvidence, searchVndb} = require('./gameCatalog')
 
 const MAX_ITEMS = 25
 const POOL_LIMIT = 24
@@ -13,7 +15,8 @@ const REQUEST_LIMIT_MS = 4000
 const providers = new Set(['F95', 'VNDB', 'ITCHIO', 'STEAM'])
 
 function parseItems(body) {
-    shape(body, ['items'], 'catalog resolution request')
+    shape(body, ['items','allowProviders'], 'catalog resolution request')
+    if (body.allowProviders !== undefined && typeof body.allowProviders !== 'boolean') invalid('provider lookup consent')
     const seen = new Set()
     const items = array(body.items, MAX_ITEMS, raw => {
         shape(raw, ['key', 'provider', 'providerId', 'title', 'developer'], 'catalog resolution item')
@@ -44,6 +47,7 @@ function parseItems(body) {
         return input
     }, 'catalog resolution items')
     if (!items.length) invalid('catalog resolution items')
+    if (body.allowProviders && items.length !== 1) invalid('one game for explicit provider lookup')
     return items
 }
 
@@ -132,6 +136,39 @@ async function titleCandidates(owner, input, deadline) {
         .slice(0, RESULT_LIMIT).map(entry => entry.candidate)
 }
 
+async function lookupProvider({reference,title}) {
+    const enabled = enabledGameProviders()
+    const provider = reference?.provider ?? 'VNDB'
+    if (!enabled.has(provider)) {
+        return {provider,state:'not-configured',candidates:[],
+            ...(!reference && {reason:'title-search-unavailable'})}
+    }
+    const term = reference ? undefined : publicText(title,200)
+    try {
+        let results, more
+        if (reference) {
+            const {externalId} = reference
+            const result = await readGameEvidence(provider,externalId) ?? await fetchSource(sourceIdOnly(provider,externalId))
+            results = [{...result,externalId}]
+        } else {
+            ({results,more} = await searchVndb(term,1))
+        }
+        await rememberGameEvidence(provider,results)
+        return {provider,state:!reference && more !== false ? 'incomplete' : results.length ? 'candidates' : 'no-match',
+            candidates:results.map(({externalId,metadata}) => ({
+                externalId,title:metadata.title,
+                ...(metadata.aliases?.length && {aliases:metadata.aliases}),
+                ...(metadata.developer && {developer:metadata.developer}),
+            }))}
+    } catch (error) {
+        if (!(error instanceof GameError)) throw error
+        const state = {not_found:'no-match',auth_required:'authentication-required',
+            provider_forbidden:'blocked',rate_limited:'rate-limited',schema_mismatch:'malformed'}[error.code] ?? 'unavailable'
+        return {provider,state,candidates:[],
+            ...(Number.isFinite(error.retryAfter) && {retryAt:new Date(Date.now() + error.retryAfter * 1000)})}
+    }
+}
+
 async function resolve(owner, body) {
     const inputs = parseItems(body)
     const items = []
@@ -147,7 +184,9 @@ async function resolve(owner, body) {
             ? exact.map(media => summary(media, media.developer, ['provider_conflict']))
                 .sort((a, b) => a.omniListId.localeCompare(b.omniListId)).slice(0, RESULT_LIMIT)
             : input.title ? await titleCandidates(owner, input, deadline) : []
-        items.push(candidates.length ? {key: input.key, state: 'candidates', candidates} : {key: input.key, state: 'unmatched'})
+        if (candidates.length) items.push({key:input.key,state:'candidates',candidates})
+        else if (body.allowProviders) items.push({key:input.key,state:'provider',lookup:await lookupProvider(input)})
+        else items.push({key:input.key,state:'unmatched'})
     }
     return {items}
 }
