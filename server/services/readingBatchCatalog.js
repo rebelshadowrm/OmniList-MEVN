@@ -133,7 +133,7 @@ function resolutionFor(decision, pending, review) {
     if (review) return 'ambiguous'
     if (decision.state === 'deferred') {
         return decision.reason === 'authentication_required' ? 'authentication-required' :
-            ['incomplete','partial','provider-title-length'].includes(decision.reason) ? 'incomplete' : 'retryable'
+            ['incomplete','partial','provider-title-length','fixture_missing','fixture_incomplete'].includes(decision.reason) ? 'incomplete' : 'retryable'
     }
     return decision.confirmedEmptyProviders?.length || decision.reason === 'no-compatible-edition' ? 'no-match' :
         decision.reason === 'providers-not-requested' ? 'not-searched' : 'incomplete'

@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const {fork} = require('node:child_process')
 const {createHash, randomUUID} = require('node:crypto')
 const {once} = require('node:events')
-const {mkdtemp, rm} = require('node:fs/promises')
+const {mkdtemp, readFile, rm} = require('node:fs/promises')
 const {tmpdir} = require('node:os')
 const {join} = require('node:path')
 const {setTimeout:delay} = require('node:timers/promises')
@@ -18,6 +18,7 @@ const User = require('../models/user/user')
 const {generateAccessToken} = require('../security/authenticateUser')
 const {compare} = require('../services/readingResolution')
 const {catalogRef,catalogRefKeys} = require('../utils/entityRef')
+const {startRecording,openReplay,sha256} = require('../scripts/readingConnectorTape.cjs')
 
 const prefix = '/api/companion/v1'
 const path = prefix + '/reading-batches'
@@ -46,17 +47,21 @@ test('Website reading batches stage and resume across processes, resolve, and ke
     const cwd = await mkdtemp(join(tmpdir(), 'omnilist-reading-batch-'))
     process.env.ACCESS_TOKEN_SECRET = randomUUID()
     process.env.REFRESH_TOKEN_SECRET = randomUUID()
+    const databaseName = 'omnilist_reading_batch_disposable'
     let replica, server, base, log = ''
     const calls = []
-    const start = async ({holdTitle = '', rateLimit = true, aniList = false, providers = 'KITSU,MANGAUPDATES'} = {}) => {
+    const start = async ({holdTitle = '',rateLimit = true,aniList = false,providers = 'KITSU,MANGAUPDATES',tape} = {}) => {
+        const preloads = ['--require',require.resolve('./fixtures/readingBatchReplay.cjs')]
+        if (tape) preloads.push('--require',require.resolve('../scripts/replayReadingConnectorTape.cjs'))
         server = fork(require.resolve('../index'), [], {
-            cwd, execArgv:['--require', require.resolve('./fixtures/readingBatchReplay.cjs')], silent:true,
+            cwd, execArgv:preloads, silent:true,
             env:{SystemRoot:process.env.SystemRoot, PATH:process.env.PATH, TEMP:process.env.TEMP,
-                HOST:'127.0.0.1', PORT:'0', MONGODB_URI:replica.getUri(),
+                HOST:'127.0.0.1', PORT:'0', MONGODB_URI:replica.getUri(databaseName),
                 OMNILIST_SITE_ORIGIN:'http://127.0.0.1',
                 ACCESS_TOKEN_SECRET:process.env.ACCESS_TOKEN_SECRET, REFRESH_TOKEN_SECRET:process.env.REFRESH_TOKEN_SECRET,
                 OMNILIST_READING_BATCH_PROVIDERS:providers, FIXTURE_HOLD_TITLE:holdTitle,
-                FIXTURE_KEEP_RATE_LIMIT:rateLimit ? '1' : '0', OMNILIST_READING_BATCH_ANILIST_AUTHORIZED:aniList ? '1' : '0'},
+                FIXTURE_KEEP_RATE_LIMIT:rateLimit ? '1' : '0', OMNILIST_READING_BATCH_ANILIST_AUTHORIZED:aniList ? '1' : '0',
+                ...(tape && {OMNILIST_READING_CONNECTOR_TAPE:tape.file,OMNILIST_READING_CONNECTOR_TAPE_SHA256:tape.digest})},
         })
         server.stderr.on('data', chunk => { log += chunk })
         server.on('message', msg => { if (msg.provider) calls.push(msg) })
@@ -113,9 +118,9 @@ test('Website reading batches stage and resume across processes, resolve, and ke
         assert.ok(calls.some(call => call.title === title), log)
     }
     try {
-        replica = await MongoMemoryReplSet.create({replSet:{count:1, dbName:'omnilist_reading_batch_disposable', ip:'127.0.0.1'}})
+        replica = await MongoMemoryReplSet.create({replSet:{count:1, dbName:databaseName, ip:'127.0.0.1'}})
         assert.match(replica.getUri(), /^mongodb:\/\/127\.0\.0\.1:/)
-        await mongoose.connect(replica.getUri())
+        await mongoose.connect(replica.getUri(databaseName))
         await start({holdTitle:'Cold Fixture'})
         const alice = await register('batch-alice')
         const bob = await register('batch-bob')
@@ -589,6 +594,33 @@ test('Website reading batches stage and resume across processes, resolve, and ke
         assert.equal(chosen.mediaId,editionB)
         assert.equal(chosen.trackingId,publicReview.trackingId)
         assert.deepEqual(await ok(decidePath,dDevice,choose),chosen)
+
+        const recordedTitle = 'Synthetic Tape Work'
+        const file = join(cwd,'connector-tape.private.jsonl')
+        const body = JSON.stringify({results:[{record:{series_id:7901,title:recordedTitle,type:'Manga'}}]})
+        const record = await startRecording(file,async () => new Response(body,{headers:{
+            'content-type':'application/json','set-cookie':'fixture-discarded=1',
+        }}),{maxRequests:1})
+        const response = await record('https://api.mangaupdates.com/v1/series/search',{
+            method:'POST',credentials:'omit',redirect:'error',body:JSON.stringify({search:recordedTitle,perpage:5}),
+        })
+        assert.equal(await response.text(),body)
+        const bytes = await readFile(file)
+        assert.doesNotMatch(bytes.toString(),/fixture-discarded/)
+        await assert.rejects(openReplay(file,'0'.repeat(64)),/digest/)
+        await stop()
+        await start({providers:'MANGAUPDATES',tape:{file,digest:sha256(bytes)}})
+        const frozenBatch = await v1Stage(capture(recordedTitle),true)
+        const hit = (await processBatch(frozenBatch,cDevice)).outcomes[0]
+        assert.equal(hit.resolution,'identified')
+        assert.equal((await ok('/api/catalog/works/' + hit.mediaId)).title,recordedTitle)
+        await delay(3_050)
+        const missingTape = await v1Stage(capture('Synthetic Unrecorded Title'),true)
+        const incomplete = (await processBatch(missingTape,cDevice)).outcomes[0]
+        assert.equal(incomplete.state,'deferred')
+        assert.equal(incomplete.reason,'fixture_missing')
+        assert.equal(incomplete.resolution,'incomplete')
+        assert.equal((await ok('/api/catalog/works/' + incomplete.mediaId)).workState,'details-under-review')
     } finally {
         await stop()
         await mongoose.disconnect()

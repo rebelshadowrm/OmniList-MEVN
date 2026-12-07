@@ -206,6 +206,8 @@ function createReadingProviderLookup({fetcher = fetch, clock = Date.now} = {}) {
                 const value = await requestJson(fetcher, clock, provider, request)
                 return remember(decode(value, clock()))
             } catch (error) {
+                if (['fixture_missing','fixture_incomplete'].includes(error?.code)) return {provider,state:error.code}
+                if (error?.code === 'tape_budget_exhausted') return {provider,state:'provider-budget'}
                 const status = error?.providerStatus
                 if ([401, 403, 429].includes(status)) {
                     const state = status === 429 ? 'rate_limited' : status === 401 ? 'authentication_required' : 'blocked'
