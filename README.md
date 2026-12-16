@@ -3,6 +3,21 @@ OmniList-MEVN
 Final Solo Project utilizing Mongoose (MongoDB), Express.js, Vue 3(installed with Vite), and Node.js  
 This project is a progressive enhancement of my solo projects in the past, and is my most ambitious project to date.
 
+## Project overview
+
+OmniList combines a shared Website with two companion apps. The Website maintains the account, catalog, and saved lists. The Browser Companion captures reading and game activity. The Desktop Companion manages local game installations and connects them to the same account.
+
+| Component | Source and documentation | Responsibilities |
+| --- | --- | --- |
+| Website | [Express API](server) · [Vue client](client) · [Nuxt app](nuxt-app) | Shared catalog, lists, companion sign-in, discovery, and reconciliation |
+| Browser Companion | [Extension source and setup](companions/browser/README.md) | Reading capture, exact resume links, account sync, and review |
+| Desktop Companion | [Desktop source and build instructions](companions/desktop/README.md) | Local game discovery, installation management, and account sync |
+| Shared API | [Companion V1](shared/companion/v1/README.md) · [Reading batches](shared/companion/v1/reading-batches.md) | Device linking, catalog lookup, saved work, and sync |
+
+In a reading import, the Browser sends captures to the Website in batches. The Website reconciles titles against the catalog, records any conflicts for review, and returns batch status for the Browser to display. On Desktop, local game records can be matched to the Website catalog while installation management remains on the machine.
+
+This review branch brings together the Website saved-work changes and the published Browser and Desktop source checkpoints. The component READMEs document their build requirements and source revisions.
+
 Goals
 -------------------------------  
 The main goal of the project is allow the user varying customization options within their account. Most notable is the custom theme picker.
