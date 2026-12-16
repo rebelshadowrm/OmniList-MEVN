@@ -1,0 +1,70 @@
+import {accountKey} from './core/account-scope.js';
+
+export const $ = id => document.getElementById(id);
+
+export function node(tag, options = {}, ...children) {
+  const item = document.createElement(tag);
+  for (const [name, value] of Object.entries(options)) {
+    if (name === 'class') item.className = value;
+    else if (name === 'text') item.textContent = value;
+    else if (name === 'click') item.addEventListener('click', action(value, item));
+    else if (value != null) item.setAttribute(name, value);
+  }
+  item.append(...children);
+  return item;
+}
+
+export function status(message, error = false) {
+  const dialog = document.querySelector('dialog[open]');
+  let target = dialog?.querySelector('.local-status') ?? $('status');
+  if (dialog && target === $('status')) {
+    target = node('p', {class:'local-status', role:'status'});
+    dialog.prepend(target);
+  }
+  target.textContent = message;
+  target.hidden = !message;
+  target.toggleAttribute('data-error', error);
+}
+
+export function action(work, button) {
+  return async event => {
+    if (button?.disabled) return;
+    if (button) button.disabled = true;
+    try { await work(event); } catch (error) { status(error.message, true); }
+    finally { if (button) button.disabled = false; }
+  };
+}
+
+export const onClick = (id, work) => $(id).addEventListener('click', action(work, $(id)));
+
+export async function message(type, data = {}) {
+  const result = await chrome.runtime.sendMessage({type, ...data});
+  if (!result?.ok) throw new Error(result?.error ?? 'The extension worker did not respond.');
+  return result.value;
+}
+
+export async function currentOwnerKey() {
+  const {account} = await message('linked-status');
+  return account ? accountKey(account) : null;
+}
+
+export async function download(data, name) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], {type: 'application/json'}));
+  try {
+    return await chrome.downloads.download({url, filename:name, saveAs:false, conflictAction:'uniquify'});
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+}
+
+export const dateLabel = value => value ? new Date(value).toLocaleString() : '';
+export const option = (value, label) => node('option', {value, text: label});
+
+export function onFile(id, use) {
+  $(id).addEventListener('change', action(async event => {
+    const file = event.target.files[0];
+    if (!file) return;
+    try { await use(JSON.parse(await file.text())); }
+    finally { event.target.value = ''; }
+  }));
+}

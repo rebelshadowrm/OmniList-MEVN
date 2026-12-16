@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "OmniList Library",
+  "version": "1.0.5",
+  "description": "Archive tabs and keep an offline reading library with automatic chapter progress.",
+  "permissions": ["tabs", "tabGroups", "sidePanel", "storage", "scripting", "webNavigation", "downloads", "alarms"],
+  "optional_permissions": ["bookmarks", "webRequest"],
+  "host_permissions": ["https://omnilist-mevn.herokuapp.com/*"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
+  "background": {"service_worker": "worker.js", "type": "module"},
+  "side_panel": {"default_path": "panel.html"},
+  "action": {"default_title": "Open OmniList", "default_popup": "open.html"},
+  "options_ui": {"page": "panel.html", "open_in_tab": true},
+  "incognito": "not_allowed"
+}
