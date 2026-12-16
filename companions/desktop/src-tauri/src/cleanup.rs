@@ -75,6 +75,57 @@ fn present(path: &Path) -> Result<bool> {
 }
 
 impl Library {
+    pub(super) fn discard_activated_previous(
+        &self,
+        installation: &str,
+        path: &Path,
+        expected: &str,
+        approval: &str,
+        snapshot: Option<&str>,
+    ) -> Result<Value> {
+        ensure!(
+            approval == "PERMANENTLY DELETE",
+            "Approve permanent deletion of the previous installation"
+        );
+        let selection = Selection {
+            installation: installation.to_owned(),
+            path: path.to_owned(),
+            retained: true,
+        };
+        let (operation, folder) = {
+            let _lock = self.removal_lock()?;
+            ensure!(
+                crate::lifecycle::tree(bundle(path), None)? == expected,
+                "Previous installation changed after review"
+            );
+            let removed = self.quarantine_one(&selection, false, snapshot)?;
+            let operation = removed["id"]
+                .as_str()
+                .context("Missing quarantine receipt")?
+                .to_owned();
+            let folder: String = self.db.query_row(
+                "SELECT quarantine FROM removal WHERE id=?",
+                [&operation],
+                |r| r.get(0),
+            )?;
+            (operation, folder)
+        };
+        match (|| -> Result<Value> {
+            ensure!(
+                crate::lifecycle::tree(Path::new(&folder), None)? == expected,
+                "Quarantined installation changed after review"
+            );
+            self.finish_removal(&operation, true, approval)
+        })() {
+            Ok(purged) => Ok(
+                json!({"state":"purged","removedBytes":purged["removedBytes"],"removal":operation}),
+            ),
+            Err(error) => Ok(
+                json!({"state":"check-removal","removedBytes":0,"removal":operation,"message":error.to_string()}),
+            ),
+        }
+    }
+
     fn removal_lock(&self) -> Result<fs::File> {
         let lock = self.home.join("removal.lock");
         if lock.exists() {
@@ -227,7 +278,7 @@ impl Library {
             coverage: detection.coverage.into(),
         })
     }
-    fn check_closed(&self, media: &str, target: &Path) -> Result<()> {
+    pub(super) fn check_closed(&self, media: &str, target: &Path) -> Result<()> {
         self.reconcile_observers()?;
         let open:bool=self.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM session s JOIN installation i ON i.id=s.installation WHERE i.media_id=? AND s.state IN ('observing','observer lost','launcher ended; game exit unknown'))",
@@ -335,12 +386,17 @@ impl Library {
         );
         let mut rows = vec![];
         for s in selections {
-            let result = self.quarantine_one(s, acknowledge);
+            let result = self.quarantine_one(s, acknowledge, None);
             rows.push(result.unwrap_or_else(|e| json!({"path":s.path,"error":e.to_string()})));
         }
         Ok(json!({"rows":rows,"reclaimed":0}))
     }
-    fn quarantine_one(&self, selection: &Selection, acknowledge: bool) -> Result<Value> {
+    fn quarantine_one(
+        &self,
+        selection: &Selection,
+        acknowledge: bool,
+        prior_snapshot: Option<&str>,
+    ) -> Result<Value> {
         let tx = rusqlite::Transaction::new_unchecked(
             &self.db,
             rusqlite::TransactionBehavior::Immediate,
@@ -352,12 +408,24 @@ impl Library {
             "Review unresolved or absent saves and acknowledge the remaining uncertainty"
         );
         let bytes = size_of(&c.target)?;
-        let snapshot =
-            self.backup_roots(Some(&c.installation), None, c.saves, &c.coverage, true)?;
-        let sid = snapshot["snapshot"]
-            .as_str()
-            .context("Missing backup receipt")?;
-        self.check_snapshot(sid, false, false)?;
+        let sid = if let Some(sid) = prior_snapshot {
+            let verified = self.check_snapshot(sid, true, false)?;
+            let locations: Vec<PathBuf> =
+                serde_json::from_value(verified["manifest"]["locations"].clone())?;
+            ensure!(
+                c.saves.iter().all(|path| locations.contains(path)),
+                "The save locations changed after the activation backup"
+            );
+            sid.to_owned()
+        } else {
+            let backup =
+                self.backup_roots(Some(&c.installation), None, c.saves, &c.coverage, true)?;
+            let sid = backup["snapshot"]
+                .as_str()
+                .context("Missing backup receipt")?;
+            self.check_snapshot(sid, false, false)?;
+            sid.to_owned()
+        };
         let pending = c.root.join(QUARANTINE);
         fs::create_dir_all(&pending)?;
         ordinary(&pending)?;

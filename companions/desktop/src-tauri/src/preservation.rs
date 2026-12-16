@@ -60,6 +60,115 @@ fn inventory(roots: &[PathBuf]) -> Result<BTreeMap<(usize, PathBuf), (u64, Strin
     Ok(found)
 }
 impl Library {
+    pub(super) fn backup_preoperation(&self, installation: &str) -> Result<Value> {
+        let backup = self.backup(installation)?;
+        let sid = backup["snapshot"]
+            .as_str()
+            .context("Missing pre-operation snapshot")?;
+        self.check_snapshot(sid, false, false)?;
+        self.db.execute("INSERT INTO snapshot_preoperation(snapshot,media) SELECT ?,media_id FROM installation WHERE id=?",
+            params![sid,installation])?;
+        Ok(backup)
+    }
+
+    pub(super) fn pin_preoperation_snapshot(&self, sid: &str, pinned: bool) -> Result<Value> {
+        self.check_snapshot(sid, false, false)?;
+        ensure!(
+            self.db.execute(
+                "UPDATE snapshot_preoperation SET pinned=? WHERE snapshot=?",
+                params![pinned, sid]
+            )? == 1,
+            "Only operation backups use automatic retention"
+        );
+        Ok(json!(true))
+    }
+
+    pub(super) fn rotate_preoperation(&self, backup: &Value) -> Value {
+        let Some(sid) = backup["snapshot"].as_str() else {
+            return Value::Null;
+        };
+        match self.retire_old_preoperation(sid) {
+            Ok(retired) => json!({"retired":retired}),
+            Err(error) => json!({"state":"deferred","message":error.to_string()}),
+        }
+    }
+
+    fn retire_old_preoperation(&self, newest: &str) -> Result<usize> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let old = {
+            let mut query = tx.prepare("SELECT s.id,s.manifest FROM snapshot_preoperation p JOIN snapshot s ON s.id=p.snapshot
+                WHERE p.media=(SELECT media FROM snapshot_preoperation WHERE snapshot=?1) AND p.pinned=0
+                AND s.rowid<(SELECT rowid FROM snapshot WHERE id=?1)
+                AND NOT EXISTS(SELECT 1 FROM snapshot_store WHERE snapshot=s.id)
+                AND NOT EXISTS(SELECT 1 FROM snapshot_owner WHERE snapshot=s.id)
+                AND NOT EXISTS(SELECT 1 FROM removal WHERE snapshot=s.id AND state!='purged')
+                AND NOT EXISTS(SELECT 1 FROM snapshot_preoperation n JOIN snapshot newer ON newer.id=n.snapshot
+                    WHERE n.media=p.media AND newer.rowid>(SELECT rowid FROM snapshot WHERE id=?1))
+                ORDER BY s.rowid")?;
+            let rows = query.query_map([newest], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        if old.is_empty() {
+            return Ok(0);
+        }
+        self.check_snapshot(newest, false, false)?;
+        let root = directory(&self.home.join("snapshots"))?;
+        for (sid, expected) in &old {
+            ensure!(
+                uuid::Uuid::parse_str(sid)?.to_string() == *sid,
+                "Invalid backup directory identity"
+            );
+            let path = root.join(sid);
+            if path.try_exists()? {
+                ordinary(&path)?;
+                if fs::read_dir(&path)?.next().is_some() {
+                    let data: Manifest = serde_json::from_str(expected)?;
+                    ensure!(
+                        !data.cas && read_manifest(&path)? == *expected,
+                        "Previous backup needs manual review"
+                    );
+                    let allowed: std::collections::BTreeSet<_> = (0..data.files.len())
+                        .map(|i| i.to_string())
+                        .chain(["manifest.json".to_owned()])
+                        .collect();
+                    for entry in fs::read_dir(&path)? {
+                        let entry = entry?;
+                        ordinary(&entry.path())?;
+                        ensure!(
+                            entry.file_type()?.is_file()
+                                && entry
+                                    .file_name()
+                                    .to_str()
+                                    .is_some_and(|name| allowed.contains(name)),
+                            "Previous backup directory contains unexpected data"
+                        );
+                    }
+                    for i in 0..data.files.len() {
+                        let file = path.join(i.to_string());
+                        if file.try_exists()? {
+                            fs::remove_file(file)?;
+                        }
+                    }
+                    fs::remove_file(path.join("manifest.json"))?;
+                }
+                fs::remove_dir(&path)?;
+            }
+            tx.execute("DELETE FROM snapshot_preoperation WHERE snapshot=?", [sid])?;
+            tx.execute(
+                "UPDATE removal SET snapshot=NULL WHERE snapshot=? AND state='purged'",
+                [sid],
+            )?;
+            tx.execute("DELETE FROM snapshot WHERE id=?", [sid])?;
+        }
+        tx.commit()?;
+        Ok(old.len())
+    }
+
     pub(super) fn backup(&self, installation: &str) -> Result<Value> {
         let (path, title): (String, String) = self.db.query_row(
             "SELECT path,title FROM installation WHERE id=? AND available=1",
@@ -112,7 +221,7 @@ impl Library {
             json!({"path":stored,"destination":destination,"available":stored.as_ref().is_none_or(|p|directory(p).is_ok())}),
         )
     }
-    fn backup_root(&self) -> Result<Option<PathBuf>> {
+    pub(super) fn backup_root(&self) -> Result<Option<PathBuf>> {
         Ok(self
             .db
             .query_row("SELECT root FROM backup_setting WHERE slot=1", [], |r| {
@@ -181,9 +290,22 @@ impl Library {
         ensure!(allow_empty || !before.is_empty(), "No save files found");
         let sid = id();
         let snapshots = storage.join("snapshots");
+        let blob_dir = storage.join("objects");
+        let mut required = 0u64;
+        let mut unique = std::collections::BTreeSet::new();
+        for (bytes, digest) in before.values() {
+            if configured.is_none()
+                || (unique.insert(digest) && !blob_dir.join(digest).try_exists()?)
+            {
+                required = required.checked_add(*bytes).context("Save size overflow")?;
+            }
+        }
+        ensure!(
+            fs2::available_space(storage)? >= required,
+            "Insufficient free space on the save backup volume"
+        );
         fs::create_dir_all(&snapshots)?;
         ordinary(&snapshots)?;
-        let blob_dir = storage.join("objects");
         if configured.is_some() {
             fs::create_dir_all(&blob_dir)?;
             ordinary(&blob_dir)?;

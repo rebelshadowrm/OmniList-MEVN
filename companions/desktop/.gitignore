@@ -1,1 +1,9 @@
-/src-tauri/target/
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+*.log
+
+artifacts/
+__pycache__/
+/docs/internal/

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
+import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   action,
@@ -10,16 +11,22 @@ import {
   values,
   useLibrary,
   type Entry,
+  type LibraryAction,
   type Media,
 } from "./library";
 import Cover from "./Cover.vue";
 import CatalogResolver from "./CatalogResolver.vue";
 import ManageInstallation from "./ManageInstallation.vue";
-const props = defineProps<{ game: Media; origin: string }>();
+const props = defineProps<{ game: Media; origin: string; intent?: LibraryAction; installation?: string; inSidebar?: boolean }>();
 const emit = defineEmits<{ back: []; select: [string] }>();
 const db = useLibrary();
-const tab = ref("Overview"),
-  chosen = ref(""),
+
+async function openF95Work(id: string) {
+  try { await invoke("f95_open_thread", { id }); }
+  catch (error) { db.message = String(error); }
+}
+const tab = ref(props.intent === "version" || props.intent === "installations" ? "Installations" : props.intent === "saves" ? "Saves" : "Overview"),
+  chosen = ref(props.installation || ""),
   grouping = ref(false),
   match = ref(""),
   groupTarget = ref("");
@@ -43,13 +50,66 @@ const entry = computed(
     active.value ||
     all.value[0],
 );
+const canPlay = computed(() => Boolean(entry.value?.available && !entry.value.embeddedIn && entry.value.launcher));
 const newest = computed(() =>
   all.value.find((e) => e.id === props.game.newest),
 );
+const categoryField = ref<HTMLInputElement>();
+const backButton = ref<HTMLButtonElement>();
+onMounted(() => {
+  if (props.intent === "category") categoryField.value?.focus();
+  else if (!props.inSidebar && props.intent !== "version") backButton.value?.focus();
+});
+const primarySave = computed(() => entry.value?.manual.length ? null : entry.value?.details.primarySave);
+const saveLocations = computed(() => {
+  const locations = entry.value?.details.locations || [];
+  return [...locations.filter((s) => s.path === primarySave.value),
+          ...locations.filter((s) => s.path !== primarySave.value)];
+});
 const latest = computed(() => published(props.game));
 const personalState = ref(props.game.personalState);
 const playedRelease = ref(props.game.playedVersion || "");
 const following = ref(props.game.followed);
+const historyReview = ref<{
+  review: string;
+  fields: { field: string; local: string | number | boolean; account: string | number | boolean | null; selectable: boolean }[];
+  ratingSources: { grade: string; source: string | null }[];
+}>();
+const historyFields = ref<string[]>([]);
+const historyLabels: Record<string, string> = {
+  rating: "Rating", status: "Play state", lastPlayedVersion: "Played-through release", following: "Follow releases",
+  history: "Recorded play history",
+};
+const historyStates: Record<string, string> = {
+  unstarted: "Plan to play", planning: "Plan to play", playing: "In progress", in_progress: "In progress",
+  caught_up: "Caught up", "caught-up": "Caught up", completed: "Completed", dropped: "Dropped", on_hold: "On hold", "on-hold": "On hold",
+};
+function historyValue(value: string | number | boolean | null) {
+  if (value === null) return "No value";
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  return String(value);
+}
+function historyStatus(value: string | number | boolean | null) {
+  return historyStates[String(value)] ?? historyValue(value);
+}
+function reviewLocalHistory() {
+  historyReview.value = undefined;
+  historyFields.value = [];
+  db.run(async () => {
+    historyReview.value = await action("desktop_history_review", { media: props.game.id });
+    return "";
+  });
+}
+function copyLocalHistory() {
+  const review = historyReview.value?.review;
+  if (!review || !historyFields.value.length) return;
+  db.run(async () => {
+    await action("desktop_history_apply", { media: props.game.id, review, fields: historyFields.value });
+    historyFields.value = [];
+    historyReview.value = undefined;
+    return "Selected history verified in your OmniList account.";
+  });
+}
 const recoveryMode = ref("all");
 const backupFolder = ref<{ destination: string; available: boolean }>();
 watch(tab, async (value) => {
@@ -57,7 +117,7 @@ watch(tab, async (value) => {
     try { backupFolder.value = await action("save_backup_root", { path: null }); }
     catch { backupFolder.value = undefined; }
   }
-});
+}, { immediate: true });
 function saveProgress() {
   if (props.game.accountTracked) {
     run("desktop_tracking", { media: props.game.id, rating: null, status: personalState.value,
@@ -94,9 +154,25 @@ const aliases = ref(props.game.details?.aliases.join(", ") || ""),
   tags = ref(props.game.details?.tags.join(", ") || "");
 const collection = ref(props.game.details?.collection || ""),
   category = ref(props.game.details?.category || ""),
-  rating = ref(props.game.rating?.toString() || "");
-const online = ref<{ id: string; title: { userPreferred: string } }[]>([]),
+  rating = ref<string | number>(props.game.rating ?? "");
+watch(() => props.game.rating, (value) => { rating.value = value ?? ""; });
+const online = ref<{
+  id: string;
+  title: { userPreferred: string };
+  developer?: string;
+  matchedAlias?: string;
+}[]>([]),
   catalogQuery = ref(props.game.title);
+const catalogMiss = ref("");
+const packageCatalogTitle = computed(() =>
+  !props.game.catalog && copies.value === 1 && entry.value?.available && !entry.value.embeddedIn
+    ? entry.value.details.catalogTitleHint
+    : undefined,
+);
+function searchPackageTitle(title: string) {
+  catalogQuery.value = title;
+  searchCatalog();
+}
 const preview = ref<{
     snapshotLocation: string;
     defaultRecoveryFolder: string;
@@ -106,20 +182,24 @@ const preview = ref<{
     };
   }>(),
   snapshot = ref("");
+const historyInstallation = ref(props.installation || "");
+const shownHistory = computed(() => historyInstallation.value
+  ? history.value.filter((item) => item.id === historyInstallation.value)
+  : history.value);
 const pastLaunches = computed(() =>
-  history.value
+  shownHistory.value
     .flatMap((item) =>
       item.launches
         .filter(
           (time) => !item.sessions.some((session) => session.started === time),
         )
-        .map((time) => ({ time, version: item.version })),
+        .map((time) => ({ time, folder: lastPart(item.path) })),
     )
     .sort((a, b) => b.time.localeCompare(a.time)),
 );
 const rows = computed(() =>
-  history.value
-    .flatMap((e) => e.sessions.map((s) => ({ ...s, version: e.version })))
+  shownHistory.value
+    .flatMap((e) => e.sessions.map((s) => ({ ...s, folder: lastPart(e.path) })))
     .sort((a, b) => b.started.localeCompare(a.started)),
 );
 const candidateList = computed(() => {
@@ -255,15 +335,6 @@ function recoverTo() {
   });
 }
 function organize() {
-  if (props.game.accountTracked && rating.value !== "" && Number(rating.value) !== props.game.rating) {
-    db.run(async () => {
-      await action("desktop_tracking", { media: props.game.id, rating: Number(rating.value), status: null, played: null, following: null });
-      await action("organize", { media: props.game.id, aliases: values(aliases.value), tags: values(tags.value),
-        category: category.value, collection: collection.value, rating: props.game.rating });
-      return "Account rating saved.";
-    });
-    return;
-  }
   run(
     "organize",
     {
@@ -272,27 +343,43 @@ function organize() {
       tags: values(tags.value),
       category: category.value,
       collection: collection.value,
-      rating: rating.value === "" ? null : Number(rating.value),
+      preserve_rating: true,
     },
     "Library details saved.",
   );
 }
+function saveRating() {
+  const value = rating.value === "" ? null : Number(rating.value);
+  if (props.game.accountTracked) {
+    if (value !== null) {
+      run("desktop_tracking", { media: props.game.id, rating: value, status: null, played: null, following: null }, "Account rating saved.");
+    }
+  } else {
+    run("rate_local", { media: props.game.id, rating: value }, "Local rating saved.");
+  }
+}
 function searchCatalog() {
   db.run(async () => {
-    const result = await action<{ results: typeof online.value }>(
+    online.value = [];
+    catalogMiss.value = "";
+    const query = catalogQuery.value;
+    const result = await action<{ results: typeof online.value; more?: boolean; variantQuery?: string }>(
       "catalog_search",
-      { origin: props.origin, query: catalogQuery.value },
+      { origin: props.origin, query, media: props.game.id },
     );
     online.value = result.results;
-    return online.value.length ? "" : "No catalog matches.";
+    if (result.more) return "More catalog candidates exist. Use a more specific title or alias.";
+    if (!result.results.length) catalogMiss.value = query;
+    if (result.variantQuery && online.value.length) return `Catalog candidates for ${result.variantQuery}.`;
+    return online.value.length ? "" : "No public OmniList catalog matches.";
   });
 }
 
 </script>
 <template>
   <section class="page media-page">
-    <button class="quiet" aria-label="Back" @click="emit('back')">
-      ← Back
+    <button ref="backButton" class="quiet" :aria-label="inSidebar ? 'Close game details' : 'Back'" @click="emit('back')">
+      {{ inSidebar ? "Close details" : "← Back" }}
     </button>
     <div class="hero">
       <Cover :game="game" />
@@ -311,11 +398,11 @@ function searchCatalog() {
         <div class="hero-actions">
           <button
             class="primary play"
-            :disabled="!active?.available || !active.launcher || db.busy"
+            :disabled="!canPlay || db.busy"
             @click="
               run(
                 'launch',
-                { installation: active!.id },
+                { installation: entry!.id },
                 'Game launcher started.',
               )
             "
@@ -323,26 +410,27 @@ function searchCatalog() {
             ▶ Play</button
           ><button @click="tab = 'Installations'">Manage installations</button>
         </div>
+        <p v-if="entry && !entry.available">This installation is unavailable.</p>
+        <p v-else-if="entry?.embeddedIn">This copy is kept for platform history.</p>
+        <p v-else-if="entry && !entry.launcher">
+          {{ entry.details.launchers?.length ? "Choose a launch target in Installations." : "No launch target detected for this copy." }}
+        </p>
         <div class="hero-stats">
-          <span
-            ><small>{{
-              game.installed ? "Active version" : "Last installed version"
-            }}</small
-            >{{
-              (game.installed ? game.version : game.lastInstalledVersion) ||
-              "Unknown"
-            }}</span
-          ><span
-            ><small>Last played</small
-            >{{ game.lastPlayed?.slice(0, 10) || "Never observed" }}</span
-          ><span
-            ><small>Confirmed playtime</small
-            >{{
-              game.seconds
-                ? Math.max(1, Math.round(game.seconds / 60)) + " min"
-                : "—"
-            }}</span
-          >
+          <span class="installation-summary">
+            <small>{{ entry?.available ? "Installed version" : "Last installed version" }}</small>
+            <strong>{{ (entry ? entry.version : game.lastInstalledVersion) || "Unknown" }}</strong>
+            <small v-if="entry?.details.versionConfidence === 'probable' && entry.version">Unconfirmed local hint</small>
+            <small v-if="entry" class="path">{{ displayPath(entry.path) }}</small>
+          </span>
+          <span class="release-summary">
+            <small>Latest published release</small>
+            <strong v-if="!latest.length">Unknown</strong>
+            <span v-for="p in latest" :key="p.source">
+              {{ p.source }} {{ p.version }}<small v-if="p.stale">Cached</small>
+            </span>
+          </span>
+          <span><small>Last observed play</small>{{ game.lastPlayed?.slice(0, 10) || "No observation" }}</span>
+          <span><small>Confirmed playtime</small>{{ game.seconds ? Math.max(1, Math.round(game.seconds / 60)) + " min" : "—" }}</span>
         </div>
       </div>
     </div>
@@ -361,7 +449,7 @@ function searchCatalog() {
         <CatalogResolver :key="game.id + db.accountGeneration" :title="game.title" />
         <div class="detail-grid">
           <section class="panel">
-            <h2>Release information</h2>
+            <h2>Installation summary</h2>
             <dl>
               <dt>
                 {{
@@ -376,7 +464,7 @@ function searchCatalog() {
                   "Unknown"
                 }}
               </dd>
-              <dt>Newest local release</dt>
+              <dt>Newest local copy</dt>
               <dd>
                 {{
                   newest?.version ||
@@ -387,20 +475,20 @@ function searchCatalog() {
                       : "Unknown")
                 }}
               </dd>
-              <dt>Published releases</dt>
-              <dd v-if="!latest.length">Unavailable</dd>
-              <dd v-for="p in latest" :key="p.source">
-                {{ p.source }} · {{ p.version
-                }}<small v-if="p.stale"> · cached</small>
-              </dd>
             </dl>
-            <p v-if="game.review.length">{{ game.review.join(" · ") }}</p>
+            <details v-if="game.review.length">
+              <summary>Review reasons</summary>
+              <ul><li v-for="reason in game.review" :key="reason">{{ reason }}</li></ul>
+            </details>
           </section>
           <section class="panel">
             <h2>Ratings &amp; sources</h2>
-            <p>
-              My rating {{ game.rating === null ? "—" : game.rating + "/10" }}
-            </p>
+            <form class="settings-form" @submit.prevent="saveRating">
+              <label>{{ game.accountTracked ? "OmniList account rating / 10" : "Local rating / 10" }}
+                <input v-model="rating" type="number" min="0" max="10" step="0.1" :required="game.accountTracked" />
+              </label>
+              <button type="submit" :disabled="db.busy">Save rating</button>
+            </form>
             <p v-if="game.catalog?.metadata.communityRating?.average != null">
               OmniList community
               {{ game.catalog.metadata.communityRating.average.toFixed(1) }}/10
@@ -426,8 +514,31 @@ function searchCatalog() {
           </section>
         </div>
         <section class="panel">
-          <h2>Personal progress</h2>
-          <p v-if="game.accountTracked">OmniList account · {{ game.accountStatus || "Status unknown" }}<template v-if="game.accountProgress != null"> · {{ game.accountProgress }}% progress</template></p>
+          <h2>{{ game.accountTracked ? "OmniList account progress" : "Local progress" }}</h2>
+          <details v-if="db.account && !game.accountTracked && !game.catalog">
+            <summary>Save an unresolved game to OmniList</summary>
+            <p>This publishes the title <strong>{{ game.title }}</strong> on a public page marked Details under review.</p>
+            <button :disabled="db.busy || db.syncing" @click="run('desktop_public_placeholder', { media: game.id, title: game.title }, 'Public placeholder saved and tracking verified.')">Publish placeholder</button>
+          </details>
+          <p v-if="game.accountTracked">OmniList account · {{ game.accountStatus ? historyStatus(game.accountStatus) : "Status unknown" }}<template v-if="game.accountProgress != null"> · {{ game.accountProgress }}% progress</template></p>
+          <p v-if="game.localPlayedVersion || game.accountPlayedVersion">Device played version {{ game.localPlayedVersion || 'Unknown' }} · Account played version {{ game.accountPlayedVersion || 'Unknown' }}</p>
+          <p v-if="game.updateEvidence?.publishedVersion">Published release {{ game.updateEvidence.publishedVersion }}</p>
+          <p v-if="game.updateEvidence?.newContentSincePlayed">New content since your played version.</p>
+          <p v-if="game.updateEvidence?.newerThanInstalled">A newer release is available for your active installation.</p>
+          <button v-if="game.accountTracked" :disabled="db.busy || db.syncing" @click="reviewLocalHistory">Review local history</button>
+          <form v-if="historyReview" class="settings-form" @submit.prevent="copyLocalHistory">
+            <p v-if="!historyReview.fields.length">No differing local values to copy.</p>
+            <label v-for="item in historyReview.fields" :key="item.field">
+              <span>{{ historyLabels[item.field] }}</span>
+              <span>Local {{ item.field === 'status' ? historyStatus(item.local) : historyValue(item.local) }} · Account {{ item.field === 'status' ? historyStatus(item.account) : historyValue(item.account) }}</span>
+              <span v-if="item.field === 'rating' && historyReview.ratingSources.length">
+                Folder grade evidence {{ historyReview.ratingSources.map((r) => r.grade).join(', ') }}
+              </span>
+              <span v-if="item.selectable"><input v-model="historyFields" type="checkbox" :value="item.field" /> Copy this local value</span>
+              <span v-else>Kept on this device. Account support is unavailable for this value.</span>
+            </label>
+            <button v-if="historyReview.fields.some((item) => item.selectable)" type="submit" :disabled="db.busy || db.syncing || !historyFields.length">Copy selected history</button>
+          </form>
           <p>{{ game.installed ? "Installed here" : "Not installed here" }} · {{ game.savesFound ? "Saves found" : "Save evidence unknown" }}</p>
           <p v-if="game.syncedCollections.length">
             Synced collections &middot; {{ game.syncedCollections.join(", ") }}
@@ -474,7 +585,7 @@ function searchCatalog() {
             <button type="submit" :disabled="db.busy">Save progress</button>
           </form>
         </section>
-        <details class="panel">
+        <details class="panel" :open="intent === 'category'">
           <summary>Organize this game</summary>
           <form class="settings-form" @submit.prevent="organize">
             <label
@@ -484,16 +595,8 @@ function searchCatalog() {
               >Tags
               <input v-model="tags" placeholder="Comma separated" /></label
             ><label>Collection <input v-model="collection" /></label
-            ><label>Category <input v-model="category" /></label
-            ><label
-              >Personal rating / 10
-              <input
-                v-model="rating"
-                type="number"
-                min="0"
-                max="10"
-                step="0.1" /></label
-            ><button type="submit">Save details</button>
+            ><label>Category <input ref="categoryField" v-model="category" /></label
+            ><button type="submit" :disabled="db.busy">Save organization</button>
           </form>
           <button @click="chooseArtwork">Choose artwork</button>
         </details>
@@ -525,22 +628,35 @@ function searchCatalog() {
           <p v-if="game.companionLinked && !game.catalog">
             <button
               @click="
-                run('catalog_refresh', { media: game.id }, 'Catalog refreshed.')
+                run('catalog_refresh', { media: game.id }, 'Latest available OmniList catalog data loaded.')
               "
             >
-              Check publisher data
+              Load catalog metadata
             </button>
           </p>
           <p v-if="!origin && !game.catalog">
             Set the OmniList server in Settings.
           </p>
           <form v-if="origin" class="toolbar" @submit.prevent="searchCatalog">
-            <input v-model="catalogQuery" aria-label="Catalog title" /><button>
+            <input v-model="catalogQuery" aria-label="Catalog title" @input="catalogMiss = ''" /><button :disabled="db.busy">
               Search catalog
             </button>
           </form>
+          <button
+            v-if="origin && packageCatalogTitle && catalogMiss === game.title && catalogQuery === catalogMiss"
+            type="button"
+            :disabled="db.busy"
+            @click="searchPackageTitle(packageCatalogTitle)"
+          >
+            Search package title {{ packageCatalogTitle }}
+          </button>
           <div v-for="r in online" :key="r.id" class="line">
-            <span>{{ r.title.userPreferred }}</span><button
+            <span>
+              {{ r.title.userPreferred }}
+              <small v-if="r.developer"> · {{ r.developer }}</small>
+              <small v-if="r.matchedAlias"> · Alias {{ r.matchedAlias }}</small>
+              <small v-if="online.filter(candidate => candidate.title.userPreferred === r.title.userPreferred).length > 1"> · ID {{ r.id }}</small>
+            </span><button
               @click="
                 run(
                   'catalog_link',
@@ -563,11 +679,11 @@ function searchCatalog() {
                   run(
                     'catalog_refresh',
                     { media: game.id },
-                    'Catalog refreshed.',
+                    'Latest available OmniList catalog data loaded.',
                   )
                 "
               >
-                Refresh metadata</button
+                Reload catalog metadata</button
               ><button
                 v-if="game.catalog.metadata.coverImage?.large"
                 @click="
@@ -586,7 +702,7 @@ function searchCatalog() {
       </template>
       <template v-else-if="tab === 'Installations'">
         <div class="record" v-for="i in all" :key="i.id">
-          <button class="quiet" @click="chosen = i.id">
+          <button class="quiet" :aria-pressed="entry?.id === i.id" @click="chosen = i.id">
             {{ i.details.engine || "Ren'Py" }} · {{ i.version || "Unknown version" }} · {{ lastPart(i.path) }}
           </button>
           <span class="chip" v-if="i.id === game.active">Active</span
@@ -626,36 +742,44 @@ function searchCatalog() {
         </section>
         <section v-if="entry" class="panel">
           <h2>{{ entry.version || "Unknown version" }}</h2>
-          <p>
-            Installed version evidence ·
-            {{ entry.details.versionSource || "Unresolved" }}
-            <template v-if="entry.details.versionConfidence === 'probable'">· Unconfirmed</template>
+          <p v-if="entry.f95Work">
+            F95 work · <button @click="openF95Work(entry.f95Work.id)">{{ entry.f95Work.title }}</button>
+            · Release tracking unverified
           </p>
-          <p v-if="entry.importEvidence">
-            Original folder &middot; {{ entry.importEvidence.category }}
-            <template v-if="entry.importEvidence.grade">
-              &middot; grade {{ entry.importEvidence.grade }}</template
+          <details>
+            <summary>Installed version evidence</summary>
+            <p>
+              Version source ·
+              {{ entry.details.versionSource || "Unresolved" }}
+              <template v-if="entry.details.versionConfidence === 'probable'">· Unconfirmed</template>
+            </p>
+            <p v-if="entry.importEvidence">
+              Original folder &middot; {{ entry.importEvidence.category }}
+              <template v-if="entry.importEvidence.grade">
+                &middot; grade {{ entry.importEvidence.grade }}</template
+              >
+            </p>
+            <p
+              v-for="v in entry.details.versionEvidence"
+              :key="v.source + v.version"
             >
-          </p>
+              {{
+                v.confidence === "historical"
+                  ? "Historical version"
+                  : v.confidence === "engine" ? "Engine version"
+                  : v.confidence === "template" ? "Template value"
+                  : v.confidence === "candidate" ? "Local version candidate"
+                  : v.confidence === "probable" ? "Local hint" : "Installed declaration"
+              }}
+              · {{ v.version }} · {{ v.source }} · {{ v.confidence }}
+            </p>
+          </details>
           <p class="path">{{ displayPath(entry.path) }}</p>
           <p>
             Launcher ·
             {{
-              entry.launcher ? lastPart(entry.launcher) : "Choose a launcher"
+              entry.launcher ? lastPart(entry.launcher) : "No launch target selected"
             }}
-          </p>
-          <p
-            v-for="v in entry.details.versionEvidence"
-            :key="v.source + v.version"
-          >
-            {{
-              v.confidence === "historical"
-                ? "Historical version"
-                : v.confidence === "engine" ? "Engine version"
-                : v.confidence === "template" ? "Template value"
-                : v.confidence === "probable" ? "Local hint" : "Installed declaration"
-            }}
-            · {{ v.version }} · {{ v.source }} · {{ v.confidence }}
           </p>
           <div class="toolbar">
             <button
@@ -674,6 +798,7 @@ function searchCatalog() {
             :key="entry.id"
             :entry="entry"
             section="installations"
+            :edit-version="intent === 'version'"
           />
         </section>
         <details v-if="game.embedded.length">
@@ -731,17 +856,31 @@ function searchCatalog() {
               entry.available ? "Save coverage" : "Last observed save locations"
             }}
           </h2>
-          <p v-if="entry.available">{{ entry.details.coverage }}</p>
-          <p v-if="entry.available && entry.details.playCandidate" class="path">
-            Engine-default candidate {{ displayPath(entry.details.playCandidate) }}.
-            Select it as a save folder if you have confirmed this game uses it.
-          </p>
+          <details v-if="entry.available">
+            <summary>Save discovery details</summary>
+            <p>{{ entry.details.coverage }}</p>
+            <p v-if="entry.details.namespaceSource === 'RPA options.rpy'">
+              Save namespace declared in the game’s archived options.rpy.
+            </p>
+            <p v-if="entry.details.playCandidate" class="path">
+              Engine-default candidate {{ displayPath(entry.details.playCandidate) }}.
+              Select it as a save folder if you have confirmed this game uses it.
+            </p>
+          </details>
           <p v-if="!entry.available">
             These paths were recorded before the installation became
             unavailable. Verified snapshots are listed below.
           </p>
-          <p v-for="s in entry.details.locations" :key="s.path" class="path">
-            {{ displayPath(s.path) }} · {{ s.provenance }}
+          <p v-if="entry.available && !primarySave && !entry.manual.length">
+            No main save folder confirmed for this copy. Review any recorded folders below or select a folder you have verified.
+          </p>
+          <p v-for="s in saveLocations" :key="s.path" class="path">
+            <strong v-if="s.path === primarySave">{{ entry.available ? "Main detected save folder" : "Last observed main folder" }} · </strong>
+            {{ displayPath(s.path) }} · {{ s.provenance === "platform namespace" ? "Ren’Py AppData / platform saves" : s.provenance === "game/saves" ? "Local installation saves" : s.provenance }}
+            <template v-if="s.slots"> · {{ s.slots }} recognized save {{ s.slots === 1 ? "slot" : "slots" }}</template>
+            <template v-if="s.state === 'incomplete'"> · Could not fully inspect</template>
+            <template v-else-if="s.state === 'unverified'"> · Unrecognized save filenames</template>
+            <template v-else-if="s.state === 'no save data found'"> · No save data found here</template>
             <template v-if="s.persistent"
               >· persistent data
               {{ entry.available ? "found" : "previously observed" }}</template
@@ -774,7 +913,12 @@ function searchCatalog() {
           <h2>Backups</h2>
           <p>Backups use new snapshots. Recovery puts copies in a new folder and leaves live saves unchanged.</p>
           <p v-if="backupFolder" class="path">Backup destination · {{ displayPath(backupFolder.destination) }}{{ backupFolder.available ? "" : " · unavailable" }}</p>
-          <button @click="importBackup">Attach portable snapshot</button>
+          <p>A snapshot on the same drive can recover from an accidental overwrite or help roll back a version. Use a separate drive for protection against drive loss.</p>
+          <details>
+            <summary>Advanced backup and recovery</summary>
+            <p>Attach a verified OmniList save snapshot from another location.</p>
+            <button @click="importBackup">Attach portable snapshot</button>
+          </details>
           <p
             v-if="!entry?.snapshots.length && !game.historicalSnapshots.length"
           >
@@ -788,8 +932,9 @@ function searchCatalog() {
             :key="s.id"
             class="line"
           >
-            <span>{{ s.created }} UTC · {{ s.fileCount }} files</span
+            <span>{{ s.created }} UTC · {{ s.fileCount }} files<template v-if="s.preoperation"> · {{ s.pinned ? 'Pinned operation backup' : 'Operation backup' }}</template></span
             ><button @click="inspect(s.id)">Preview recovery</button>
+            <button v-if="s.preoperation" @click="run('pin_preoperation_snapshot', { snapshot: s.id, pinned: !s.pinned }, s.pinned ? 'Operation backup unpinned.' : 'Operation backup pinned.')">{{ s.pinned ? 'Unpin' : 'Pin backup' }}</button>
           </div>
           <div v-if="preview">
             <p class="path">Backup stored at · {{ displayPath(preview.snapshotLocation) }}</p>
@@ -825,12 +970,18 @@ function searchCatalog() {
         </section>
       </template>
       <template v-else>
+        <label v-if="history.length > 1" class="history-filter">Installation history
+          <select v-model="historyInstallation">
+            <option value="">All copies</option>
+            <option v-for="i in history" :value="i.id" :key="i.id">{{ i.version || "Unknown" }} &middot; {{ lastPart(i.path) }}</option>
+          </select>
+        </label>
         <section class="panel">
           <h2>Observed sessions</h2>
           <p v-if="!rows.length">No observed sessions.</p>
           <div v-for="s in rows" :key="s.id" class="line">
             <span
-              >{{ s.started }} UTC · {{ s.version || "Unknown version" }} ·
+              >{{ s.started }} UTC · {{ s.folder }} ·
               {{ s.seconds === null ? s.state : s.seconds + " sec confirmed" }}
               <small v-if="s.backup">{{
                 s.backup.startsWith("Verified ") ? "Verified backup" : s.backup
@@ -855,16 +1006,16 @@ function searchCatalog() {
           </div>
         </section>
         <section class="panel">
-          <h2>Observed versions</h2>
+          <h2>Recorded installation versions</h2>
           <p>
             {{
-              [...new Set(history.flatMap((i) => i.versions))].join(", ") ||
+              [...new Set(shownHistory.flatMap((i) => i.versions))].join(", ") ||
               "Unknown"
             }}
           </p>
           <p v-for="(launch, index) in pastLaunches" :key="index">
             {{ launch.time }} UTC &middot; Launcher started &middot;
-            {{ launch.version || "Unknown version" }}
+            {{ launch.folder }}
           </p>
         </section>
       </template>

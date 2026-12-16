@@ -22,6 +22,190 @@ fn archive(src: &Path, dest: &Path) -> Result<()> {
     writer.finish()?;
     Ok(())
 }
+
+#[test]
+fn zip_with_lookalike_filename_cannot_replace_a_different_renpy_title() -> Result<()> {
+    let tmp = tempdir()?;
+    let root = tmp.path().join("games");
+    let original = root.join("Garden");
+    game(&original, "1")?;
+    let incoming = tmp.path().join("candidate");
+    game(&incoming, "2")?;
+    let options = incoming.join("game/options.rpy");
+    fs::write(
+        &options,
+        fs::read_to_string(&options)?.replace("Night Garden", "Night Gardens"),
+    )?;
+    let archive_path = tmp.path().join("Night Garden v2.zip");
+    archive(&incoming, &archive_path)?;
+    let mut db = Library::open(&tmp.path().join("db"))?;
+    run(&mut db, json!({"op":"register","path":root}))?;
+    db.scan()?;
+    let entry = db.library()?["entries"][0].clone();
+    let install = entry["id"].as_str().unwrap();
+    let before = crate::lifecycle::tree(&original, None)?;
+    let preview = run(
+        &mut db,
+        json!({"op":"plan","installation":install,"root":root,"source":archive_path}),
+    )?;
+    assert!(preview["stagingBytes"].as_u64().unwrap() > 0);
+    let volumes = preview["storage"].as_array().unwrap();
+    assert_eq!(
+        volumes
+            .iter()
+            .map(|v| v["staging"].as_u64().unwrap())
+            .sum::<u64>(),
+        preview["stagingBytes"]
+    );
+    assert_eq!(
+        volumes
+            .iter()
+            .map(|v| v["input"].as_u64().unwrap())
+            .sum::<u64>(),
+        fs::metadata(&archive_path)?.len()
+    );
+    let error = run(
+        &mut db,
+        json!({"op":"stage","installation":install,"root":root,"source":archive_path}),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("Replacement title or edition"));
+    assert_eq!(crate::lifecycle::tree(&original, None)?, before);
+    assert_eq!(db.library()?["entries"][0]["id"], install);
+    assert_eq!(fs::read_dir(&root)?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn reviewed_stage_requires_the_same_source_bytes() -> Result<()> {
+    let tmp = tempdir()?;
+    let root = tmp.path().join("games");
+    game(&root.join("Night Garden"), "1")?;
+    let incoming = tmp.path().join("incoming");
+    game(&incoming, "2")?;
+    let mut db = Library::open(&tmp.path().join("db"))?;
+    run(&mut db, json!({"op":"register","path":root}))?;
+    db.scan()?;
+    let install = db.library()?["entries"][0]["id"].clone();
+    let preview = run(
+        &mut db,
+        json!({"op":"plan","installation":install,"root":root,"source":incoming}),
+    )?;
+    let options = incoming.join("game/options.rpy");
+    fs::write(
+        &options,
+        fs::read_to_string(&options)?.replace("\"2\"", "\"3\""),
+    )?;
+    let stale = run(&mut db, json!({"op":"stage","installation":install,"root":root,"source":incoming,"expected":preview["reviewDigest"]})).unwrap_err();
+    assert!(stale.to_string().contains("Preview it again"));
+    assert_eq!(fs::read_dir(&root)?.count(), 1);
+    Ok(())
+}
+
+#[test]
+fn operation_backup_rotation_keeps_the_latest_verified_copy_and_pins() -> Result<()> {
+    let tmp = tempdir()?;
+    let games = tmp.path().join("games");
+    let path = games.join("Garden");
+    game(&path, "1")?;
+    let data = tmp.path().join("data");
+    let mut db = Library::open_with_external(&data, None)?;
+    run(&mut db, json!({"op":"register","path":games}))?;
+    db.scan()?;
+    let row = db.library()?["entries"][0].clone();
+    let installation = row["id"].as_str().unwrap();
+    let manual = db.backup(installation)?;
+    let pinned = db.backup_preoperation(installation)?;
+    db.pin_preoperation_snapshot(pinned["snapshot"].as_str().unwrap(), true)?;
+    let old = db.backup_preoperation(installation)?;
+    fs::write(path.join("game/saves/persistent"), b"later save fixture")?;
+    let latest = db.backup_preoperation(installation)?;
+    let latest_id = latest["snapshot"].as_str().unwrap();
+    let latest_payload = data.join("snapshots").join(latest_id).join("1");
+    let content = fs::read(&latest_payload)?;
+    fs::write(&latest_payload, b"corrupted save fixture")?;
+    assert_eq!(db.rotate_preoperation(&latest)["state"], "deferred");
+    assert!(data
+        .join("snapshots")
+        .join(old["snapshot"].as_str().unwrap())
+        .is_dir());
+    fs::write(&latest_payload, content)?;
+    assert_eq!(db.rotate_preoperation(&latest)["retired"], 1);
+    assert!(!data
+        .join("snapshots")
+        .join(old["snapshot"].as_str().unwrap())
+        .exists());
+    for backup in [manual, pinned, latest] {
+        assert_eq!(
+            db.check_snapshot(backup["snapshot"].as_str().unwrap(), false, false)?["verified"],
+            true
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn save_only_activation_reclaims_the_previous_game_and_recovers_saves() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path().join("games");
+    let original = root.join("Garden");
+    let next = dir.path().join("next");
+    game(&original, "1")?;
+    game(&next, "2")?;
+    let slot = original.join("game/saves/auto/1-LT1.save");
+    let persistent = original.join("game/saves/persistent");
+    fs::write(&persistent, b"old persistent data")?;
+    let expected_saves = [fs::read(&slot)?, fs::read(&persistent)?];
+    let data = dir.path().join("data");
+    let mut db = Library::open_with_external(&data, None)?;
+    run(&mut db, json!({"op":"register","path":root}))?;
+    db.scan()?;
+    let entry = db.library()?["entries"][0].clone();
+    let id = entry["id"].as_str().unwrap();
+    run(
+        &mut db,
+        json!({"op":"rate_local","media":entry["media"],"rating":9}),
+    )?;
+    run(
+        &mut db,
+        json!({"op":"progress","media":entry["media"],"state":"caught_up","played_version":"1","followed":true}),
+    )?;
+    let staged = db.stage(id, &root, Some(&next))?;
+    let operation = &staged["operation"];
+    let preview = run(&mut db, json!({"op":"review","operation":operation}))?;
+    let result = run(
+        &mut db,
+        json!({"op":"activate","operation":operation,"discard_previous":"PERMANENTLY DELETE","reviewed_previous":preview["previousDigest"]}),
+    )?;
+    assert_eq!(result["previous"]["state"], "purged", "{result}");
+    assert_eq!(result["previous"]["removedBytes"], preview["previousBytes"]);
+    assert!(!original.exists());
+    let db = Library::open_with_external(&data, None)?;
+    let view = db.library()?;
+    assert_eq!(view["entries"][0]["id"], entry["id"]);
+    assert_eq!(view["media"][0]["id"], entry["media"]);
+    assert_eq!(view["media"][0]["rating"].as_f64(), Some(9.0));
+    assert_eq!(view["media"][0]["playedVersion"], "1");
+    let backup = result["backup"]["snapshot"].as_str().unwrap();
+    let restored = db.check_snapshot(backup, true, true)?;
+    let recovery = PathBuf::from(
+        restored["recovery"]
+            .as_str()
+            .context("Missing restore destination")?,
+    );
+    assert_eq!(
+        fs::read(recovery.join("0/auto/1-LT1.save"))?,
+        expected_saves[0]
+    );
+    assert_eq!(fs::read(recovery.join("0/persistent"))?, expected_saves[1]);
+    println!(
+        "save-only fixture removed {} logical game bytes and recovered {} save bytes",
+        result["previous"]["removedBytes"],
+        expected_saves.iter().map(Vec::len).sum::<usize>()
+    );
+    Ok(())
+}
+
 #[test]
 fn move_zip_update_reopen_and_rollback() -> Result<()> {
     let tmp = tempdir()?;
@@ -273,6 +457,78 @@ fn save_base_precedence_and_dynamic_savedir() -> Result<()> {
     let d = renpy::detect_with_env(&install, Some(&platform), Some(&env))?.unwrap();
     assert!(d.coverage.contains("unresolved"));
     assert!(d.expected_save.is_none());
+    Ok(())
+}
+
+#[test]
+fn main_save_requires_exact_populated_namespace_and_unambiguous_evidence() -> Result<()> {
+    let tmp = tempdir()?;
+    let install = tmp.path().join("releases/Night Garden");
+    game(&install, "1")?;
+    let game_data = install.join("game");
+    fs::write(
+        game_data.join("options.rpy"),
+        "define config.version = '1.0'\n",
+    )?;
+    fs::write(
+        game_data.join("save_config.rpy"),
+        "define config.save_directory = '_Garden.[memories]' # namespace\n",
+    )?;
+    let platform = tmp.path().join("AppData/Roaming/RenPy");
+    let exact = platform.join("_Garden.[memories]");
+    let similar = platform.join("_Garden-Other");
+    for dir in [&exact, &similar] {
+        fs::create_dir_all(dir)?;
+        fs::write(dir.join("persistent"), b"opaque")?;
+        fs::write(dir.join("1-2-LT1.save"), b"opaque")?;
+    }
+
+    let d = renpy::detect_with_env(&install, Some(&platform), None)?.unwrap();
+    assert_eq!(d.primary_save, Some(exact.canonicalize()?));
+    assert_eq!(d.evidence[0].slots, 1);
+    assert!(d.evidence[0].persistent);
+    assert_eq!(d.evidence[1].state, "no save data found");
+    assert_eq!(d.saves.len(), 2);
+    assert!(!d.saves.contains(&similar.canonicalize()?));
+    fs::write(game_data.join("saves/2-1.save"), b"local opaque slot")?;
+    let d = renpy::detect_with_env(&install, Some(&platform), None)?.unwrap();
+    assert_eq!(d.primary_save, Some(exact.canonicalize()?));
+
+    let parked = platform.join("fixture parked");
+    fs::rename(&exact, &parked)?;
+    let d = renpy::detect_with_env(&install, Some(&platform), None)?.unwrap();
+    assert!(d.primary_save.is_none());
+    assert_eq!(d.expected_save, Some(exact.clone()));
+    assert_eq!(d.saves, vec![game_data.join("saves").canonicalize()?]);
+    fs::rename(&parked, &exact)?;
+
+    let portable = tmp.path().join("Ren'Py Data/_Garden.[memories]");
+    fs::create_dir_all(&portable)?;
+    fs::write(portable.join("persistent"), b"independent opaque data")?;
+    let d = renpy::detect_with_env(&install, Some(&platform), None)?.unwrap();
+    assert!(d.primary_save.is_none());
+    assert!(d.coverage.contains("Multiple external"));
+    assert_eq!(d.saves.len(), 3);
+
+    fs::write(
+        game_data.join("patch.rpy"),
+        "$ config.savedir = choose_a_folder()\n",
+    )?;
+    let d = renpy::detect_with_env(&install, Some(&platform), None)?.unwrap();
+    assert!(d.primary_save.is_none());
+    assert!(d.coverage.contains("unresolved"));
+    assert_eq!(d.saves, vec![game_data.join("saves").canonicalize()?]);
+
+    fs::remove_file(game_data.join("patch.rpy"))?;
+    fs::write(
+        game_data.join("save_config.rpy"),
+        "define config.save_directory = None\n",
+    )?;
+    let d = renpy::detect_with_env(&install, Some(&platform), None)?.unwrap();
+    assert_eq!(
+        d.primary_save,
+        Some(game_data.join("saves").canonicalize()?)
+    );
     Ok(())
 }
 #[test]

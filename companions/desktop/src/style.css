@@ -254,6 +254,101 @@ main {
   flex-direction: column;
   min-height: 460px;
 }
+.library-workspace {
+  overflow: hidden;
+}
+.library-split {
+  display: grid;
+  grid-template-columns: clamp(205px, 33%, 340px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.library-split > .library-page {
+  grid-area: 1 / 1;
+  width: 100%;
+  min-width: 0;
+  padding: 16px 12px 14px;
+  background: var(--sidebar);
+}
+.library-split .library-page .page-heading {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.library-split .library-header-actions {
+  justify-content: flex-start;
+}
+.library-split .library-page :is(input, select, .popout) {
+  max-width: 100%;
+}
+.library-split > .library-details {
+  grid-area: 1 / 2;
+  min-width: 0;
+  overflow: auto;
+  border-left: 1px solid var(--line);
+  container-type: inline-size;
+}
+.library-details-placeholder {
+  margin: 26px 20px;
+}
+@container (max-width: 510px) {
+  .library-details .hero {
+    grid-template-columns: minmax(80px, 30%) minmax(0, 1fr);
+    gap: 12px;
+    padding: 12px;
+  }
+  .library-details .hero h1 {
+    font-size: 25px;
+  }
+}
+.library-workspace .library-page,
+.library-workspace .virtual-list {
+  min-height: 0;
+}
+.library-workspace .library-page > .toolbar {
+  position: relative;
+}
+.library-workspace .filter {
+  position: static;
+}
+.library-workspace .popout {
+  top: calc(100% + 5px);
+  max-height: min(44dvh, 360px);
+  overflow: auto;
+}
+.library-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 7px;
+}
+.item-menu-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+}
+.item-menu {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: grid;
+  min-width: 190px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  box-shadow: 0 8px 24px #0005;
+}
+.item-menu button {
+  text-align: left;
+  border-color: transparent;
+  background: transparent;
+}
+.item-menu button:hover,
+.item-menu button:focus-visible {
+  background: var(--raised);
+}
 .selection {
   font-size: 12px;
   padding: 10px 0;
@@ -333,6 +428,23 @@ button.game-title {
 .game-title small {
   display: block;
 }
+.listing-update {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.listing-update b {
+  color: var(--accent);
+}
+.listing-copy-count {
+  font-weight: normal;
+}
+.layout-table .game-title:has(.listing-update) {
+  padding-block: 1px;
+}
+.game-row:has(> .game-title[aria-current="true"]) {
+  background: var(--raised);
+  box-shadow: inset 3px 0 var(--accent);
+}
 .layout-sidebar {
   display: grid;
   grid-template-columns: 28px 1fr;
@@ -340,7 +452,6 @@ button.game-title {
   padding: 0 10px;
 }
 .sidebar-list {
-  max-width: 460px;
   border-radius: 7px;
 }
 .grid-rows {
@@ -514,6 +625,20 @@ details.panel[open] > summary {
 }
 .hero-stats small {
   display: block;
+}
+.installation-summary, .release-summary {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.installation-summary .path {
+  margin-top: 4px;
+}
+.release-summary > span {
+  display: block;
+}
+.history-filter {
+  display: block;
+  margin-bottom: 12px;
 }
 .tabs {
   display: flex;

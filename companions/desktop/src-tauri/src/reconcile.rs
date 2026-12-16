@@ -1,7 +1,7 @@
 use super::*;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::Read,
 };
 
@@ -104,6 +104,61 @@ pub(super) fn provider(item: &Value) -> Option<(&str, String)> {
 }
 
 impl Library {
+    pub(super) fn group_confirmed(
+        &mut self,
+        server: &str,
+        target: &str,
+        installations: &[String],
+    ) -> Result<Value> {
+        ensure!(
+            !installations.is_empty() && installations.len() <= 100,
+            "Choose 1 to 100 confirmed installations"
+        );
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let identities = localgen::confirmed_links(&tx, server)?;
+        let identity = identities
+            .get(target)
+            .context("The destination needs one confirmed catalog identity")?;
+        let mut sources = BTreeSet::new();
+        let requested: BTreeSet<_> = installations.iter().cloned().collect();
+        ensure!(
+            requested.len() == installations.len(),
+            "Choose different installations"
+        );
+        for installation in &requested {
+            let source: String = tx.query_row("SELECT media_id FROM installation WHERE id=? AND available=1 AND id NOT IN (SELECT installation FROM embedded_copy) AND id NOT IN (SELECT installation FROM removed_installation)", [installation], |r| r.get(0))?;
+            ensure!(
+                source != target && identities.get(&source) == Some(identity),
+                "Catalog links or installations changed. Find groups again."
+            );
+            sources.insert(source);
+        }
+        ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM installation WHERE media_id=? AND available=1 AND id NOT IN (SELECT installation FROM embedded_copy))", [target], |r| r.get::<_,bool>(0))?, "The destination has no available installation");
+        let parts = group_parts(&tx, target)?;
+        for source in sources {
+            ensure!(
+                group_parts(&tx, &source)? == parts,
+                "These copies have different part labels. Review them separately."
+            );
+            ensure!(!group_preserves_separate_record(&tx, &source)?, "A separate game has ratings, progress, history, or preferences. Review the copies before grouping.");
+            let all: Vec<String> = tx
+                .prepare("SELECT id FROM installation WHERE media_id=?")?
+                .query_map([source], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            ensure!(
+                all.iter().all(|id| requested.contains(id)),
+                "Review every copy of each source game before grouping"
+            );
+        }
+        for installation in &requested {
+            Self::group_installation(&tx, installation, Some(target))?;
+        }
+        tx.commit()?;
+        Ok(json!({"grouped":requested.len()}))
+    }
+
     pub(super) fn progress(
         &self,
         media: &str,
@@ -134,37 +189,6 @@ impl Library {
         item["personalState"] = json!(progress["state"].as_str().unwrap_or("unstarted"));
         item["playedVersion"] = progress["played"].clone();
         item["followed"] = json!(progress["followed"].as_i64() == Some(1));
-        let baseline = progress["played"].as_str().or_else(|| {
-            (item["trustedInstalledVersion"] == true)
-                .then(|| item["version"].as_str())
-                .flatten()
-        });
-        let releases = item["published"].as_array().into_iter().flatten();
-        let mut known = false;
-        let mut newer = false;
-        let mut uncertain = false;
-        for release in releases {
-            let ordering = baseline
-                .zip(release["version"].as_str())
-                .and_then(|(b, v)| metadata::compare(b, v));
-            let stale = release["stale"].as_i64().is_none_or(|v| v != 0);
-            known = true;
-            if ordering.is_some_and(|o| o.is_lt()) && !stale {
-                newer = true
-            }
-            if ordering.is_none() || stale {
-                uncertain = true
-            }
-        }
-        item["releaseState"] = json!(if newer {
-            "newer"
-        } else if !known {
-            "unknown"
-        } else if uncertain {
-            "uncertain"
-        } else {
-            "current"
-        });
         let state = if item["installed"] == true {
             "installed"
         } else if item["installations"].as_array().is_some_and(Vec::is_empty) {
@@ -217,21 +241,27 @@ impl Library {
         Ok(())
     }
     pub(super) fn save_inventory(&self) -> Result<Value> {
-        let sql="SELECT json_object('path',s.path,'owner',i.media_id,'kind','detected') FROM save_location s JOIN installation i ON i.id=s.installation
-                UNION ALL SELECT json_object('path',s.path,'owner',i.media_id,'kind','manual') FROM manual_save s JOIN installation i ON i.id=s.installation
-                UNION ALL SELECT json_object('path',path,'owner',media,'kind','historical') FROM historical_save";
-        let mut paths = BTreeMap::<String, (HashSet<String>, HashSet<String>)>::new();
-        for line in self.strings(sql, [])? {
-            let v: Value = serde_json::from_str(&line)?;
-            let Some(path) = v["path"].as_str() else {
-                continue;
-            };
-            let (owners, kinds) = paths.entry(path.to_owned()).or_default();
-            if let Some(owner) = v["owner"].as_str() {
-                owners.insert(owner.into());
-            }
-            if let Some(kind) = v["kind"].as_str() {
-                kinds.insert(kind.into());
+        #[derive(Default)]
+        struct Folder {
+            sources: BTreeSet<String>,
+            copies: BTreeMap<(String, Option<String>), BTreeSet<String>>,
+        }
+        let mut query = self.db.prepare("SELECT s.path,i.media_id,i.id,'detected' FROM save_location s JOIN installation i ON i.id=s.installation
+                UNION ALL SELECT s.path,i.media_id,i.id,'manual' FROM manual_save s JOIN installation i ON i.id=s.installation
+                UNION ALL SELECT path,media,NULL,'historical' FROM historical_save")?;
+        let mut rows = query.query([])?;
+        let mut paths = BTreeMap::<String, Folder>::new();
+        while let Some(row) = rows.next()? {
+            let path: String = row.get(0)?;
+            let source: String = row.get(3)?;
+            let folder = paths.entry(path).or_default();
+            folder.sources.insert(source.clone());
+            if let Some(media) = row.get::<_, Option<String>>(1)? {
+                folder
+                    .copies
+                    .entry((media, row.get(2)?))
+                    .or_default()
+                    .insert(source);
             }
         }
         for row in self.history_saves()?.as_array().into_iter().flatten() {
@@ -239,7 +269,7 @@ impl Library {
                 paths
                     .entry(path.into())
                     .or_default()
-                    .1
+                    .sources
                     .insert("standard namespace".into());
             }
         }
@@ -265,12 +295,14 @@ impl Library {
         let mut unmatched = 0;
         // Count actual paths once when a selected historical directory contains another location.
         let mut seen = HashSet::new();
-        for (path, (owners, kinds)) in paths {
+        for (path, folder) in paths {
             let root = Path::new(&path);
             let mut bytes = 0u64;
             let mut slots = 0u64;
             let mut persistent = 0u64;
-            let mut partial = directory(root).is_err();
+            let mut unverified = 0u64;
+            let available = directory(root).is_ok();
+            let mut partial = !available;
             if !partial {
                 let mut walk = WalkDir::new(root).follow_root_links(false).into_iter();
                 while let Some(entry) = walk.next() {
@@ -291,27 +323,38 @@ impl Library {
                         continue;
                     };
                     bytes = bytes.saturating_add(info.len());
-                    slots += u64::from(
-                        entry
-                            .path()
-                            .extension()
-                            .is_some_and(|n| n.eq_ignore_ascii_case("save")),
-                    );
-                    persistent += u64::from(entry.file_name().eq_ignore_ascii_case("persistent"));
+                    if info.len() > 0 {
+                        let name = entry.file_name().to_string_lossy();
+                        if play_evidence::renpy_slot(&name) {
+                            slots += 1;
+                        } else if name.eq_ignore_ascii_case("persistent") {
+                            persistent += 1;
+                        } else {
+                            unverified += 1;
+                        }
+                    }
                     if seen.insert(entry.into_path()) {
                         total = total.saturating_add(info.len());
                     }
                 }
             }
-            if owners.is_empty() {
+            if folder.copies.is_empty() {
                 unmatched += 1
             } else {
                 matched += 1
             }
-            entries.push(json!({"path":path,"owners":owners,"sources":kinds,"bytes":bytes,"slots":slots,"persistent":persistent,
+            let owners: BTreeSet<_> = folder.copies.keys().map(|(media, _)| media).collect();
+            let associations: Vec<_> = folder.copies.iter().map(|((media, installation), sources)|
+                json!({"media":media,"installation":installation,"sources":sources})).collect();
+            entries.push(json!({"path":path,"owners":owners,"associations":associations,"sources":folder.sources,
+                "bytes":bytes,"slots":slots,"persistent":persistent,"unverifiedFiles":unverified,"available":available,
                 "partial":partial,"snapshotRecorded":protected.contains(&path),"versions":[]}));
         }
-        let unresolved:i64=self.db.query_row("SELECT count(*) FROM observation o JOIN installation i ON i.id=o.installation WHERE i.available=1 AND json_extract(details,'$.coverage') LIKE '%unresolved%'",[],|r|r.get(0))?;
+        let unresolved: i64 = self.db.query_row(
+            "SELECT count(*) FROM observation o JOIN installation i ON i.id=o.installation WHERE i.available=1
+            AND (json_extract(details,'$.coverage') LIKE '%unresolved%'
+              OR (json_extract(details,'$.namespace') IS NOT NULL AND json_extract(details,'$.primarySave') IS NULL))",
+            [], |r| r.get(0))?;
         Ok(
             json!({"bytes":total,"matched":matched,"unmatched":unmatched,"unresolved":unresolved,"locations":entries}),
         )
@@ -466,8 +509,15 @@ impl Library {
             json!({"matched":known,"unmatched":unmatched,"folders":folders,"rows":preview,"identityCandidates":candidates,"digest":digest}),
         )
     }
-    pub(super) fn matching_groups(&self) -> Result<Value> {
+    pub(super) fn matching_groups(&self, server: &str) -> Result<Value> {
         let library = self.library()?;
+        let confirmed = localgen::confirmed_links(&self.db, server)?;
+        let roots: HashMap<String, Option<String>> = self
+            .db
+            .prepare("SELECT id,root FROM installation")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut protect = HashMap::new();
         let games = library["media"].as_array().context("Missing media")?;
         let rows = library["entries"]
             .as_array()
@@ -484,7 +534,23 @@ impl Library {
             let Some(m) = i["media"].as_str().and_then(|id| by_id.get(id)) else {
                 continue;
             };
-            let row = json!({"installation":i["id"],"media":m["id"],"title":m["title"],"path":i["path"],"version":i["version"]});
+            let media = m["id"].as_str().context("Missing match media")?;
+            let protected = match protect.get(media) {
+                Some(&value) => value,
+                None => {
+                    let value = confirmed.contains_key(media)
+                        && group_preserves_separate_record(&self.db, media)?;
+                    protect.insert(media, value);
+                    value
+                }
+            };
+            let row = json!({"installation":i["id"],"media":media,"title":m["title"],"path":i["path"],"root":i["id"].as_str().and_then(|id| roots.get(id)),"version":i["version"],"separateRecord":protected});
+            if let Some(entity) = confirmed.get(media) {
+                matches
+                    .entry((0, entity.clone()))
+                    .or_default()
+                    .push(row.clone());
+            }
             for source in m["importedSources"]
                 .as_array()
                 .into_iter()
@@ -494,7 +560,7 @@ impl Library {
                 if let (Some(provider), Some(id)) =
                     (source["provider"].as_str(), source["id"].as_str())
                 {
-                    let group = matches.entry((0, format!("{provider} {id}"))).or_default();
+                    let group = matches.entry((1, format!("{provider} {id}"))).or_default();
                     if !group.contains(&row) {
                         group.push(row.clone())
                     }
@@ -503,7 +569,7 @@ impl Library {
             let title = metadata::identity_key(m["title"].as_str().unwrap_or(""));
             if let Some(ns) = i["details"]["namespace"].as_str().filter(|v| !v.is_empty()) {
                 matches
-                    .entry((1, format!("{ns} ? {title}")))
+                    .entry((2, format!("{ns} · {title}")))
                     .or_default()
                     .push(row.clone());
             }
@@ -517,7 +583,7 @@ impl Library {
                 ) {
                     let key = metadata::identity_key(alias);
                     if !key.is_empty() {
-                        let group = matches.entry((2, key)).or_default();
+                        let group = matches.entry((3, key)).or_default();
                         if !group.contains(&row) {
                             group.push(row.clone())
                         }
@@ -531,19 +597,6 @@ impl Library {
             if copies.len() < 2 || copies.iter().all(|r| r["media"] == copies[0]["media"]) {
                 continue;
             }
-            if rank == 2
-                && !copies.iter().any(|a| {
-                    copies.iter().any(|b| {
-                        a["version"]
-                            .as_str()
-                            .zip(b["version"].as_str())
-                            .and_then(|(a, b)| metadata::compare(a, b))
-                            .is_some_and(|v| !v.is_eq())
-                    })
-                })
-            {
-                continue;
-            }
             copies.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
             let key = copies
                 .iter()
@@ -553,7 +606,35 @@ impl Library {
             if !emitted.insert(key) {
                 continue;
             }
-            out.push(json!({"reason":match rank{0=>"Exact provider ID",1=>"Same title and save namespace",_=>"Title or alias with distinct comparable versions"},"evidence":evidence,"copies":copies}));
+            let scope = if copies.iter().any(|copy| copy["root"].is_null()) {
+                "Library root unknown"
+            } else if copies.iter().any(|copy| copy["root"] != copies[0]["root"]) {
+                "Different library roots"
+            } else if copies.iter().all(|copy| {
+                copy["path"]
+                    .as_str()
+                    .and_then(|path| Path::new(path).parent())
+                    == copies[0]["path"]
+                        .as_str()
+                        .and_then(|path| Path::new(path).parent())
+            }) {
+                "Same parent folder"
+            } else {
+                "Different folders in one library root"
+            };
+            let mut parts = BTreeSet::new();
+            if rank == 0 {
+                for media in copies
+                    .iter()
+                    .filter_map(|copy| copy["media"].as_str())
+                    .collect::<BTreeSet<_>>()
+                {
+                    parts.insert(group_parts(&self.db, media)?);
+                }
+            }
+            out.push(json!({"reason":match rank{0=>"Confirmed OmniList game",1=>"Provider ID evidence",2=>"Same title and save namespace",_=>"Title or alias needs identity review"},
+                "evidence":if rank == 0 {"Independently confirmed F95 or VNDB references for one OmniList game"} else {&evidence},
+                "confirmed":rank==0,"distinctParts":parts.len()>1,"scope":scope,"copies":copies}));
         }
         Ok(json!(out))
     }
@@ -563,5 +644,174 @@ impl Library {
             .iter()
             .map(|v| serde_json::from_str::<Value>(v))
             .collect::<serde_json::Result<Vec<_>>>()?))
+    }
+}
+
+pub(super) fn group_parts(db: &Connection, media: &str) -> Result<BTreeSet<String>> {
+    let mut query = db.prepare(
+        "SELECT i.title,i.path,i.version,p.version FROM installation i
+        LEFT JOIN preference p ON p.installation=i.id WHERE i.media_id=?1 AND i.available=1
+        AND i.id NOT IN (SELECT installation FROM embedded_copy)",
+    )?;
+    let mut rows = query.query([media])?;
+    let mut parts = BTreeSet::new();
+    while let Some(row) = rows.next()? {
+        for column in 0..4 {
+            let Some(value) = row.get::<_, Option<String>>(column)? else {
+                continue;
+            };
+            let value = if column == 1 {
+                Path::new(&value)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+            } else {
+                &value
+            };
+            let value = value.replace('_', " ");
+            parts.extend(metadata::part_markers(&value));
+        }
+    }
+    Ok(parts)
+}
+
+fn group_preserves_separate_record(db: &Connection, media: &str) -> Result<bool> {
+    Ok(db.query_row("SELECT EXISTS(
+        SELECT 1 FROM personal WHERE media_id=?1 AND (rating IS NOT NULL OR status IS NOT NULL OR progress IS NOT NULL)
+        UNION ALL SELECT 1 FROM progress_record WHERE media=?1
+        UNION ALL SELECT 1 FROM media_details WHERE media=?1
+        UNION ALL SELECT 1 FROM active_installation WHERE media=?1
+        UNION ALL SELECT 1 FROM artwork WHERE media=?1
+        UNION ALL SELECT 1 FROM historical_save WHERE media=?1
+        UNION ALL SELECT 1 FROM snapshot_owner WHERE media=?1
+        UNION ALL SELECT 1 FROM review_note WHERE media=?1
+        UNION ALL SELECT 1 FROM catalog_cache WHERE media=?1
+        UNION ALL SELECT 1 FROM desktop_account_media WHERE media=?1
+        UNION ALL SELECT 1 FROM desktop_enrollment WHERE media=?1
+        UNION ALL SELECT 1 FROM companion_link WHERE media=?1
+        UNION ALL SELECT 1 FROM companion_membership WHERE media=?1
+        UNION ALL SELECT 1 FROM browser_inbox WHERE media=?1
+        UNION ALL SELECT 1 FROM installation i WHERE i.media_id=?1 AND (
+            i.available=0 OR EXISTS(SELECT 1 FROM embedded_copy WHERE installation=i.id) OR
+            EXISTS(SELECT 1 FROM removed_installation WHERE installation=i.id) OR
+            EXISTS(SELECT 1 FROM launch WHERE installation=i.id) OR
+            EXISTS(SELECT 1 FROM session WHERE installation=i.id) OR
+            EXISTS(SELECT 1 FROM snapshot WHERE installation=i.id) OR
+            EXISTS(SELECT 1 FROM managed WHERE installation=i.id) OR
+            EXISTS(SELECT 1 FROM grouping WHERE installation=i.id)))", [media], |row| row.get(0))?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confirmed_groups_preserve_parts_and_keep_conflicting_records_separate() -> Result<()> {
+        let scratch = tempfile::tempdir()?;
+        let mut library = Library::open_with_external(scratch.path(), None)?;
+        library.db.execute_batch("INSERT INTO root VALUES('main'),('archive');
+          INSERT INTO media VALUES ('hill-a','Range Fixture'),('hill-b','Renamed Range'),
+            ('part-a','Story Chapter 1'),('part-b','Story Epilogue'),('ss-a','SS'),('ss-b','SS'),('off','Inactive Copy');
+          INSERT INTO installation VALUES
+            ('i1','hill-a','main/A/Range','main','Range Fixture','1.2','main/A/Range/game.exe',1),
+            ('i2','hill-b','archive/S/Range','archive','Renamed Range','2.0','archive/S/Range/game.exe',1),
+            ('i3','part-a','main/story/chapter','main','Story Chapter 1','Chapter 1','main/story/chapter/play.exe',1),
+            ('i4','part-b','main/story/epilogue','main','Story Epilogue','Epilogue','main/story/epilogue/play.exe',1),
+            ('i5','ss-a','main/one/SS','main','SS','1.0',NULL,1),
+            ('i6','ss-b','main/two/SS','main','SS','1.0',NULL,1),
+            ('i7','off','main/missing','main','Inactive Copy','1.0',NULL,0);
+          INSERT INTO personal(media_id,rating) VALUES('hill-a',8),('hill-b',9);
+          INSERT INTO import_evidence VALUES('i1','A','A','fixture'),('i2','S','S','fixture');
+          INSERT INTO save_location VALUES('i4','synthetic/saves');
+          INSERT INTO preference VALUES('i4','main/story/epilogue/play.exe','Reviewed Epilogue',0);")?;
+        for (media, entity, reference) in [
+            ("hill-a", "100000000000000000000000", "932401"),
+            ("hill-b", "100000000000000000000000", "932401"),
+            ("part-a", "200000000000000000000000", "932402"),
+            ("part-b", "200000000000000000000000", "932402"),
+            ("off", "200000000000000000000000", "932402"),
+        ] {
+            let metadata = json!({"id":entity,"mediaType":"GAME","title":"Canonical fixture",
+                "externalRefs":[{"provider":"F95","domain":"GAME","externalId":reference}]});
+            library.db.execute(
+                "INSERT INTO localgen_catalog_link VALUES(?,?,?,?)",
+                params![
+                    media,
+                    format!("{RELEASE_ORIGIN}/"),
+                    entity,
+                    metadata.to_string()
+                ],
+            )?;
+        }
+        let before = library.localgen_preview(RELEASE_ORIGIN, true)?;
+        assert_eq!(
+            (
+                before["installations"].as_u64(),
+                before["localGroups"].as_u64()
+            ),
+            (Some(6), Some(6))
+        );
+        assert_eq!(before["ready"], 1);
+        let matches = library.matching_groups(RELEASE_ORIGIN)?;
+        let rows = matches.as_array().unwrap();
+        assert!(rows
+            .iter()
+            .any(|r| r["confirmed"] == true && r["scope"] == "Different library roots"));
+        assert!(rows.iter().any(|r| r["confirmed"] == true
+            && r["scope"] == "Same parent folder"
+            && r["distinctParts"] == true));
+        assert!(rows
+            .iter()
+            .any(|r| r["confirmed"] == false && r["evidence"] == "ss"));
+        assert!(library
+            .group_confirmed(RELEASE_ORIGIN, "ss-a", &["i6".into()])
+            .is_err());
+        assert!(library
+            .group_confirmed(RELEASE_ORIGIN, "part-a", &["i7".into()])
+            .is_err());
+        assert!(library
+            .group_confirmed(RELEASE_ORIGIN, "hill-a", &["i2".into()])
+            .is_err());
+        assert!(library
+            .group_confirmed(RELEASE_ORIGIN, "part-a", &["i4".into()])
+            .is_err());
+        library.group("i4", Some("part-a"))?;
+        let after = library.localgen_preview(RELEASE_ORIGIN, true)?;
+        assert_eq!(
+            (
+                after["installations"].as_u64(),
+                after["localGroups"].as_u64()
+            ),
+            (Some(6), Some(5))
+        );
+        assert_eq!(after["ready"], 2);
+        let view = library.library()?;
+        let copy = view["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "i4")
+            .unwrap();
+        assert_eq!(copy["media"], "part-a");
+        assert_eq!(copy["launcher"], "main/story/epilogue/play.exe");
+        assert_eq!(copy["version"], "Reviewed Epilogue");
+        assert_eq!(copy["saves"], json!(["synthetic/saves"]));
+        assert_eq!(
+            library.strings(
+                "SELECT cast(rating as text) FROM personal ORDER BY rating",
+                []
+            )?,
+            ["8.0", "9.0"]
+        );
+        assert_eq!(
+            library.strings(
+                "SELECT grade FROM import_evidence ORDER BY installation",
+                []
+            )?,
+            ["A", "S"]
+        );
+        library.group("i4", None)?;
+        assert_eq!(library.localgen_preview(RELEASE_ORIGIN, true)?, before);
+        Ok(())
     }
 }

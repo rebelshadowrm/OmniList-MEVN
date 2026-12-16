@@ -5,16 +5,103 @@ use std::{
     sync::RwLock,
 };
 
+mod game_refresh;
+mod history_migration;
+
+fn overlay_account_history(row: &mut Value, remote: &Value) {
+    // V1 supplies planning and false even when no state or follow was selected.
+    let default_status = remote["status"] == "planning";
+    if remote["rating"].is_number() {
+        row["rating"] = remote["rating"].clone();
+    }
+    if remote["playedVersion"].is_string() {
+        row["playedVersion"] = remote["playedVersion"].clone();
+    }
+    row["accountProgress"] = remote["progress"].clone();
+    if !default_status {
+        if let Some(status) = remote["status"].as_str() {
+            row["personalState"] = json!(companion::status(status));
+        }
+    }
+    if remote["following"] == true || (!default_status && remote["following"] == false) {
+        row["followed"] = remote["following"].clone();
+    }
+}
+
 impl Library {
+    fn desktop_public_placeholder(&mut self, media: &str, title: &str) -> Result<Value> {
+        let current: String =
+            self.db
+                .query_row("SELECT title FROM media WHERE id=?", [media], |r| r.get(0))?;
+        ensure!(
+            current == title && title.len() <= 200 && catalog_resolve::display_text(title),
+            "Review the title before publishing it"
+        );
+        catalog::with_account(&self.home.clone(), |client, account| {
+            ensure!(
+                catalog::saved_work(client, account)?["gameEnrollment"] == true,
+                "This OmniList server cannot publish placeholders yet"
+            );
+            if let Ok((tracking, revision, work)) = self.history_target(account, media) {
+                return Ok(
+                    json!({"trackingId":tracking,"mediaId":work["media"]["id"],"trackingRevision":revision}),
+                );
+            }
+            let local_key = format!("desktop:{:x}", Sha256::digest(media));
+            let payload = json!({"savedWorkRevision":1,"existing":"skip","rows":[{
+                "baseRevision":0, "patch":{}, "media":{"kind":"GAME","title":title,"localKey":local_key,"allowPublicPlaceholder":true}
+            }]});
+            let key = format!("{:x}", Sha256::digest(payload.to_string()));
+            let response = catalog::authenticated(client, account, |c, a| {
+                Ok(c.post(a.origin.join("api/companion/v1/imports")?)
+                    .bearer_auth(&a.access)
+                    .header("Idempotency-Key", &key)
+                    .json(&payload)
+                    .send()?)
+            })?;
+            let saved = &response["results"][0]["outcome"]["saved"];
+            let tracking = catalog::entity_id(saved["trackingId"].as_str().unwrap_or_default())?;
+            let entity = catalog::entity_id(saved["mediaId"].as_str().unwrap_or_default())?;
+            ensure!(
+                saved["workState"] == "details-under-review",
+                "Review the account identity before continuing"
+            );
+            self.db.execute(
+                "INSERT OR IGNORE INTO desktop_enrollment VALUES(?,?)",
+                params![media, tracking],
+            )?;
+            self.fetch_companion(client, account, false)?;
+            self.fetch_revised_game_tracking(client, account)?;
+            self.link_desktop_account(account)?;
+            let (readback, revision, work) = self.history_target(account, media)?;
+            ensure!(
+                readback == tracking && work["media"]["id"] == entity,
+                "Placeholder owner readback is pending"
+            );
+            Ok(json!({"trackingId":readback,"mediaId":entity,"trackingRevision":revision}))
+        })
+    }
+
     fn sync_desktop(&mut self, enroll: bool) -> Result<Value> {
         catalog::with_account(&self.home.clone(), |client, account| {
+            let saved_work = catalog::saved_work(client, account)?;
             self.fetch_companion(client, account, false)?;
+            if saved_work["gameEnrollment"] == true {
+                self.fetch_revised_game_tracking(client, account)?;
+            }
             self.link_desktop_account(account)?;
             let mut added = 0;
             if enroll {
-                added = self.enroll_desktop_roots(client, account)?;
+                added = self.enroll_desktop_roots(
+                    client,
+                    account,
+                    saved_work["gameEnrollment"] == true,
+                )?;
                 if added > 0 {
                     self.fetch_companion(client, account, false)?;
+                    if saved_work["gameEnrollment"] == true {
+                        self.fetch_revised_game_tracking(client, account)?;
+                    }
                     self.link_desktop_account(account)?;
                 }
             }
@@ -63,14 +150,35 @@ impl Library {
                     candidates.insert(row?);
                 }
             }
-            for refer in remote["media"]["externalRefs"]
+            let verified_refs: BTreeSet<_> = remote["media"]["externalRefs"]
                 .as_array()
                 .into_iter()
                 .flatten()
-            {
+                .filter_map(|reference| {
+                    Some((
+                        reference["provider"].as_str()?,
+                        reference["externalId"].as_str()?,
+                    ))
+                })
+                .collect();
+            for (provider, external) in &verified_refs {
                 let found:Option<String> = tx.query_row("SELECT media_id FROM provider_ref WHERE domain='GAME' AND provider=? AND external_id=?",
-                    params![refer["provider"].as_str(),refer["externalId"].as_str()], |r|r.get(0)).optional()?;
-                candidates.extend(found);
+                    params![provider,external], |r|r.get(0)).optional()?;
+                let Some(media) = found else {
+                    continue;
+                };
+                let mut query = tx.prepare("SELECT provider,external_id FROM provider_ref WHERE domain='GAME' AND media_id=? AND provider IN ('F95','VNDB','ITCHIO')")?;
+                let local = query
+                    .query_map([&media], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                if local
+                    .iter()
+                    .all(|(provider, id)| verified_refs.contains(&(provider.as_str(), id.as_str())))
+                {
+                    candidates.insert(media);
+                }
             }
             let candidate = if candidates.len() == 1 {
                 candidates.pop_first()
@@ -149,22 +257,19 @@ impl Library {
             if let Some(remote) = lookup.get(&id) {
                 row["accountTracked"] = json!(true);
                 row["accountStatus"] = remote["status"].clone();
+                row["localPlayedVersion"] = row["playedVersion"].clone();
+                row["accountPlayedVersion"] = remote["playedVersion"].clone();
+                row["accountInstalledVersion"] = remote["accountInstalledVersion"].clone();
                 if remote["media"]["title"].is_string() {
                     row["title"] = remote["media"]["title"].clone();
                 }
-                row["rating"] = remote["rating"].clone();
-                row["accountProgress"] = remote["progress"].clone();
-                row["personalState"] = json!(remote["status"]
-                    .as_str()
-                    .map(companion::status)
-                    .unwrap_or("unstarted"));
-                row["playedVersion"] = remote["playedVersion"].clone();
-                row["followed"] = remote["following"].clone();
+                overlay_account_history(row, remote);
                 if row["installed"] == false && row["savesFound"] == false {
                     row["review"] = json!([]);
                 }
             }
         }
+        updates::classify(view);
         Ok(())
     }
 
@@ -172,6 +277,7 @@ impl Library {
         &self,
         client: &reqwest::blocking::Client,
         account: &mut catalog::Account,
+        revised: bool,
     ) -> Result<usize> {
         let tracked = self.desktop_tracking(account)?;
         let linked_titles: BTreeSet<_> = tracked
@@ -201,7 +307,7 @@ impl Library {
                 .entry(metadata::identity_key(title))
                 .or_insert(0) += 1;
         }
-        for group in candidates.chunks(25) {
+        for group in candidates.chunks(8) {
             let mut lookup = vec![];
             let mut choices = BTreeMap::new();
             for (media, title, provisional) in group {
@@ -217,22 +323,29 @@ impl Library {
                     .into_iter()
                     .filter(|(provider, id)| catalog_resolve::valid_id(provider, id))
                     .collect::<Vec<_>>();
-                if refs.len() > 1 {
+                if refs.len() > 3 {
                     continue;
                 }
                 let title_key = metadata::identity_key(title);
-                let eligible_private = *provisional
+                let eligible_private = !revised
+                    && *provisional
                     && title_counts[&title_key] == 1
                     && !linked_titles.contains(&title_key)
                     && !title_key.is_empty();
-                if let Some((provider, id)) = refs.first() {
-                    lookup.push(json!({"key":media,"provider":provider,"providerId":id}));
+                let mut keys = Vec::new();
+                if !refs.is_empty() {
+                    for (index, (provider, id)) in refs.iter().enumerate() {
+                        let key = format!("{media}:{index}");
+                        lookup.push(json!({"key":key,"provider":provider,"providerId":id}));
+                        keys.push(key);
+                    }
                 } else if eligible_private {
                     lookup.push(json!({"key":media,"title":title}));
+                    keys.push(media.clone());
                 } else {
                     continue;
                 }
-                choices.insert(media.as_str(), (title, eligible_private && refs.is_empty()));
+                choices.insert(media.as_str(), (title, refs.is_empty(), keys));
             }
             if lookup.is_empty() {
                 continue;
@@ -248,26 +361,34 @@ impl Library {
             let items = response["items"]
                 .as_array()
                 .context("Invalid account catalog response")?;
+            let by_key: BTreeMap<_, _> = items
+                .iter()
+                .filter_map(|item| Some((item["key"].as_str()?, item)))
+                .collect();
             ensure!(
-                items.len() == choices.len(),
-                "Incomplete account catalog response"
+                items.len() == lookup.len()
+                    && by_key.len() == lookup.len()
+                    && lookup
+                        .iter()
+                        .all(|item| by_key.contains_key(item["key"].as_str().unwrap_or_default())),
+                "Unexpected account catalog results"
             );
-            for item in items {
-                let key = item["key"].as_str().context("Missing catalog key")?;
-                let (title, private) = choices.remove(key).context("Unexpected catalog key")?;
-                let media = match item["state"].as_str() {
-                    Some("exact") if !private => {
-                        let entity =
-                            catalog::entity_id(item["omniListId"].as_str().unwrap_or_default())?;
-                        if !exact_seen.insert(entity.to_owned()) {
-                            continue;
-                        }
-                        json!({"id":entity})
+            for (key, (title, private, keys)) in choices {
+                let mut matches = keys.iter().map(|key| by_key[key.as_str()]);
+                let first = matches.next().context("Missing account catalog result")?;
+                let media = if private && first["state"] == "unmatched" {
+                    json!({"kind":"GAME","title":title,"localKey":format!("desktop:{key}")})
+                } else if !private && first["state"] == "exact" {
+                    let entity =
+                        catalog::entity_id(first["omniListId"].as_str().unwrap_or_default())?;
+                    if !matches.all(|item| item["state"] == "exact" && item["omniListId"] == entity)
+                        || !exact_seen.insert(entity.to_owned())
+                    {
+                        continue;
                     }
-                    Some("unmatched") if private => {
-                        json!({"kind":"GAME","title":title,"localKey":format!("desktop:{key}")})
-                    }
-                    _ => continue,
+                    json!({"id":entity})
+                } else {
+                    continue;
                 };
                 rows.push(json!({"media":media,"baseRevision":0,"patch":{}}));
                 ids.push(key.to_owned());
@@ -275,7 +396,11 @@ impl Library {
             if rows.is_empty() {
                 continue;
             }
-            let payload = json!({"existing":"skip","rows":rows});
+            let payload = if revised {
+                json!({"savedWorkRevision":1,"existing":"skip","rows":rows})
+            } else {
+                json!({"existing":"skip","rows":rows})
+            };
             let key = format!("{:x}", Sha256::digest(payload.to_string()));
             let result = catalog::authenticated(client, account, |c, a| {
                 Ok(c.post(a.origin.join("api/companion/v1/imports")?)
@@ -284,19 +409,41 @@ impl Library {
                     .json(&payload)
                     .send()?)
             })?;
-            for row in result["results"]
+            let results = result["results"]
                 .as_array()
-                .context("Invalid account import response")?
-            {
+                .context("Invalid account import response")?;
+            ensure!(
+                results.len() == ids.len(),
+                "Incomplete account import response"
+            );
+            let mut enrolled = Vec::with_capacity(ids.len());
+            let mut received = BTreeSet::new();
+            for row in results {
                 let index = row["row"].as_u64().context("Invalid import position")? as usize;
                 let media = ids.get(index).context("Unknown import position")?;
-                let resource = catalog::entity_id(row["id"].as_str().unwrap_or_default())?;
-                self.db.execute(
-                    "INSERT OR IGNORE INTO desktop_enrollment VALUES(?,?)",
-                    params![media, resource],
-                )?;
-                added += 1;
+                ensure!(received.insert(index), "Repeated account import position");
+                let entity = if revised {
+                    let saved = &row["outcome"]["saved"];
+                    ensure!(
+                        matches!(row["state"].as_str(), Some("saved" | "skipped"))
+                            && row["outcome"]["state"] == "linked"
+                            && saved["mediaId"] == payload["rows"][index]["media"]["id"],
+                        "Account did not acknowledge the exact game"
+                    );
+                    saved["trackingId"].as_str().unwrap_or_default()
+                } else {
+                    row["id"].as_str().unwrap_or_default()
+                };
+                enrolled.push((media, catalog::entity_id(entity)?));
             }
+            let tx = self.db.unchecked_transaction()?;
+            for (media, entity) in enrolled {
+                added += tx.execute(
+                    "INSERT OR IGNORE INTO desktop_enrollment VALUES(?,?)",
+                    params![media, entity],
+                )?;
+            }
+            tx.commit()?;
         }
         Ok(added)
     }
@@ -325,7 +472,14 @@ impl Library {
                 ),
                 "Invalid play status"
             );
-            patch.insert("status".into(), json!(companion::outbound_state(status)));
+            patch.insert(
+                "status".into(),
+                json!(if status == "caught_up" {
+                    "caught-up"
+                } else {
+                    companion::outbound_state(status)
+                }),
+            );
         }
         if let Some(played) = played.filter(|s| !s.trim().is_empty()) {
             ensure!(
@@ -339,6 +493,13 @@ impl Library {
         }
         ensure!(!patch.is_empty(), "No account tracking change selected");
         catalog::with_account(&self.home.clone(), |client, account| {
+            let saved_work = catalog::saved_work(client, account)?;
+            let revised = saved_work["gameEnrollment"] == true;
+            ensure!(
+                patch.get("status").is_none_or(|v| v != "caught-up")
+                    || history_migration::supports_caught_up(&saved_work),
+                "This OmniList server cannot save the Caught up state yet"
+            );
             let entity: String = self.db.query_row(
                 "SELECT entity FROM desktop_account_media WHERE media=?",
                 [media],
@@ -353,20 +514,63 @@ impl Library {
                 rows.next().is_none(),
                 "Account has conflicting records for this game"
             );
-            let body =
-                json!({"type":"tracking","id":resource,"baseRevision":revision,"patch":patch});
+            let body = if revised {
+                json!({"savedWorkRevision":1,"existing":"update","rows":[{"media":{"id":entity},"trackingId":resource,"baseRevision":revision,"patch":patch}]})
+            } else {
+                json!({"type":"tracking","id":resource,"baseRevision":revision,"patch":patch})
+            };
             let key = format!("{:x}", Sha256::digest(body.to_string()));
             catalog::authenticated(client, account, |c, a| {
-                Ok(c.post(a.origin.join("api/companion/v1/mutations")?)
-                    .bearer_auth(&a.access)
-                    .header("Idempotency-Key", &key)
-                    .json(&body)
-                    .send()?)
+                Ok(c.post(a.origin.join(if revised {
+                    "api/companion/v1/imports"
+                } else {
+                    "api/companion/v1/mutations"
+                })?)
+                .bearer_auth(&a.access)
+                .header("Idempotency-Key", &key)
+                .json(&body)
+                .send()?)
             })?;
             self.fetch_companion(client, account, false)?;
+            if revised {
+                self.fetch_revised_game_tracking(client, account)?;
+            }
             self.link_desktop_account(account)?;
             Ok(json!(true))
         })
+    }
+}
+
+#[cfg(test)]
+mod history_overlay_tests {
+    use super::*;
+
+    #[test]
+    fn empty_enrollment_preserves_local_history_and_unrated() {
+        let remote = json!({"status":"planning","rating":null,"progress":null,"playedVersion":null,"following":false});
+        let mut row =
+            json!({"rating":8,"personalState":"caught_up","playedVersion":"2.1","followed":true});
+        overlay_account_history(&mut row, &remote);
+        assert_eq!(
+            row,
+            json!({"rating":8,"personalState":"caught_up","playedVersion":"2.1","followed":true,"accountProgress":null})
+        );
+        let mut unrated = json!({"rating":null,"personalState":"unstarted","playedVersion":null,"followed":false});
+        overlay_account_history(&mut unrated, &remote);
+        assert!(unrated["rating"].is_null());
+        assert_eq!(unrated["personalState"], "unstarted");
+    }
+
+    #[test]
+    fn actual_remote_values_take_precedence_including_zero() {
+        let mut row =
+            json!({"rating":8,"personalState":"caught_up","playedVersion":"2.1","followed":true});
+        let remote = json!({"status":"completed","rating":0,"progress":100,"playedVersion":"3.0","following":false});
+        overlay_account_history(&mut row, &remote);
+        assert_eq!(
+            row,
+            json!({"rating":0,"personalState":"completed","playedVersion":"3.0","followed":false,"accountProgress":100})
+        );
     }
 }
 
@@ -393,6 +597,46 @@ fn identity(base: &Path) -> Option<(String, String)> {
     let account = guard.as_ref()?;
     (account.device.as_ref()?.home == base && !account.access.is_empty())
         .then(|| (owner(account), account.generation.clone()))
+}
+
+fn with_f95_profile<T>(home: &Path, generation: &str, action: impl FnOnce(&mut Library) -> Result<T>) -> Result<T> {
+    let base = directory(home)?;
+    let _lock = SCOPE.read().unwrap();
+    let identity = identity(&base);
+    ensure!(
+        identity.as_ref().map_or("", |(_, active)| active.as_str()) == generation,
+        "Your OmniList session changed. Resume F95 discovery in the current library."
+    );
+    let owner = identity.as_ref().map_or("guest", |(owner, _)| owner.as_str());
+    action(&mut Library::open_with_external(&profile(&base, owner), None)?)
+}
+
+pub fn desktop_f95_queue(home: &Path, generation: &str, retry: bool) -> Result<Vec<f95_discovery::Installation>> {
+    with_f95_profile(home, generation, |library| library.f95_queue(retry))
+}
+
+pub fn desktop_f95_record(home: &Path, generation: &str, id: &str, evidence: &str, decision: &f95_discovery::Decision) -> Result<bool> {
+    with_f95_profile(home, generation, |library| library.f95_record(id, evidence, decision))
+}
+
+pub fn desktop_f95_cover_queue(home: &Path, generation: &str) -> Result<Vec<f95_discovery::CoverWork>> {
+    with_f95_profile(home, generation, |library| library.f95_cover_queue())
+}
+
+pub fn desktop_f95_save_cover(home: &Path, generation: &str, thread: &str, url: Option<&str>) -> Result<bool> {
+    let data = if let Some(url) = url {
+        if with_f95_profile(home, generation, |library| library.fresh_f95_artwork(thread))? {
+            return Ok(false);
+        }
+        let Some(data) = f95_artwork::download(url) else {
+            return Ok(false);
+        };
+        Some(data)
+    } else {
+        None
+    };
+    with_f95_profile(home, generation, |library| library.save_f95_artwork(thread, data.as_deref()))?;
+    Ok(data.is_some())
 }
 
 pub fn desktop_action(
@@ -527,6 +771,26 @@ pub fn desktop_action(
                 following,
             )
         }
+        Request::DesktopHistoryReview { media } => {
+            ensure!(account.is_some(), "Sign in to review local history");
+            library.review_desktop_history(&media)
+        }
+        Request::DesktopGameRefresh { mode } => {
+            ensure!(account.is_some(), "Sign in to check game releases");
+            library.desktop_game_refresh(&mode)
+        }
+        Request::DesktopPublicPlaceholder { media, title } => {
+            ensure!(account.is_some(), "Sign in to publish a placeholder");
+            library.desktop_public_placeholder(&media, &title)
+        }
+        Request::DesktopHistoryApply {
+            media,
+            review,
+            fields,
+        } => {
+            ensure!(account.is_some(), "Sign in to migrate local history");
+            library.apply_desktop_history(&media, &review, &fields)
+        }
         Request::Register { .. } => {
             anyhow::bail!("Use Add / sync results to assign a folder to your account")
         }
@@ -537,9 +801,13 @@ pub fn desktop_action(
             }
             Ok(view)
         }
-        Request::LocalgenLink { media, entity } => {
+        Request::LocalgenLink {
+            media,
+            entity,
+            reference,
+        } => {
             ensure!(account.is_some(), "Sign in to review a catalog link");
-            library.localgen_link(server, &media, &entity)
+            library.localgen_link(server, &media, &entity, reference.as_ref())
         }
         Request::LocalgenInspect { entity } => {
             ensure!(account.is_some(), "Sign in to review a catalog link");
@@ -563,6 +831,11 @@ pub fn desktop_action(
         Request::LocalgenEvidence { legacy_dir } => {
             library.localgen_evidence(server, legacy_dir.as_deref())
         }
+        Request::MatchGroups => library.matching_groups(server),
+        Request::GroupConfirmed {
+            media,
+            installations,
+        } => library.group_confirmed(server, &media, &installations),
         Request::LocalgenPreview { grades } => library.localgen_preview(server, grades),
         Request::LocalgenExport {
             path,

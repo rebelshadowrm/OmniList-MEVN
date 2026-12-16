@@ -98,8 +98,8 @@ pub(super) fn cached_candidates(home: &Path, origin: &str, items: &[ResolveItem]
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Alias {
-    provider: String,
-    provider_id: String,
+    pub(super) provider: String,
+    pub(super) provider_id: String,
 }
 
 fn provider(id: &str) -> Option<&'static str> {
@@ -109,6 +109,31 @@ fn provider(id: &str) -> Option<&'static str> {
         "itch" | "itchio" => Some("itch"),
         _ => None,
     }
+}
+
+/// Parse a known provider reference locally. Only its normalized ID crosses the network.
+pub(super) fn reference_url(raw: &str) -> Option<(&'static str, String)> {
+    if raw.len() > 2048 {
+        return None;
+    }
+    let url = Url::parse(raw.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
+        return None;
+    }
+    let (kind, id) = match url.host_str()? {
+        "f95zone.to" | "www.f95zone.to" => {
+            let slug = url.path().strip_prefix("/threads/")?.split('/').next()?;
+            ("F95", slug.rsplit('.').next()?)
+        }
+        "vndb.org" | "www.vndb.org" => ("VNDB", url.path().trim_matches('/')),
+        _ => return None,
+    };
+    catalog::game_reference(kind, id)?;
+    Some((kind, id.to_owned()))
 }
 
 pub(super) fn valid_id(kind: &str, value: &str) -> bool {
@@ -178,27 +203,64 @@ pub fn resolve(home: &Path, origin: &str, items: &[ResolveItem]) -> Result<Value
         "Choose 1 to 25 catalog items"
     );
     let mut keys = HashSet::new();
+    let mut normalized = Vec::with_capacity(items.len());
+    let mut references = BTreeMap::new();
     for item in items {
         ensure!(
             valid_key(&item.key) && keys.insert(item.key.as_str()),
             "Use distinct opaque catalog keys"
         );
-        let hint = match (item.provider.as_deref(), item.provider_id.as_deref()) {
-            (None, None) => item.title.is_some(),
-            (Some(kind), Some(id)) => valid_id(kind, id),
-            _ => false,
-        };
+        if let Some(input) = item.provider_id.as_deref() {
+            let id = input.trim().to_ascii_lowercase();
+            let (kind, id) = if let Some((kind, id)) = reference_url(input) {
+                (kind.to_ascii_lowercase(), id)
+            } else {
+                let kind = item
+                    .provider
+                    .as_deref()
+                    .and_then(provider)
+                    .context("Choose a provider or enter a recognized thread or game URL")?;
+                let valid = match kind {
+                    "f95" => catalog::game_reference("F95", &id).is_some(),
+                    "vndb" => catalog::game_reference("VNDB", &id).is_some(),
+                    _ => valid_id(kind, &id),
+                };
+                ensure!(valid, "Enter a valid provider ID or recognized URL");
+                (kind.to_owned(), id)
+            };
+            references.insert(
+                item.key.as_str(),
+                json!({"provider":kind.to_ascii_uppercase(),"externalId":id}),
+            );
+            normalized.push(ResolveItem {
+                key: item.key.clone(),
+                provider: Some(kind),
+                provider_id: Some(id),
+                title: None,
+                developer: None,
+            });
+            continue;
+        }
         ensure!(
-            hint && item
-                .title
-                .as_deref()
-                .is_none_or(|s| s.len() <= 200 && display_text(s))
+            item.provider.is_none()
+                && item.title.is_some()
+                && item
+                    .title
+                    .as_deref()
+                    .is_none_or(|s| s.len() <= 200 && display_text(s))
                 && item
                     .developer
                     .as_deref()
                     .is_none_or(|s| s.len() <= 160 && display_text(s)),
             "Catalog items use provider IDs and plain title or developer text"
         );
+        normalized.push(ResolveItem {
+            key: item.key.clone(),
+            provider: None,
+            provider_id: None,
+            title: item.title.clone(),
+            developer: item.developer.clone(),
+        });
     }
     let client = Client::builder()
         .timeout(Duration::from_secs(10))
@@ -221,7 +283,7 @@ pub fn resolve(home: &Path, origin: &str, items: &[ResolveItem]) -> Result<Value
             Ok(client
                 .post(endpoint.join("api/companion/catalog/resolve")?)
                 .bearer_auth(&account.access)
-                .json(&json!({"items":items}))
+                .json(&json!({"items":normalized}))
                 .send()?)
         })
     })?;
@@ -243,6 +305,9 @@ pub fn resolve(home: &Path, origin: &str, items: &[ResolveItem]) -> Result<Value
             .as_str()
             .context("Catalog result missing state")?;
         let mut item = json!({"key":key,"state":state});
+        if let Some(reference) = references.get(key) {
+            item["reference"] = reference.clone();
+        }
         match state {
             "exact" => {
                 let id = catalog::entity_id(
@@ -250,7 +315,12 @@ pub fn resolve(home: &Path, origin: &str, items: &[ResolveItem]) -> Result<Value
                         .as_str()
                         .context("An exact result needs an OmniList ID")?,
                 )?;
-                item["omniListId"] = json!(id);
+                if references.contains_key(key) {
+                    item["omniListId"] = json!(id);
+                } else {
+                    item["state"] = json!("candidates");
+                    item["candidates"] = json!([{"omniListId":id}]);
+                }
             }
             "candidates" => {
                 let candidates = row["candidates"]

@@ -87,10 +87,59 @@ pub(super) fn safe_component(s: &str) -> bool {
             })
         })
 }
+const ZIP_ENTRIES: usize = 100_000;
+const ZIP_ENTRY_BYTES: u64 = 16 << 30;
+const ZIP_TOTAL_BYTES: u64 = 64 << 30;
+
+fn staging_size(input: &Path) -> Result<u64> {
+    ordinary(input)?;
+    if input.is_dir() {
+        return storage_review::size(input);
+    }
+    let mut archive = zip::ZipArchive::new(File::open(input)?)?;
+    ensure!(archive.len() <= ZIP_ENTRIES, "ZIP entry limit exceeded");
+    let mut bytes = 0u64;
+    for index in 0..archive.len() {
+        let item = archive.by_index_raw(index)?;
+        ensure!(
+            item.size() <= ZIP_ENTRY_BYTES,
+            "ZIP unpacked size limit exceeded"
+        );
+        bytes = bytes
+            .checked_add(item.size())
+            .context("ZIP size overflow")?;
+        ensure!(bytes <= ZIP_TOTAL_BYTES, "ZIP unpacked size limit exceeded");
+    }
+    Ok(bytes)
+}
+
+pub(super) fn staging_receipt(plan: &Value) -> Result<String> {
+    let source = Path::new(plan["source"].as_str().context("Missing source package")?);
+    let original = Path::new(
+        plan["original"]
+            .as_str()
+            .context("Missing current installation")?,
+    );
+    let input_digest = if source.is_dir() {
+        tree(source, None)?
+    } else {
+        hash(source)?.1
+    };
+    let current_digest = if source == bundle(original) {
+        input_digest.clone()
+    } else {
+        tree(bundle(original), None)?
+    };
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&(plan, input_digest, current_digest))?)
+    ))
+}
+
 fn unpack(src: &Path, target: &Path) -> Result<()> {
     ordinary(src)?;
     let mut archive = zip::ZipArchive::new(File::open(src)?)?;
-    ensure!(archive.len() <= 100_000, "ZIP entry limit exceeded");
+    ensure!(archive.len() <= ZIP_ENTRIES, "ZIP entry limit exceeded");
     let mut total = 0u64;
     let mut names = HashSet::new();
     for index in 0..archive.len() {
@@ -114,7 +163,7 @@ fn unpack(src: &Path, target: &Path) -> Result<()> {
         let size = item.size();
         total = total.checked_add(size).context("ZIP size overflow")?;
         ensure!(
-            size <= 16 << 30 && total <= 64 << 30,
+            size <= ZIP_ENTRY_BYTES && total <= ZIP_TOTAL_BYTES,
             "ZIP unpacked size limit exceeded"
         );
         fs::create_dir_all(out.parent().context("Invalid ZIP entry")?)?;
@@ -151,6 +200,30 @@ fn identify(root: &Path, external: Option<&Path>) -> Result<(PathBuf, renpy::Det
     }
     found.context("No supported Ren'Py installation found")
 }
+
+fn replacement_matches(current: &renpy::Detection, next: &renpy::Detection) -> Result<bool> {
+    let authored = |d: &renpy::Detection| {
+        d.title_source.ends_with("config.name")
+            || d.title_source == "Ren'Py packaged build manifest"
+    };
+    let key = metadata::identity_key(&current.title);
+    if !authored(current) || !authored(next) || key.is_empty() || key == "thenewgame" {
+        return Ok(false);
+    }
+    ensure!(
+        key == metadata::identity_key(&next.title)
+            && updates::same_installment(
+                [
+                    &current.title,
+                    "",
+                    current.version.as_deref().unwrap_or_default()
+                ],
+                [&next.title, "", next.version.as_deref().unwrap_or_default()],
+            ),
+        "Replacement title or edition could not be verified for this Ren'Py game"
+    );
+    Ok(true)
+}
 impl Library {
     pub(super) fn active(&self, id: &str) -> Result<PathBuf> {
         let path: String = self.db.query_row(
@@ -159,6 +232,43 @@ impl Library {
             |r| r.get(0),
         )?;
         directory(Path::new(&path))
+    }
+    fn reveal_save_path(&self, id: &str, installation: &Path) -> Result<PathBuf> {
+        let manual = self.strings("SELECT path FROM manual_save WHERE installation=?", [id])?;
+        let path = match manual.as_slice() {
+            [path] => directory(Path::new(path))?,
+            [] => renpy::detect(installation, self.external.as_deref())?
+                .and_then(|detection| detection.primary_save)
+                .context("No verified main save folder. Review save locations first.")?,
+            _ => anyhow::bail!("Multiple selected save folders. Review save locations first."),
+        };
+        let evidence = super::play_evidence::inspect(&path, true);
+        ensure!(
+            !evidence.incomplete && (evidence.slots > 0 || evidence.persistent),
+            "The selected folder could not be verified from save filenames."
+        );
+        Ok(path)
+    }
+    pub(super) fn reveal_installation(&self, id: &str, saves: bool) -> Result<Value> {
+        let path = self.active(id)?;
+        let path = if saves {
+            self.reveal_save_path(id, &path)?
+        } else {
+            path
+        };
+        #[cfg(windows)]
+        let program = "explorer.exe";
+        #[cfg(target_os = "macos")]
+        let program = "open";
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let program = "xdg-open";
+        let mut child = std::process::Command::new(program)
+            .arg(dunce::simplified(&path))
+            .spawn()?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(json!({"revealed":true}))
     }
     pub(super) fn plan(&self, id: &str, root: &Path, source: Option<&Path>) -> Result<Value> {
         let active = self.active(id)?;
@@ -178,14 +288,17 @@ impl Library {
                 && !self.home.starts_with(&input),
             "Overlapping source, game, destination or application storage"
         );
-        for game in self.strings("SELECT path FROM installation WHERE available=1", [])? {
-            ensure!(
-                !root.starts_with(bundle(Path::new(&game))),
-                "Destination root is inside a game"
-            );
-        }
+        ensure!(
+            !self.inside_installation(&root)?,
+            "Destination root is inside a game"
+        );
         let proposed = if input.is_dir() {
             let (_, d) = identify(&input, self.external.as_deref())?;
+            if source.is_some() {
+                let current = renpy::detect(&active, self.external.as_deref())?
+                    .context("Current game is not supported")?;
+                replacement_matches(&current, &d)?;
+            }
             json!({"title":d.title,"version":d.version,"saves":d.saves,"coverage":d.coverage})
         } else {
             ensure!(
@@ -204,20 +317,67 @@ impl Library {
                 json!("ZIP metadata will be shown after staging")
             }
         };
+        let staging_bytes = staging_size(&input)?;
+        let saves = self.strings("SELECT path FROM save_location WHERE installation=?1 UNION SELECT path FROM manual_save WHERE installation=?1 ORDER BY path",[id])?;
+        let store = self.backup_root()?.unwrap_or_else(|| self.home.clone());
+        let storage = storage_review::staging_volumes(
+            bundle(&active),
+            &input,
+            &root,
+            staging_bytes,
+            &store,
+            &saves,
+        )?;
         Ok(
-            json!({"original":active,"source":input,"root":root,"kind":if source.is_some(){"update"}else{"move"},"proposed":proposed,"currentSaves":self.strings("SELECT path FROM save_location WHERE installation=?1 UNION SELECT path FROM manual_save WHERE installation=?1",[id])?,"warning":"Activation preserves the old tree. Save compatibility and previously-read state depend on the game version. No migration will be applied."}),
+            json!({"original":active,"source":input,"root":root,"kind":if source.is_some(){"update"}else{"move"},"proposed":proposed,"stagingBytes":staging_bytes,"storage":storage,"currentSaves":saves,"warning":"Activation retains the existing installation. Review the save locations before activating the new copy."}),
         )
+    }
+    pub(super) fn inside_installation(&self, directory: &Path) -> Result<bool> {
+        Ok(self
+            .strings("SELECT path FROM installation WHERE available=1", [])?
+            .iter()
+            .any(|path| directory.starts_with(bundle(Path::new(path)))))
     }
     pub(super) fn stage(&self, id_: &str, root: &Path, source: Option<&Path>) -> Result<Value> {
         let plan = self.plan(id_, root, source)?;
+        self.stage_plan(id_, plan, None)
+    }
+    pub(super) fn stage_plan(
+        &self,
+        id_: &str,
+        plan: Value,
+        owned_by: Option<&str>,
+    ) -> Result<Value> {
         let input = Path::new(plan["source"].as_str().unwrap());
         let root = Path::new(plan["root"].as_str().unwrap());
+        let staging_bytes = staging_size(input)?;
+        ensure!(
+            staging_bytes == plan["stagingBytes"],
+            "Source package size changed. Preview it again."
+        );
+        ensure!(
+            fs2::available_space(root)? >= staging_bytes,
+            "Insufficient free space on the staging volume"
+        );
         let op = id();
         let dest = root.join(format!("OmniList-{op}"));
-        self.db.execute("INSERT INTO managed(id,installation,kind,original,source,container,root,status) VALUES(?,?,?,?,?,?,?,'staging')",params![op,id_,plan["kind"].as_str(),plan["original"].as_str(),path_text(input)?,path_text(&dest)?,path_text(root)?])?;
-        let work = || -> Result<Value> {
+        let inserted = self.db.execute("INSERT INTO managed(id,installation,kind,original,source,container,root,status)
+            SELECT ?1,?2,?3,?4,?5,?6,?7,'staging' WHERE ?8 IS NULL OR (
+                EXISTS(SELECT 1 FROM installation WHERE id=?2 AND path=?4 AND root=?8 AND available=1
+                    AND id NOT IN (SELECT installation FROM embedded_copy)
+                    AND id NOT IN (SELECT installation FROM removed_installation))
+                AND EXISTS(SELECT 1 FROM root WHERE path=?7 AND NOT EXISTS(SELECT 1 FROM root_settings WHERE path=?7 AND role='backup'))
+                AND NOT EXISTS(SELECT 1 FROM managed WHERE installation=?2 AND status IN ('staging','ready')))",
+            params![op,id_,plan["kind"].as_str(),plan["original"].as_str(),path_text(input)?,path_text(&dest)?,path_text(root)?,owned_by])?;
+        ensure!(
+            inserted == 1,
+            "Installation or destination changed, or a copy is already pending"
+        );
+        let mut container_created = false;
+        let mut work = || -> Result<Value> {
             ordinary(root)?;
             fs::create_dir(&dest)?;
+            container_created = true;
             // Retain the package basename, including a macOS .app suffix.
             let staging = tempfile::Builder::new()
                 .prefix("release-")
@@ -241,6 +401,11 @@ impl Library {
                 unpack(input, &payload)?;
             }
             let (path, d) = identify(&payload, self.external.as_deref())?;
+            if plan["kind"] == "update" {
+                let current = renpy::detect(&self.active(id_)?, self.external.as_deref())?
+                    .context("Current game is not supported")?;
+                replacement_matches(&current, &d)?;
+            }
             let digest = tree(bundle(&path), None)?;
             ensure!(self.db.execute("UPDATE managed SET status='ready',destination=?,digest=? WHERE id=? AND status='staging'",params![path_text(&path)?,digest,op])?==1,"Operation abandoned");
             let _ = staging.keep();
@@ -250,6 +415,10 @@ impl Library {
         };
         let result = work();
         if result.is_err() {
+            // A failed attempt may have created its empty container before staging.
+            if container_created {
+                let _ = fs::remove_dir(&dest);
+            }
             self.db.execute(
                 "UPDATE managed SET status='failed' WHERE id=? AND status='staging'",
                 [op],
@@ -279,7 +448,7 @@ impl Library {
             }
         }
         if any {
-            self.backup(i)
+            self.backup_preoperation(i)
         } else {
             Ok(json!({"files":0,"coverage":d.coverage}))
         }
@@ -334,11 +503,12 @@ impl Library {
         Self::observe(db, i, d)
     }
     pub(super) fn review(&self, op: &str) -> Result<Value> {
-        let (i, old, new, status): (String, String, String, String) = self.db.query_row(
-            "SELECT installation,original,destination,status FROM managed WHERE id=?",
-            [op],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )?;
+        let (i, old, new, status, kind): (String, String, String, String, String) =
+            self.db.query_row(
+                "SELECT installation,original,destination,status,kind FROM managed WHERE id=?",
+                [op],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?;
         ensure!(
             status == "ready" || status == "active",
             "Only ready or active operations can be reviewed"
@@ -354,6 +524,20 @@ impl Library {
         );
         let d = renpy::detect(&directory(Path::new(&to))?, self.external.as_deref())?
             .context("Release unavailable")?;
+        let can_activate = if kind == "update" && status == "ready" {
+            let current = renpy::detect(Path::new(&from), self.external.as_deref())?
+                .context("Current game is not supported")?;
+            replacement_matches(&current, &d)?
+        } else {
+            true
+        };
+        let current = bundle(Path::new(&from));
+        let previous_bytes = storage_review::size(current)?;
+        let previous_digest = if kind == "update" && status == "ready" && can_activate {
+            Some(tree(current, None)?)
+        } else {
+            None
+        };
         let current=self.strings("SELECT path FROM save_location WHERE installation=?1 UNION SELECT path FROM manual_save WHERE installation=?1",[&i])?;
         let migration:Vec<_>=current.iter().map(|s|{
             let source=Path::new(s);
@@ -365,8 +549,52 @@ impl Library {
             json!({"source":source,"destination":target,"shared":shared,"persistentConflict":persistent_conflict})
         }).collect();
         Ok(
-            json!({"title":d.title,"version":d.version,"from":from,"to":to,"mapping":migration,"currentSaves":current,"proposedSaves":d.saves,"coverage":d.coverage,"saveNamespace":d.namespace,"migration":"Compare the save locations. If they differ, use snapshot preview and a separate recovery copy. Confirm version compatibility before applying any files."}),
+            json!({"title":d.title,"version":d.version,"canActivate":can_activate,"previousBytes":previous_bytes,"previousDigest":previous_digest,"from":from,"to":to,"mapping":migration,"currentSaves":current,"proposedSaves":d.saves,"coverage":d.coverage,"saveNamespace":d.namespace,"migration":"Compare the save locations. If they differ, use snapshot preview and a separate recovery copy. Confirm version compatibility before applying any files."}),
         )
+    }
+    pub(super) fn activate_reviewed(
+        &self,
+        operation: &str,
+        discard: Option<&str>,
+        expected: Option<&str>,
+    ) -> Result<Value> {
+        let Some(approval) = discard else {
+            return self.switch(operation, false);
+        };
+        ensure!(
+            approval == "PERMANENTLY DELETE",
+            "Approve permanent deletion of the previous installation"
+        );
+        let (installation, original, kind, status): (String, String, String, String) =
+            self.db.query_row(
+                "SELECT installation,original,kind,status FROM managed WHERE id=?",
+                [operation],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+        let path = Path::new(&original);
+        ensure!(
+            kind == "update" && status == "ready" && expected.is_some(),
+            "Review the previous game before choosing save-only activation"
+        );
+        let previous = tree(bundle(path), None)?;
+        ensure!(
+            expected == Some(&previous),
+            "The previous installation changed. Preview it again."
+        );
+        let mut result = self.switch(operation, false)?;
+        result["previous"] = match self.discard_activated_previous(
+            &installation,
+            path,
+            &previous,
+            approval,
+            result["backup"]["snapshot"].as_str(),
+        ) {
+            Ok(state) => state,
+            Err(error) => {
+                json!({"state":"retained","removedBytes":0,"message":error.to_string()})
+            }
+        };
+        Ok(result)
     }
     pub(super) fn review_cleanup(&self, op: &str, reveal: bool) -> Result<Value> {
         let (i,old,new,original_digest,staged_digest):(String,String,String,String,String)=self.db.query_row("SELECT installation,original,destination,prior_digest,digest FROM managed WHERE id=? AND kind='move' AND status='active'",[op],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
@@ -426,13 +654,12 @@ impl Library {
             ensure!(status == "ready", "Operation is not staged");
             (&original, &dest, digest.as_str())
         };
-        self.reconcile_observers()?;
-        let open:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM session WHERE installation=? AND state IN ('observing','observer lost','launcher ended; game exit unknown'))",[&i],|r|r.get(0))?;
-        ensure!(
-            !open,
-            "Wait for the session to end, or confirm an unobserved exit after closing the game"
-        );
         let active = self.active(&i)?;
+        let media: String =
+            tx.query_row("SELECT media_id FROM installation WHERE id=?", [&i], |r| {
+                r.get(0)
+            })?;
+        self.check_closed(&media, bundle(&active))?;
         ensure!(
             active == Path::new(old),
             "Installation changed since preview"
@@ -449,9 +676,17 @@ impl Library {
                 "Source changed after staging; stage a fresh move"
             );
         }
-        let backup = self.protect(&i)?;
         let d = renpy::detect(&path, self.external.as_deref())?
             .context("Release is no longer recognized")?;
+        if kind == "update" && !rollback {
+            let current = renpy::detect(&active, self.external.as_deref())?
+                .context("Current game is not supported")?;
+            ensure!(
+                replacement_matches(&current, &d)?,
+                "An authored title is required before activating this replacement"
+            );
+        }
+        let backup = self.protect(&i)?;
         let root = self
             .strings("SELECT path FROM root", [])?
             .into_iter()
@@ -480,7 +715,8 @@ impl Library {
             ],
         )?;
         tx.commit()?;
-        Ok(json!({"installation":i,"path":path,"backup":backup}))
+        let retention = self.rotate_preoperation(&backup);
+        Ok(json!({"installation":i,"path":path,"backup":backup,"retention":retention}))
     }
     pub(super) fn reassociate(&self, i: &str, found: &str) -> Result<Value> {
         let tx = rusqlite::Transaction::new_unchecked(

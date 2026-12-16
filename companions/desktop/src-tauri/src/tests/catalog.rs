@@ -5,6 +5,154 @@ use std::{
     sync::mpsc,
 };
 static ACCOUNT_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn archived_options_do_not_turn_an_explicit_catalog_id_into_installed_metadata() -> Result<()> {
+    const ENTITY: &str = "c00000000000000000000001";
+    let tmp = tempdir()?;
+    let install = tmp.path().join("AMothersLovePLUS-Part15PLUS-pc");
+    game(&install, "1.0")?;
+    let options = install.join("game/options.rpy");
+    fs::remove_file(&options)?;
+    archived_options(
+        &install.join("game/archive.rpa"),
+        "define config.name = \"A Mother's Love PLUS\"\ndefine config.version = \"Part15PLUS\"\ndefine config.save_directory = \"AMothersLove-1577468877\"\n",
+    )?;
+    let external = tmp.path().join("AppData/RenPy");
+    let exact = external.join("AMothersLove-1577468877");
+    fs::create_dir_all(&exact)?;
+    fs::write(exact.join("1-1.save"), "opaque fixture data")?;
+    fs::write(exact.join("persistent"), "opaque fixture data")?;
+    let mut db = Library::open_with_external(&tmp.path().join("db"), Some(external))?;
+    run(&mut db, json!({"op":"register","path":install}))?;
+    db.scan()?;
+    let before = db.library()?;
+    let i = &before["entries"][0];
+    let m = &before["media"][0];
+    assert_eq!(i["title"], "A Mother's Love PLUS");
+    assert_eq!(i["version"], "Part15PLUS");
+    assert_eq!(i["details"]["versionConfidence"], "verified");
+    assert_eq!(i["details"]["namespaceSource"], "RPA options.rpy");
+    assert_eq!(i["details"]["primarySave"], json!(exact.canonicalize()?));
+    assert_eq!(m["providers"], json!([]));
+    assert_eq!(m["published"], json!([]));
+
+    let id = i["id"].as_str().unwrap();
+    db.db.execute(
+        "UPDATE installation SET title='AMothersLovePLUS' WHERE id=?",
+        [id],
+    )?;
+    db.db.execute("UPDATE media SET title='AMothersLovePLUS' WHERE id=(SELECT media_id FROM installation WHERE id=?)", [id])?;
+    db.db.execute("UPDATE observation SET details=json_set(details,'$.titleSource','launcher stem') WHERE installation=?", [id])?;
+    db.scan()?;
+    let retained = db.library()?;
+    assert_eq!(retained["entries"][0]["id"], i["id"]);
+    assert_eq!(retained["media"][0]["id"], m["id"]);
+    assert_eq!(retained["media"][0]["title"], "A Mother's Love PLUS");
+
+    // The authorized exact ID is supplied by the fixture catalog after review.
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let fixture = std::thread::spawn(move || -> Result<()> {
+        for response in ["full", "unavailable", "sparse"] {
+            let (mut stream, _) = listener.accept()?;
+            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let mut request = String::new();
+            let mut reader = BufReader::new(&mut stream);
+            reader.read_line(&mut request)?;
+            assert_eq!(
+                request.trim(),
+                format!("GET /api/catalog/games/{ENTITY} HTTP/1.1")
+            );
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line)?;
+                if line.trim().is_empty() {
+                    break;
+                }
+            }
+            if response == "unavailable" {
+                write!(stream, "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")?;
+                continue;
+            }
+            let mut metadata = json!({"id":ENTITY,"mediaType":"GAME",
+                "title":{"userPreferred":"A Mother's Love"},
+                "externalRefs":[{"domain":"GAME","provider":"F95","externalId":"25146"}],
+                "sources":[{"source":"F95","externalId":"25146","stale":false,"metadata":{"currentVersion":"Part 16"}}]});
+            if response == "sparse" {
+                metadata["externalRefs"] = json!([]);
+                metadata["sources"] = json!([]);
+            }
+            let body = metadata.to_string();
+            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len())?;
+        }
+        Ok(())
+    });
+    run(
+        &mut db,
+        json!({"op":"catalog_link","origin":origin,"entity":ENTITY,"media":m["id"]}),
+    )?;
+    let linked = db.library()?;
+    assert_eq!(linked["entries"][0]["version"], "Part15PLUS");
+    assert_eq!(linked["media"][0]["published"][0]["version"], "Part 16");
+    assert_eq!(
+        linked["media"][0]["catalog"]["metadata"]["title"]["userPreferred"],
+        "A Mother's Love"
+    );
+    assert_eq!(
+        db.strings(
+            "SELECT external_id FROM provider_ref WHERE provider='F95'",
+            []
+        )?,
+        ["25146"]
+    );
+    assert!(metadata::compare("Part15PLUS", "Part 16").is_none());
+    assert_eq!(db.localgen_preview(&origin, false)?["ready"], 1);
+    assert!(run(&mut db, json!({"op":"catalog_refresh","media":m["id"]})).is_err());
+    assert_eq!(db.library()?["media"][0]["published"], linked["media"][0]["published"]);
+    run(&mut db, json!({"op":"catalog_refresh","media":m["id"]}))?;
+    fixture.join().unwrap()?;
+    let retained_release = &db.library()?["media"][0]["published"][0];
+    assert_eq!(retained_release["version"], "Part 16");
+    assert_eq!(retained_release["stale"], 1);
+    assert_eq!(db.localgen_preview(&origin, false)?["ready"], 0);
+    assert_eq!(
+        db.strings(
+            "SELECT external_id FROM provider_ref WHERE provider='F95'",
+            []
+        )?,
+        ["25146"]
+    );
+
+    let manual = tmp.path().join("manual");
+    fs::create_dir(&manual)?;
+    run(
+        &mut db,
+        json!({"op":"add_save","installation":i["id"],"path":manual}),
+    )?;
+    run(
+        &mut db,
+        json!({"op":"configure","installation":i["id"],"version":"User supplied version","title":"My title"}),
+    )?;
+    db.scan()?;
+    let rescanned = db.library()?;
+    let after = &rescanned["entries"][0];
+    assert_eq!(after["id"], i["id"]);
+    assert_eq!(after["path"], i["path"]);
+    assert_eq!(after["title"], "My title");
+    assert_eq!(after["version"], "User supplied version");
+    assert_eq!(after["manual"], json!([manual.canonicalize()?]));
+    assert_eq!(after["details"]["primarySave"], i["details"]["primarySave"]);
+
+    fs::write(
+        &options,
+        "define config.version = '1.2'\ndefine config.save_directory = None\n",
+    )?;
+    let loose = renpy::detect_with_env(&install, None, None)?.unwrap();
+    assert_eq!(loose.version.as_deref(), Some("1.2"));
+    assert!(loose.namespace.is_none());
+    Ok(())
+}
 #[test]
 fn catalog_roundtrip_preserves_provider_units_and_local_state() -> Result<()> {
     let _guard = ACCOUNT_TEST.lock().unwrap();

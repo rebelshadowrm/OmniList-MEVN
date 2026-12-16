@@ -9,6 +9,46 @@ pub struct StaticMetadata {
     pub about: Option<String>,
     pub conflict: bool,
     pub dynamic: bool,
+    pub save_directories: BTreeSet<Option<String>>,
+    pub custom_save: bool,
+    pub(super) identity_names: BTreeSet<String>,
+    pub(super) window_titles: BTreeSet<String>,
+    pub(super) build_names: BTreeSet<String>,
+    pub(super) creators: BTreeSet<String>,
+}
+
+impl StaticMetadata {
+    pub(super) fn observe_save_config(&mut self, line: &str) {
+        let Some((lhs, rhs)) = line.split_once('=') else {
+            return;
+        };
+        match lhs.trim() {
+            "define config.save_directory" if !line.starts_with(char::is_whitespace) => {
+                if rhs
+                    .split('#')
+                    .next()
+                    .is_some_and(|value| value.trim() == "None")
+                {
+                    self.save_directories.insert(None);
+                } else if let Some(value) = declared_literal(line, "define config.save_directory")
+                    .filter(|value| rhs.trim_start().starts_with(['\'', '"']) && renpy::leaf(value))
+                {
+                    self.save_directories.insert(Some(value.to_owned()));
+                } else {
+                    self.custom_save = true;
+                }
+            }
+            "config.save_directory"
+            | "define config.save_directory"
+            | "config.savedir"
+            | "define config.savedir"
+            | "$ config.save_directory"
+            | "$ config.savedir" => {
+                self.custom_save = true;
+            }
+            _ => {}
+        }
+    }
 }
 
 pub(super) fn bounded_text(path: &Path, limit: usize) -> Option<String> {
@@ -85,6 +125,10 @@ pub(super) fn packaged_receipt(root: &Path) -> Value {
 }
 
 pub(super) fn declared(source: &str, key: &str) -> Option<String> {
+    declared_literal(source, key).map(|value| value.trim().to_owned())
+}
+
+fn declared_literal<'a>(source: &'a str, key: &str) -> Option<&'a str> {
     if source.starts_with(char::is_whitespace) {
         return None;
     }
@@ -93,16 +137,21 @@ pub(super) fn declared(source: &str, key: &str) -> Option<String> {
         return None;
     }
     let rhs = rhs.trim();
-    let (translated, rhs) = rhs
-        .strip_prefix("_(")
-        .map_or((false, rhs), |v| (true, v.trim_start()));
+    let wrapped = rhs.strip_prefix("_(").or_else(|| {
+        if key == "define config.name" {
+            rhs.strip_prefix('(')
+        } else {
+            None
+        }
+    });
+    let (wrapped, rhs) = wrapped.map_or((false, rhs), |value| (true, value.trim_start()));
     let quote = rhs.chars().next()?;
     if !matches!(quote, '\'' | '"') {
         return None;
     }
     let (value, tail) = rhs[1..].split_once(quote)?;
     let tail = tail.trim_start();
-    let tail = if translated {
+    let tail = if wrapped {
         tail.strip_prefix(')')?.trim_start()
     } else {
         tail
@@ -111,7 +160,7 @@ pub(super) fn declared(source: &str, key: &str) -> Option<String> {
         && value.len() <= 240
         && !value.contains('\\')
         && (tail.is_empty() || tail.starts_with('#')))
-    .then(|| value.trim().to_owned())
+    .then_some(value)
 }
 
 pub(super) fn inside_text(line: &str, delimiter: &mut Option<&'static str>) -> bool {
@@ -182,6 +231,9 @@ pub fn loose(game: &Path) -> StaticMetadata {
         }
         budget -= bytes.len();
         let text = String::from_utf8_lossy(&bytes);
+        if prioritized.iter().any(|name| path.file_name().is_some_and(|value| value == *name)) {
+            metadata.creators.extend(file_identity::credits(&text.replace("\r\n", "\n")));
+        }
         let may_be_truncated = bytes.len() == 128 * 1024 || budget == 0;
         let mut delimiter = None;
         for line in text.trim_start_matches('\u{feff}').split_inclusive('\n') {
@@ -193,6 +245,7 @@ pub fn loose(game: &Path) -> StaticMetadata {
             if inside_text(line, &mut delimiter) {
                 continue;
             }
+            metadata.observe_save_config(line);
             if line.starts_with(char::is_whitespace) {
                 metadata.dynamic |=
                     line.trim_start().starts_with("config.version ") && line.contains('=');
@@ -206,6 +259,12 @@ pub fn loose(game: &Path) -> StaticMetadata {
             if let Some(value) = declared(line, "define config.name") {
                 names.insert(value);
             }
+            if let Some(value) = declared(line, "define config.window_title") {
+                metadata.window_titles.insert(value);
+            }
+            if let Some(value) = declared(line, "define build.name") {
+                metadata.build_names.insert(value);
+            }
             if let Some(value) = declared(line, "define gui.about") {
                 if let Some(value) = about_label(&value) {
                     about.insert(value);
@@ -217,7 +276,8 @@ pub fn loose(game: &Path) -> StaticMetadata {
     metadata.version = (versions.len() == 1 && !metadata.conflict)
         .then(|| versions.pop_first())
         .flatten();
-    metadata.title = (names.len() == 1).then(|| names.pop_first()).flatten();
+    metadata.title = (names.len() == 1).then(|| names.first().unwrap().clone());
+    metadata.identity_names = names;
     metadata.about = (about.len() == 1).then(|| about.pop_first()).flatten();
     metadata
 }
@@ -253,6 +313,26 @@ pub(super) fn product_version(
     launcher: &Path,
     title: Option<&str>,
     stem: Option<&str>,
+) -> Option<String> {
+    resource_version(launcher, title, stem, None)
+}
+
+#[cfg(not(windows))]
+pub(super) fn godot_launcher_version(_: &Path) -> Option<String> {
+    None
+}
+
+#[cfg(windows)]
+pub(super) fn godot_launcher_version(launcher: &Path) -> Option<String> {
+    resource_version(launcher, None, None, Some("godotengine"))
+}
+
+#[cfg(windows)]
+fn resource_version(
+    launcher: &Path,
+    title: Option<&str>,
+    stem: Option<&str>,
+    engine: Option<&str>,
 ) -> Option<String> {
     use std::{os::windows::ffi::OsStrExt, ptr};
     use windows_sys::Win32::Storage::FileSystem::{
@@ -317,7 +397,14 @@ pub(super) fn product_version(
                 .collect::<Vec<_>>();
             String::from_utf16(&chars).ok()
         };
-        if title.is_some() {
+        if let Some(engine) = engine {
+            if ["ProductName", "FileDescription"]
+                .iter()
+                .any(|name| field(name).is_none_or(|s| metadata::identity_key(&s) != engine))
+            {
+                continue;
+            }
+        } else if title.is_some() {
             let Some(name) = field("ProductName").map(|s| metadata::identity_key(&s)) else {
                 continue;
             };

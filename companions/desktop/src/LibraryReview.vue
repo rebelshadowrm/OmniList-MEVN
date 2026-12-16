@@ -4,6 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { action, lastPart, useLibrary } from "./library";
 
 const emit = defineEmits<{ select: [string]; inbox: [] }>();
+const props = defineProps<{ active: boolean }>();
 const db = useLibrary();
 const labels = {
   new_to_library: "New to library",
@@ -72,7 +73,7 @@ watch(() => db.accountGeneration, () => {
   if (!db.busy) inspect();
 });
 
-async function read() {
+async function read(resetPage = true) {
   const account = db.accountGeneration;
   const result = await action<Preview>("library_review", {
     localgen: localgen.value,
@@ -80,8 +81,11 @@ async function read() {
   });
   if (account !== db.accountGeneration) return;
   preview.value = result;
-  page.value = 0;
+  page.value = resetPage ? 0 : Math.min(page.value, Math.max(0, Math.ceil(filtered.value.length / size) - 1));
 }
+watch(() => props.active, (active) => {
+  if (active) void read(false).catch((error) => { db.message = String(error); });
+});
 function inspect() {
   db.run(async () => {
     await read();

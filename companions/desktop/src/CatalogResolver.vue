@@ -15,6 +15,7 @@ type Candidate = { omniListId: string; title?: string; developer?: string };
 const result = ref<{
   state: string;
   omniListId?: string;
+  reference?: { provider: string; externalId: string };
   candidates?: Candidate[];
 }>();
 const preview = ref<{
@@ -36,14 +37,13 @@ function resolve() {
       items: [
         {
           key: "game",
-          ...(title.value.trim() ? { title: title.value.trim() } : {}),
-          ...(developer.value.trim()
-            ? { developer: developer.value.trim() }
-            : {}),
-          ...(provider.value ? { provider: provider.value } : {}),
-          ...(providerId.value.trim()
-            ? { providerId: providerId.value.trim() }
-            : {}),
+          ...(providerId.value.trim() ? {
+            ...(provider.value ? { provider: provider.value } : {}),
+            providerId: providerId.value.trim(),
+          } : {
+            title: title.value.trim(),
+            ...(developer.value.trim() ? { developer: developer.value.trim() } : {}),
+          }),
         },
       ],
     });
@@ -62,8 +62,8 @@ function inspect() {
       canonical_title: canonicalTitle.value.trim(),
       omni_list_id: canonicalId.value,
       provider_aliases:
-        include.value && provider.value && providerId.value.trim()
-          ? [{ provider: provider.value, providerId: providerId.value.trim() }]
+        include.value && result.value?.reference
+          ? [{ provider: result.value.reference.provider, providerId: result.value.reference.externalId }]
           : [],
     });
     return "";
@@ -78,8 +78,8 @@ function inspect() {
       Review the OmniList catalog result before previewing a portable wrapper.
     </p>
     <form class="settings-form" @submit.prevent="resolve">
-      <label>Title <input v-model="title" /></label>
-      <label>Developer <input v-model="developer" /></label>
+      <label v-if="!providerId.trim()">Title <input v-model="title" /></label>
+      <label v-if="!providerId.trim()">Developer (optional) <input v-model="developer" /></label>
       <label
         >Provider
         <select v-model="provider">
@@ -89,7 +89,7 @@ function inspect() {
           <option value="itch">itch.io</option>
         </select>
       </label>
-      <label>Provider ID <input v-model="providerId" /></label>
+      <label>Provider ID or URL <input v-model="providerId" maxlength="2048" /></label>
       <button :disabled="db.busy || !db.account">Resolve identity</button>
     </form>
     <p v-if="result?.state === 'unmatched'">No local catalog match.</p>
@@ -120,7 +120,7 @@ function inspect() {
           required
           @input="preview = undefined"
       /></label>
-      <label v-if="provider && providerId"
+      <label v-if="result?.reference"
         ><input
           type="checkbox"
           v-model="include"

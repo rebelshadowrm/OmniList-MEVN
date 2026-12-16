@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { action, useLibrary, type LinkStatus, type Media } from "./library";
+import { action, useLibrary, type LibraryAction, type LinkStatus, type Media } from "./library";
 import DeviceSignIn from "./DeviceSignIn.vue";
 import AppUpdates from "./AppUpdates.vue";
 import StorageSetup from "./StorageSetup.vue";
@@ -13,7 +13,10 @@ import Reconciliation from "./Reconciliation.vue";
 import "./style.css";
 const db = useLibrary();
 const page = ref("Library"),
+  showAccount = ref(false),
   gameId = ref(""),
+  gameAction = ref<LibraryAction>(),
+  gameInstallation = ref<string>(),
   theme = ref(localStorage.getItem("theme") || "dark");
 const starting = ref(true), restoreFailed = ref(false);
 const updatesDialog = ref<HTMLDialogElement>();
@@ -34,19 +37,74 @@ const navigation = [
   ["Settings", "⚙"],
 ];
 const game = computed(() => db.media.find((m) => m.id === gameId.value));
+const libraryMode = ref(localStorage.getItem("library-view") || "table");
+const browsing = computed(() => page.value === "Library" || page.value === "Review");
+const sidebar = computed(() => browsing.value && libraryMode.value === "sidebar");
+const content = ref<HTMLElement>();
+const detailsPane = ref<HTMLElement>();
+let returnView: { focus: HTMLElement | null; scroll: number; inner: { node: HTMLElement; top: number; left: number }[] } | undefined;
 const reviewCount = computed(
   () => db.media.filter((m) => m.review.length).length,
 );
 function go(view: string) {
+  returnView = undefined;
+  selection.value = [];
   page.value = view;
+  showAccount.value = false;
   gameId.value = "";
 }
-function open(id: string) {
-  gameId.value = id;
+function openAccountLibrary() {
+  go("Library");
+  showAccount.value = true;
+  void db.syncAccount(false);
 }
+function open(id: string, intent?: LibraryAction, installation?: string, control?: HTMLElement) {
+  if (!db.media.some((item) => item.id === id)) return;
+  if ((!gameId.value || sidebar.value) && content.value) {
+    const focus = control ?? document.activeElement;
+    returnView = {
+      focus: focus instanceof HTMLElement && content.value.contains(focus) ? focus : null,
+      scroll: content.value.scrollTop,
+      inner: Array.from(content.value.querySelectorAll<HTMLElement>(".virtual-list, .audit-scroll"))
+        .map((node) => ({ node, top: node.scrollTop, left: node.scrollLeft })),
+    };
+  }
+  gameAction.value = intent;
+  gameInstallation.value = installation;
+  gameId.value = id;
+  void nextTick(() => {
+    const pane = sidebar.value ? detailsPane.value : content.value;
+    if (pane) pane.scrollTop = 0;
+  });
+}
+async function back() {
+  const view = returnView;
+  returnView = undefined;
+  gameId.value = "";
+  await nextTick();
+  if (!view || !content.value || gameId.value) return;
+  const focus = view.focus?.isConnected ? view.focus : content.value.querySelector<HTMLElement>(".page-heading h1");
+  if (focus && focus !== view.focus) focus.tabIndex = -1;
+  focus?.focus({ preventScroll: true });
+  if (sidebar.value) return;
+  content.value.scrollTop = view.scroll;
+  for (const { node, top, left } of view.inner) {
+    if (node.isConnected) {
+      node.scrollTop = top;
+      node.scrollLeft = left;
+    }
+  }
+}
+watch(libraryMode, (mode) => {
+  localStorage.setItem("library-view", mode);
+  if (browsing.value && mode !== "sidebar") {
+    gameId.value = "";
+    returnView = undefined;
+  }
+});
 function bulk(games: Media[]) {
-  selection.value = games;
   go("Storage");
+  selection.value = games;
 }
 watch(
   theme,
@@ -67,7 +125,6 @@ watch(() => db.accountGeneration, async (generation) => {
   go("Library");
   await db.refresh().catch(() => {});
   await db.syncAccount(false);
-  if (db.accountGeneration === generation && db.roots.length) void db.syncAccount(true);
 });
 async function poll() {
   const generation = db.accountGeneration;
@@ -105,7 +162,6 @@ function startScan(path?: string) {
   });
 }
 let timer: number | undefined;
-let accountTimer: number | undefined;
 onMounted(async () => {
   void listen("show-desktop-updates", () => {
     if (!updatesDialog.value?.open) {
@@ -122,11 +178,8 @@ onMounted(async () => {
   }
   if (!db.account) void db.refresh().catch(() => {});
   timer = window.setInterval(poll, 1000);
-  accountTimer = window.setInterval(() => {
-    if (!db.busy && !scan.value.running) void db.syncAccount(false);
-  }, 60_000);
 });
-onUnmounted(() => { window.clearInterval(timer); window.clearInterval(accountTimer); unlistenUpdates?.(); });
+onUnmounted(() => { window.clearInterval(timer); unlistenUpdates?.(); });
 </script>
 <template>
   <dialog ref="updatesDialog" class="desktop-updates-dialog" aria-label="Desktop app updates" @close="updatesOpen = false">
@@ -160,24 +213,37 @@ onUnmounted(() => { window.clearInterval(timer); window.clearInterval(accountTim
       </nav>
       <div class="rail-foot"><span class="presence"></span>{{ db.account }}</div>
     </aside>
-    <main>
-      <MediaPage
-        v-if="game"
-        :key="game.id"
-        :game="game"
-        :origin="db.accountOrigin"
-        @back="gameId = ''"
-        @select="open"
-      />
-      <template v-else-if="page === 'Library' || page === 'Review'">
-        <div v-if="db.account" class="toolbar">
-          <button :disabled="db.syncing || db.busy" @click="db.syncAccount(false, true)">Refresh account library</button>
-        </div>
-        <StorageSetup v-if="page === 'Library' && !db.roots.length" :key="db.accountGeneration" />
+    <main ref="content" :class="{ 'library-workspace': sidebar || page === 'Library' && !game, 'library-split': sidebar }">
+      <div v-if="game || sidebar" ref="detailsPane" class="library-details">
+        <MediaPage
+          v-if="game"
+          :key="[game.id, gameAction, gameInstallation].join(':')"
+          :game="game"
+          :origin="db.accountOrigin"
+          :intent="gameAction"
+          :installation="gameInstallation"
+          :in-sidebar="sidebar"
+          @back="back"
+          @select="open"
+        />
+        <p v-else class="library-details-placeholder">Select a game to open its details.</p>
+      </div>
+      <template v-if="browsing">
         <LibraryBrowser
+          :key="db.accountGeneration"
+          v-show="sidebar || !game"
+          v-model:mode="libraryMode"
           :review="page === 'Review'"
-          @select="(m) => open(m.id)"
+          :account-only="showAccount"
+          :opened-title="sidebar ? game?.id : undefined"
+          @select="(m, intent) => open(m.id, intent)"
         >
+          <template #account>
+            <button :disabled="db.syncing || db.busy" @click="db.syncAccount(false, true)">Refresh account library</button>
+          </template>
+          <template v-if="page === 'Library' && !db.roots.length" #setup>
+            <StorageSetup :key="db.accountGeneration" />
+          </template>
           <template #bulk="{ selected }"
             ><button :disabled="!selected.length" @click="bulk(selected)">
               Move selected…
@@ -185,10 +251,12 @@ onUnmounted(() => { window.clearInterval(timer); window.clearInterval(accountTim
           >
         </LibraryBrowser>
       </template>
-      <Cleanup v-else-if="page === 'Cleanup'" />
-      <Reconciliation v-else-if="page === 'Reconcile'" @select="open" />
+      <Cleanup v-else-if="page === 'Cleanup'" v-show="!game" />
+      <Reconciliation v-else-if="page === 'Reconcile'" :key="db.accountGeneration" v-show="!game" :active="!game"
+        @select="open" @account="openAccountLibrary" />
       <Workspace
         v-else
+        v-show="!game"
         :view="page"
         :theme="theme"
         :selection="selection"

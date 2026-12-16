@@ -97,6 +97,13 @@ pub(super) fn authenticated(
     account: &mut Account,
     send: impl Fn(&Client, &Account) -> Result<Response>,
 ) -> Result<Value> {
+    body(authenticated_response(client, account, send)?)
+}
+pub(super) fn authenticated_response(
+    client: &Client,
+    account: &mut Account,
+    send: impl Fn(&Client, &Account) -> Result<Response>,
+) -> Result<Response> {
     let mut response = send(client, account)?;
     if matches!(
         response.status(),
@@ -104,7 +111,7 @@ pub(super) fn authenticated(
     ) {
         if account.device.is_some() {
             device_link::renew(client, account)?;
-            return body(send(client, account)?);
+            return send(client, account);
         }
         let refreshed = body(
             client
@@ -118,7 +125,11 @@ pub(super) fn authenticated(
             .to_owned();
         response = send(client, account)?;
     }
-    body(response)
+    Ok(response)
+}
+pub(super) fn saved_work(client: &Client, account: &Account) -> Result<Value> {
+    let result = body(client.get(account.origin.join("api/companion/v1/capabilities")?).send()?)?;
+    Ok(result.get("savedWork").filter(|v| v["revision"] == 1).cloned().unwrap_or_default())
 }
 pub fn search(server: &str, query: &str) -> Result<Value> {
     let query = query.trim();
@@ -127,7 +138,7 @@ pub fn search(server: &str, query: &str) -> Result<Value> {
         "Enter a title of 1 to 200 bytes"
     );
     let url = origin(server)?.join("api/catalog/games/search")?;
-    body(
+    let result = body(
         client()?
             .get(url)
             .query(&[
@@ -136,7 +147,20 @@ pub fn search(server: &str, query: &str) -> Result<Value> {
                 ("includeAdult", "true"),
             ])
             .send()?,
-    )
+    )?;
+    let candidates = result["results"]
+        .as_array()
+        .context("OmniList returned an invalid catalog search response")?;
+    ensure!(
+        candidates.iter().all(|candidate| {
+            candidate["id"].as_str().is_some_and(|id| entity_id(id).is_ok())
+                && candidate["title"]["userPreferred"]
+                    .as_str()
+                    .is_some_and(|title| !title.trim().is_empty())
+        }),
+        "OmniList returned an invalid catalog candidate"
+    );
+    Ok(result)
 }
 pub fn connect(server: &str, email: String, password: String) -> Result<Value> {
     let mut current = ACCOUNT.lock().unwrap();
@@ -208,15 +232,26 @@ pub(super) fn game_reference<'a>(
 pub(super) fn game_references(
     metadata: &Value,
 ) -> std::collections::BTreeSet<(&'static str, &str)> {
-    let refs = metadata["externalRefs"].as_array().into_iter().flatten();
     let sources = metadata["sources"].as_array().into_iter().flatten();
-    refs.filter(|row| row["domain"] == "GAME")
-        .filter_map(|row| game_reference(row["provider"].as_str()?, row["externalId"].as_str()?))
+    stored_game_references(metadata)
+        .into_iter()
         .chain(
             sources.filter_map(|row| {
                 game_reference(row["source"].as_str()?, row["externalId"].as_str()?)
             }),
         )
+        .collect()
+}
+
+pub(super) fn stored_game_references(
+    metadata: &Value,
+) -> std::collections::BTreeSet<(&'static str, &str)> {
+    metadata["externalRefs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["domain"] == "GAME")
+        .filter_map(|row| game_reference(row["provider"].as_str()?, row["externalId"].as_str()?))
         .collect()
 }
 
@@ -235,18 +270,99 @@ pub(super) fn game_detail(server: &Url, entity: &str, reviewed: bool) -> Result<
 }
 
 impl Library {
+    pub(super) fn catalog_search(
+        &self,
+        server: &str,
+        query: &str,
+        media: Option<&str>,
+    ) -> Result<Value> {
+        let query = query.trim();
+        let exact = search(server, query)?;
+        let Some(media) = media.filter(|_| {
+            exact["more"] == false && exact["results"].as_array().is_some_and(Vec::is_empty)
+        }) else {
+            return Ok(exact);
+        };
+        let compact_launcher = query.bytes().all(|byte| byte.is_ascii_alphabetic());
+        let underscored_launcher = query.contains('_')
+            && query
+                .split('_')
+                .all(|word| !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_alphabetic()));
+        let title_source: Option<String> = self
+            .db
+            .query_row(
+                "SELECT json_extract(o.details,'$.titleSource')
+                FROM media m JOIN installation i ON i.media_id=m.id
+                JOIN observation o ON o.installation=i.id
+                WHERE m.id=?1 AND m.title=?2 AND i.title=?2 AND i.available=1
+                  AND (json_extract(o.details,'$.titleSource')='Unity app.info'
+                       OR (?3 AND json_extract(o.details,'$.engine')='Ren''Py'
+                              AND json_extract(o.details,'$.titleSource')='launcher stem'))
+                  AND (SELECT count(*) FROM installation WHERE media_id=m.id)=1
+                  AND NOT EXISTS(SELECT 1 FROM embedded_copy WHERE installation=i.id)
+                  AND NOT EXISTS(SELECT 1 FROM removed_installation WHERE installation=i.id)
+                  AND NOT EXISTS(SELECT 1 FROM catalog_cache WHERE media=m.id)",
+                params![media, query, compact_launcher || underscored_launcher],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(title_source) = title_source else {
+            return Ok(exact);
+        };
+        // A Ren'Py launcher can use underscores as word separators. Preserve
+        // all words and leave any results for review.
+        let spaced = if title_source == "launcher stem" && underscored_launcher {
+            query.replace('_', " ")
+        } else {
+            let mut spaced = String::with_capacity(query.len());
+            let mut previous_lower = false;
+            for ch in query.chars() {
+                if previous_lower && ch.is_ascii_uppercase() {
+                    spaced.push(' ');
+                }
+                spaced.push(ch);
+                previous_lower = ch.is_ascii_lowercase();
+            }
+            spaced
+        };
+        if spaced == query || spaced.len() > 200 {
+            return Ok(exact);
+        }
+        let mut result = search(server, &spaced)?;
+        result["variantQuery"] = json!(spaced);
+        Ok(result)
+    }
+
     pub(super) fn catalog_link(
         &mut self,
         server: &str,
         media: &str,
         entity: &str,
     ) -> Result<Value> {
+        self.cache_catalog_game(server, media, entity, false)
+    }
+    fn cache_catalog_game(
+        &mut self,
+        server: &str,
+        media: &str,
+        entity: &str,
+        retain_release_history: bool,
+    ) -> Result<Value> {
         let server = origin(server)?;
         let metadata = game_detail(&server, entity, false)?;
+        self.cache_catalog_response(&server, media, entity, &metadata, retain_release_history)?;
+        Ok(metadata)
+    }
+
+    pub(super) fn cache_catalog_response(&mut self, server: &Url, media: &str, entity: &str, metadata: &Value, retain_release_history: bool) -> Result<()> {
         let tx = self.db.transaction()?;
-        tx.execute("DELETE FROM provider_ref WHERE media_id=? AND domain='GAME' AND provider IN ('F95','VNDB')",[media])?;
-        tx.execute("DELETE FROM published_release WHERE media=?", [media])?;
-        for (provider, id) in game_references(&metadata) {
+        if retain_release_history {
+            // A sparse catalog response cannot establish that a known release disappeared.
+            tx.execute("UPDATE published_release SET stale=1 WHERE media=?", [media])?;
+        } else {
+            tx.execute("DELETE FROM published_release WHERE media=?", [media])?;
+        }
+        for (provider, id) in game_references(metadata) {
             let existing: Option<String> = tx.query_row("SELECT media_id FROM provider_ref WHERE domain='GAME' AND provider=? AND external_id=?",params![provider,id],|r|r.get(0)).optional()?;
             ensure!(existing.is_none_or(|owner| owner == media), "Provider identity is already linked to a different game. Reconcile those games first.");
             tx.execute(
@@ -277,7 +393,7 @@ impl Library {
         }
         tx.execute("INSERT INTO catalog_cache(media,origin,entity,metadata) VALUES(?,?,?,?) ON CONFLICT(media) DO UPDATE SET origin=excluded.origin,entity=excluded.entity,metadata=excluded.metadata,refreshed=CURRENT_TIMESTAMP",params![media,server.as_str(),entity,metadata.to_string()])?;
         tx.commit()?;
-        Ok(metadata)
+        Ok(())
     }
     pub(super) fn follow_source(
         &mut self,
@@ -370,7 +486,7 @@ impl Library {
             [media],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        self.catalog_link(&server, media, &entity)
+        self.cache_catalog_game(&server, media, &entity, true)
     }
     pub(super) fn account(&mut self, media: &str, push: Option<Option<f64>>) -> Result<Value> {
         let (server, entity): (String, String) = self.db.query_row(

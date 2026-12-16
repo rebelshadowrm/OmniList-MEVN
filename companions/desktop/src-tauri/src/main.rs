@@ -6,12 +6,14 @@ use std::{
 };
 
 mod app_update;
+mod f95_job;
 
 struct Storage {
     home: PathBuf,
     smoke: bool,
     operations: tauri::async_runtime::RwLock<()>,
     startup_checked: AtomicBool,
+    f95: f95_job::Jobs,
     #[cfg(all(windows, feature = "updater-pilot"))]
     updater_fixture: bool,
 }
@@ -28,6 +30,19 @@ fn open_device_verification(
     if storage.updater_fixture && url.starts_with("http://127.0.0.1:") {
         return Ok(Some(url));
     }
+    open_public_url(&url)?;
+    Ok(None)
+}
+
+#[tauri::command]
+fn f95_open_thread(id: String) -> Result<(), String> {
+    if !omnilist_desktop::f95_discovery::public_thread(&id) {
+        return Err("Invalid F95 thread number".into());
+    }
+    open_public_url(&format!("https://f95zone.to/threads/{id}/"))
+}
+
+fn open_public_url(url: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
         use std::ptr::null;
@@ -62,7 +77,7 @@ fn open_device_verification(
             .spawn()
             .map_err(|_| "Could not open the OmniList website in your browser")?;
     }
-    Ok(None)
+    Ok(())
 }
 
 #[tauri::command]
@@ -170,6 +185,7 @@ fn main() {
             smoke,
             operations: Default::default(),
             startup_checked: AtomicBool::new(false),
+            f95: Default::default(),
             #[cfg(all(windows, feature = "updater-pilot"))]
             updater_fixture: updater.fixture(),
         })
@@ -179,7 +195,12 @@ fn main() {
             library_action,
             website_origin,
             open_device_verification,
+            f95_open_thread,
+            f95_job::f95_start,
+            f95_job::f95_stop,
+            f95_job::f95_status,
             app_update::app_update_status,
+            app_update::set_app_update_channel,
             app_update::check_app_update,
             app_update::download_app_update,
             app_update::install_app_update

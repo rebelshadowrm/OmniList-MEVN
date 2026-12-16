@@ -1,7 +1,7 @@
 use anyhow::{ensure, Context, Result};
 use std::{
     fs,
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Cursor, Read},
     path::{Component, Path, PathBuf},
 };
 
@@ -33,6 +33,44 @@ pub fn directory(p: &Path) -> Result<PathBuf> {
 pub fn path_text(p: &Path) -> Result<&str> {
     p.to_str().context("Unsupported non-Unicode path")
 }
+pub(super) fn display_fallback(name: &str) -> &str {
+    let trimmed = name.trim_start_matches('_').trim_start();
+    if trimmed.is_empty() {
+        name
+    } else {
+        trimmed
+    }
+}
+pub(super) fn manifest_title<'a>(name: &'a str, version: &str) -> &'a str {
+    let version = version.strip_prefix(['v', 'V']).unwrap_or(version);
+    let Some((prefix, tail)) = name.rsplit_once(char::is_whitespace) else {
+        return name;
+    };
+    let title = if tail
+        .strip_prefix(['v', 'V'])
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(version))
+    {
+        prefix.trim_end()
+    } else if tail.eq_ignore_ascii_case(version) {
+        let Some((title, marker)) = prefix.trim_end().rsplit_once(char::is_whitespace) else {
+            return name;
+        };
+        if !marker.eq_ignore_ascii_case("version") {
+            return name;
+        }
+        title.trim_end()
+    } else {
+        return name;
+    };
+    if !title.is_empty()
+        && super::metadata::package(name)
+            .is_some_and(|(_, parsed)| parsed.eq_ignore_ascii_case(version))
+    {
+        title
+    } else {
+        name
+    }
+}
 pub fn leaf(s: &str) -> bool {
     !s.is_empty()
         && !s.contains(['/', '\\', ':', '\0'])
@@ -45,6 +83,13 @@ fn literal(line: &str, key: &str) -> Option<String> {
     if lhs.trim() != format!("define config.{key}") {
         return None;
     }
+    if key == "name" && rhs.trim_start().starts_with('(') {
+        return super::version_audit::declared(line.trim_start(), "define config.name");
+    }
+    literal_expression(rhs)
+}
+
+pub(super) fn literal_expression(rhs: &str) -> Option<String> {
     let mut rhs = rhs.trim();
     if let Some(inner) = rhs.strip_prefix("_(").and_then(|x| x.strip_suffix(')')) {
         rhs = inner.trim()
@@ -54,7 +99,66 @@ fn literal(line: &str, key: &str) -> Option<String> {
         return None;
     }
     let s = rhs.strip_prefix(q)?.strip_suffix(q)?;
-    (!s.is_empty() && !s.contains([q, '\\']) && s.len() < 256).then(|| s.to_owned())
+    (!s.trim().is_empty() && !s.contains([q, '\\']) && s.len() < 256).then(|| s.to_owned())
+}
+
+fn compiled_title_is_incomplete(title: &str, launcher: Option<&str>) -> bool {
+    let title = title.trim_end();
+    let Some(prefix) = title
+        .strip_suffix("...")
+        .or_else(|| title.strip_suffix('…'))
+    else {
+        return false;
+    };
+    let prefix = super::metadata::identity_key(prefix);
+    prefix.is_empty()
+        || launcher.is_some_and(|name| {
+            let name = super::metadata::identity_key(name);
+            name.len() > prefix.len() && name.starts_with(&prefix)
+        })
+}
+
+fn preserves_search_edition(title: &str, local: &str) -> bool {
+    static EDITION: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let edition = EDITION.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)(?:remaster(?:ed)?|remake|demo|beta|preview|extras|(?:chapter|episode|season|part)[-_ .]*\d+(?:[.-]\d+)*|prologue|epilogue)(?:$|[^\p{L}\p{N}])",
+        )
+        .unwrap()
+    });
+    let markers: Vec<_> = edition
+        .find_iter(title)
+        .map(|m| super::metadata::identity_key(m.as_str()))
+        .collect();
+    edition
+        .find_iter(local)
+        .all(|m| markers.contains(&super::metadata::identity_key(m.as_str())))
+}
+
+#[cfg(test)]
+#[test]
+fn compiled_ellipsis_only_loses_to_a_more_specific_launcher() {
+    assert!(compiled_title_is_incomplete(
+        "Voyage of...",
+        Some("VoyageOfNora")
+    ));
+    assert!(compiled_title_is_incomplete(
+        "Voyage of…  ",
+        Some("VoyageOfNora")
+    ));
+    assert!(compiled_title_is_incomplete("…", None));
+    assert!(!compiled_title_is_incomplete(
+        "Voyage of…",
+        Some("VoyageOf")
+    ));
+    assert!(!compiled_title_is_incomplete(
+        "Voyage of…",
+        Some("IslandDemo")
+    ));
+    assert!(!compiled_title_is_incomplete(
+        "Voyage of Nora",
+        Some("VoyageOfNoraPublic")
+    ));
 }
 #[derive(serde::Serialize)]
 pub struct SaveEvidence {
@@ -63,16 +167,21 @@ pub struct SaveEvidence {
     pub provenance: &'static str,
     pub persistent: bool,
     pub slots: usize,
+    pub state: &'static str,
 }
 pub struct Detection {
     pub engine: &'static str,
     pub title: String,
+    pub catalog_title_hint: Option<String>,
+    pub(super) file_identity: super::file_identity::FileIdentity,
     pub version: Option<String>,
     pub launcher: Option<PathBuf>,
     pub expected_save: Option<PathBuf>,
+    pub primary_save: Option<PathBuf>,
     pub play_candidate: Option<PathBuf>,
     pub fingerprint: Option<String>,
     pub namespace: Option<String>,
+    pub namespace_source: Option<&'static str>,
     pub version_evidence: Vec<serde_json::Value>,
     pub version_source: &'static str,
     pub version_confidence: &'static str,
@@ -113,6 +222,37 @@ fn signature(game: &Path) -> Result<Option<String>> {
     }
     Ok(None)
 }
+
+fn renpy_bootstrap_script(path: &Path) -> bool {
+    super::version_audit::bounded_text(path, 64 * 1024).is_some_and(|script| {
+        script
+            .lines()
+            .any(|line| line.trim_start().starts_with("renpy.bootstrap.bootstrap("))
+    })
+}
+
+#[cfg(windows)]
+fn windows_x86_launcher(root: &Path, path: &Path) -> bool {
+    const I386: u16 = 0x014c;
+    let Some(stem) = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| stem.strip_suffix("-32"))
+    else {
+        return false;
+    };
+    leaf(stem)
+        && super::engines::pe_machine(path) == Some(I386)
+        && renpy_bootstrap_script(&root.join(format!("{stem}.py")))
+        && ["lib/windows-i686", "lib/py2-windows-i686"]
+            .into_iter()
+            .any(|path| {
+                ["python.exe", "pythonw.exe"].into_iter().any(|name| {
+                    super::engines::pe_machine(&root.join(path).join(name)) == Some(I386)
+                })
+            })
+}
+
 pub fn embedded_parent(path: &Path, detected: &Detection) -> Option<PathBuf> {
     if !path.ends_with("Contents/Resources/autorun") {
         return None;
@@ -159,6 +299,55 @@ pub fn detect(p: &Path, external: Option<&Path>) -> Result<Option<Detection>> {
     let env = std::env::var_os("RENPY_PATH_TO_SAVES").map(PathBuf::from);
     detect_with_env(p, external, env.as_deref())
 }
+fn nested_scripts_have_entry_point(root: &Path, game: &Path) -> Result<bool> {
+    // Accept the conventional script folders only with a distribution entry point.
+    // Saves, translations, and a runtime copied beside independent packages are not enough.
+    let mut has_scripts = false;
+    for entry in fs::read_dir(game)?.filter_map(Result::ok) {
+        let name = entry.file_name();
+        if !(name.eq_ignore_ascii_case("script") || name.eq_ignore_ascii_case("scripts")) {
+            continue;
+        }
+        let path = entry.path();
+        if !path.is_dir() || ordinary(&path).is_err() {
+            continue;
+        }
+        has_scripts = walkdir::WalkDir::new(path)
+            .min_depth(1)
+            .max_depth(3)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|entry| {
+                !entry.file_type().is_dir()
+                    || (!["tl", "saves", "cache"]
+                        .iter()
+                        .any(|name| entry.file_name().eq_ignore_ascii_case(name))
+                        && ordinary(entry.path()).is_ok())
+            })
+            .take(4096)
+            .filter_map(Result::ok)
+            .any(|file| {
+                let path = file.path();
+                path.extension().is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("rpy") || ext.eq_ignore_ascii_case("rpyc")
+                }) && file.file_type().is_file()
+                    && ordinary(path).is_ok()
+            });
+        if has_scripts {
+            break;
+        }
+    }
+    Ok(has_scripts
+        && fs::read_dir(root)?
+            .take(128)
+            .filter_map(Result::ok)
+            .any(|entry| {
+                let path = entry.path();
+                path.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("py"))
+                    && renpy_bootstrap_script(&path)
+            }))
+}
 pub(super) fn detect_with_env(
     p: &Path,
     external: Option<&Path>,
@@ -183,8 +372,7 @@ pub(super) fn detect_with_env(
     }) {
         return Ok(None);
     }
-    // A runtime and a save folder can sit in an organizing directory. Require
-    // direct game content so its independently packaged children are still scanned.
+    // A runtime and a save folder can sit in an organizing directory. Require game content.
     if !fs::read_dir(&game)?.filter_map(Result::ok).any(|item| {
         let path = item.path();
         matches!(
@@ -192,7 +380,8 @@ pub(super) fn detect_with_env(
             Some("rpy" | "rpyc" | "rpa")
         ) && item.file_type().is_ok_and(|ty| ty.is_file())
             && ordinary(&path).is_ok()
-    }) {
+    }) && !nested_scripts_have_entry_point(p, &game)?
+    {
         return Ok(None);
     }
     let mut title = None;
@@ -200,36 +389,45 @@ pub(super) fn detect_with_env(
     let mut dynamic_version = false;
     let mut template_version = false;
     let mut explicit_version = false;
-    let mut save = None;
-    let mut custom_savedir = false;
-    let mut local_only = false;
     let options = game.join("options.rpy");
-    if options.is_file() {
+    let mut packed_save = super::version_audit::StaticMetadata::default();
+    let packed_options = fs::symlink_metadata(&options)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        .then(|| super::renpy_archive::options(&game))
+        .flatten();
+    let source: Option<Box<dyn BufRead>> = if options.is_file() {
         ordinary(&options)?;
+        Some(Box::new(BufReader::new(
+            fs::File::open(options)?.take(512 * 1024),
+        )))
+    } else {
+        packed_options
+            .as_ref()
+            .and_then(|options| options.source.as_deref())
+            .map(|source| Box::new(Cursor::new(source.as_bytes())) as Box<dyn BufRead>)
+    };
+    let packed = packed_options
+        .as_ref()
+        .is_some_and(|options| options.source.is_some());
+    if let Some(source) = source {
         let mut delimiter = None;
         let mut template_comment = false;
-        for line in BufReader::new(fs::File::open(options)?.take(512 * 1024))
-            .lines()
-            .map_while(Result::ok)
-        {
+        for line in source.lines().map_while(Result::ok) {
+            let line = line.trim_start_matches('\u{feff}');
             let below_template_comment = template_comment;
             if !line.trim().is_empty() {
                 template_comment =
                     delimiter.is_none() && line.trim() == "## The version of the game.";
             }
-            if super::version_audit::inside_text(&line, &mut delimiter) {
+            if super::version_audit::inside_text(line, &mut delimiter) {
                 continue;
             }
-            if let Some((lhs, rhs)) = line.split_once('=') {
-                custom_savedir |= lhs.trim().ends_with("config.savedir");
-                if lhs.trim() == "define config.save_directory" {
-                    local_only = rhs.trim() == "None";
-                    save = literal(&line, "save_directory");
-                }
+            if packed {
+                packed_save.observe_save_config(line);
             }
-            title = literal(&line, "name").or(title);
+            title = literal(line, "name").or(title);
             if line.trim_start().starts_with("define config.version") && line.contains('=') {
-                if let Some(v) = super::version_audit::declared(&line, "define config.version") {
+                if let Some(v) = super::version_audit::declared(line, "define config.version") {
                     let stock = below_template_comment && v == "1.0";
                     template_version |= stock;
                     explicit_version |= !stock;
@@ -240,10 +438,28 @@ pub(super) fn detect_with_env(
             }
         }
     }
+    let mut loose = super::version_audit::loose(&game);
+    let has_packed_namespace = !packed_save.save_directories.is_empty();
+    loose.save_directories.extend(packed_save.save_directories);
+    loose.custom_save |= packed_save.custom_save;
+    let save_is_static = !loose.custom_save && loose.save_directories.len() == 1;
+    let namespace = if save_is_static {
+        loose.save_directories.pop_first().flatten()
+    } else {
+        None
+    };
+    let namespace_source = namespace.as_ref().map(|_| {
+        if has_packed_namespace {
+            "RPA options.rpy"
+        } else {
+            "loose Ren’Py script"
+        }
+    });
+    let local_only = save_is_static && namespace.is_none();
     let mut evidence = vec![];
-    let mut add = |candidate: PathBuf, provenance| -> Result<()> {
-        if candidate.is_dir() {
-            let path = directory(&candidate)?;
+    let mut inaccessible = false;
+    let mut add = |candidate: PathBuf, provenance| {
+        if let Ok(path) = directory(&candidate) {
             if !evidence.iter().any(|e: &SaveEvidence| e.path == path) {
                 let files = super::play_evidence::inspect(&path, true);
                 evidence.push(SaveEvidence {
@@ -256,15 +472,25 @@ pub(super) fn detect_with_env(
                     },
                     persistent: files.persistent,
                     slots: files.slots,
+                    state: if files.incomplete {
+                        "incomplete"
+                    } else if files.slots > 0 || files.persistent {
+                        "observed"
+                    } else if files.opaque_slot {
+                        "unverified"
+                    } else {
+                        "no save data found"
+                    },
                     path,
                     provenance,
                 });
             }
+        } else if !fs::symlink_metadata(&candidate)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
+            inaccessible = true;
         }
-        Ok(())
     };
-    add(game.join("saves"), "game/saves")?;
-    let namespace = save.filter(|s| leaf(s));
     let portable = p
         .ancestors()
         .map(|a| a.join("Ren'Py Data"))
@@ -282,17 +508,40 @@ pub(super) fn detect_with_env(
                 if expected_save.is_none() {
                     expected_save = Some(candidate.clone());
                 }
-                add(candidate, source)?;
+                add(candidate, source);
             }
         }
     } else if local_only {
         expected_save = Some(game.join("saves"));
     }
-    if custom_savedir {
-        expected_save = None;
-    }
-    let coverage = if custom_savedir || !(local_only || namespace.is_some()) {
+    add(game.join("saves"), "game/saves");
+    let observed = evidence
+        .iter()
+        .filter(|location| location.state == "observed");
+    let external_count = observed
+        .clone()
+        .filter(|location| location.provenance != "game/saves")
+        .count();
+    let incomplete = inaccessible
+        || evidence
+            .iter()
+            .any(|location| location.state == "incomplete");
+    let primary_save = if save_is_static && !incomplete && external_count <= 1 {
+        // A populated local folder is still an alternate when the package
+        // declares an external namespace that cannot be corroborated.
+        observed
+            .filter(|location| local_only || location.provenance != "game/saves")
+            .map(|location| location.path.clone())
+            .next()
+    } else {
+        None
+    };
+    let coverage = if !save_is_static {
         "Effective save directory unresolved; additional locations may exist"
+    } else if incomplete {
+        "Save discovery incomplete; one or more locations could not be fully checked"
+    } else if external_count > 1 {
+        "Multiple external locations contain saves; the main location is uncertain"
     } else {
         "Known static locations; runtime overrides remain possible"
     };
@@ -316,6 +565,8 @@ pub(super) fn detect_with_env(
         }
     }
     let mut launchers = vec![];
+    #[cfg(windows)]
+    let mut x86_launchers = vec![];
     for item in fs::read_dir(launch_dir)? {
         let path = item?.path();
         let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
@@ -324,7 +575,14 @@ pub(super) fn detect_with_env(
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_lowercase();
-        if stem.starts_with("unins") || stem.ends_with("-32") || stem == "python" {
+        if stem.starts_with("unins") || stem == "python" {
+            continue;
+        }
+        if stem.ends_with("-32") {
+            #[cfg(windows)]
+            if ext.eq_ignore_ascii_case("exe") {
+                x86_launchers.push(path);
+            }
             continue;
         }
         if (mac_bundle || ext.eq_ignore_ascii_case(if cfg!(windows) { "exe" } else { "sh" }))
@@ -354,21 +612,37 @@ pub(super) fn detect_with_env(
         direct_versions.pop_first()
     };
     let template_only = template_version && !explicit_version && direct.as_deref() == Some("1.0");
-    let static_info = if direct.is_none() {
-        super::version_audit::loose(&game)
+    let direct_source = if packed {
+        "RPA options.rpy config.version"
     } else {
-        Default::default()
+        "literal config.version"
     };
-    let loose_version = static_info.version;
-    title = title.or(static_info.title);
-    let build = super::version_audit::packaged(&game).filter(|(name, _)| {
+    let static_info = if direct.is_none() || packed {
+        &loose
+    } else {
+        &super::version_audit::StaticMetadata::default()
+    };
+    let loose_version = static_info.version.clone();
+    title = title.or_else(|| static_info.title.clone());
+    let build = super::version_audit::packaged(&game).filter(|(name, version)| {
         title.as_deref().is_none_or(|local| {
-            super::metadata::identity_key(local) == super::metadata::identity_key(name)
+            let key = super::metadata::identity_key(local);
+            key == super::metadata::identity_key(name)
+                || key == super::metadata::identity_key(manifest_title(name, version))
         })
     });
     let build_version = build.as_ref().map(|(_, version)| version.clone());
     let conflict = direct_conflict
         || static_info.conflict
+        || (packed
+            && direct.is_some()
+            && (static_info.dynamic
+                || direct
+                    .as_ref()
+                    .zip(loose_version.as_ref())
+                    .is_some_and(|(archive, loose)| {
+                        super::metadata::compare(archive, loose) != Some(std::cmp::Ordering::Equal)
+                    })))
         || build_version.as_ref().is_some_and(|build| {
             direct
                 .as_ref()
@@ -420,8 +694,54 @@ pub(super) fn detect_with_env(
         })
         .map(|(((_, version), _), _)| version.clone());
     let packaged = primary.or(launcher_label);
-    let title_source = if title.is_some() {
+    let compiled_title = if title.is_none() && build.is_none() {
+        packed_options.as_ref().and_then(|archive| {
+            if packed {
+                let title = archive.gui_title()?;
+                let no_loose_declarations =
+                    ["options.rpyc", "gui.rpy", "gui.rpyc"].iter().all(|name| {
+                        fs::symlink_metadata(game.join(name))
+                            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                    });
+                return no_loose_declarations
+                    .then(|| (title.to_owned(), "RPA gui.rpyc config.name"));
+            }
+            let path = game.join("options.rpyc");
+            match fs::symlink_metadata(&path) {
+                Ok(_) => super::renpy_compiled::file_title(&path)
+                    .map(|title| (title, "loose options.rpyc config.name")),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => archive
+                    .compiled_title()
+                    .map(|title| (title.to_owned(), "RPA options.rpyc config.name"))
+                    .or_else(|| {
+                        let title = display_fallback(archive.nested_title()?);
+                        let launcher = launcher.as_ref()?.file_stem()?.to_str()?;
+                        let identity = super::metadata::identity_key(title);
+                        (!identity.is_empty()
+                            && identity == super::metadata::identity_key(launcher))
+                        .then(|| (title.to_owned(), "RPA nested options.rpyc config.name"))
+                    }),
+                Err(_) => None,
+            }
+        })
+    } else {
+        None
+    }
+    .filter(|(title, source)| {
+        let launcher = launcher
+            .as_ref()
+            .and_then(|path| path.file_stem()?.to_str());
+        !compiled_title_is_incomplete(title, launcher)
+            && !(*source == "loose options.rpyc config.name"
+                && title.trim().eq_ignore_ascii_case("The New Game")
+                && launcher.is_some_and(|name| super::metadata::identity_key(name) != "thenewgame"))
+    });
+    let title_source = if packed && title.is_some() {
+        "RPA options.rpy config.name"
+    } else if title.is_some() {
         "literal config.name"
+    } else if let Some((_, source)) = &compiled_title {
+        source
     } else if build.is_some() {
         "Ren'Py packaged build manifest"
     } else if launcher.is_some() {
@@ -432,22 +752,91 @@ pub(super) fn detect_with_env(
         "directory name"
     };
     let title = title
-        .or_else(|| build.map(|(name, _)| name))
-        .or_else(|| launcher.as_ref()?.file_stem()?.to_str().map(str::to_string))
-        .or_else(|| packaged.as_ref().map(|((title, _), _)| title.clone()))
+        .or_else(|| build.map(|(name, version)| manifest_title(&name, &version).to_owned()))
+        .or_else(|| {
+            launcher
+                .as_ref()?
+                .file_stem()?
+                .to_str()
+                .map(display_fallback)
+                .map(str::to_owned)
+        })
+        .or_else(|| {
+            packaged
+                .as_ref()
+                .map(|((title, _), _)| display_fallback(title).to_owned())
+        })
         .unwrap_or_else(|| {
-            p.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
+            display_fallback(&p.file_name().unwrap_or_default().to_string_lossy()).to_owned()
         });
+    let catalog_title_hint = if title_source == "launcher stem"
+        && fs::symlink_metadata(game.join("options.rpyc"))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        packed_options
+            .as_ref()
+            .and_then(|archive| archive.nested_search_title())
+            .map(str::trim)
+            .filter(|value| {
+                value.len() <= 200
+                    && !value.contains('/')
+                    && super::catalog_resolve::display_text(value)
+                    && super::metadata::identity_key(value) != "thenewgame"
+                    && !compiled_title_is_incomplete(value, Some(&title))
+                    && preserves_search_edition(value, &title)
+                    && p.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| preserves_search_edition(value, name))
+            })
+            .map(str::to_owned)
+    } else {
+        None
+    };
     let mut version_evidence = vec![];
     let log = super::metadata::log_version(p);
     let (package_version, package_source) = packaged.map_or(
         (None, "package folder (probable)"),
         |((_, version), source)| (Some(version), source),
     );
-    let about = static_info.about;
+    let about = static_info.about.clone();
+    if !conflict && !template_only && !dynamic_version && !static_info.dynamic {
+        let loose = game.join("options.rpyc");
+        let archive = packed_options
+            .as_ref()
+            .and_then(|options| options.compiled_version.as_ref());
+        let candidate = match fs::symlink_metadata(&loose) {
+            Ok(_) if archive.is_none() => super::renpy_compiled::file_version(&loose)
+                .map(|version| (version, "loose options.rpyc config.version")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => archive
+                .and_then(|version| version.clone())
+                .map(|version| (version, "RPA options.rpyc config.version")),
+            _ => None,
+        };
+        if let Some((version, source)) = candidate {
+            // A compiled declaration has no source comment to disambiguate the default.
+            if let Some(version) = super::version_audit::release_label(&version)
+                .filter(|version| {
+                    super::metadata::compare(version, "1.0") != Some(std::cmp::Ordering::Equal)
+                })
+                .filter(|version| {
+                    [&direct, &loose_version, &build_version]
+                        .into_iter()
+                        .flatten()
+                        .all(|known| known == *version)
+                })
+            {
+                version_evidence.push(
+                    serde_json::json!({"version":version,"source":source,"confidence":"candidate"}),
+                );
+            }
+        }
+    }
+    let version_title = match &compiled_title {
+        Some((name, "RPA options.rpyc config.name" | "RPA nested options.rpyc config.name")) => {
+            name
+        }
+        _ => &title,
+    };
     let launcher_version = ((direct.is_none() || template_only)
         && loose_version.is_none()
         && (build_version.is_none() || template_only)
@@ -455,7 +844,7 @@ pub(super) fn detect_with_env(
         .then(|| {
             launcher
                 .as_deref()
-                .and_then(|path| super::version_audit::launcher_version(path, &title))
+                .and_then(|path| super::version_audit::launcher_version(path, version_title))
         })
         .flatten();
     let probable = [
@@ -476,7 +865,7 @@ pub(super) fn detect_with_env(
             if template_only {
                 "Ren'Py starter template config.version"
             } else {
-                "literal config.version"
+                direct_source
             },
             if template_only {
                 "template"
@@ -512,7 +901,7 @@ pub(super) fn detect_with_env(
     let (version, version_source, version_confidence) = if conflict {
         (None, "conflicting installed metadata", "unresolved")
     } else if direct.is_some() && !template_only {
-        (direct, "literal config.version", "verified")
+        (direct, direct_source, "verified")
     } else if loose_version.is_some() {
         (loose_version, "loose script config.version", "verified")
     } else if build_version.is_some() && !template_only {
@@ -534,6 +923,23 @@ pub(super) fn detect_with_env(
     } else {
         (None, "unresolved", "unresolved")
     };
+    // A verified legacy launcher supplies an executable path while retaining
+    // the title and version evidence used before its discovery.
+    #[cfg(windows)]
+    let launcher = launcher.or_else(|| {
+        if !launchers.is_empty() || x86_launchers.len() != 1 {
+            return None;
+        }
+        let path = x86_launchers.pop()?;
+        if !windows_x86_launcher(p, &path) {
+            return None;
+        }
+        launchers.push(path.clone());
+        Some(path)
+    });
+    let title = compiled_title.map(|(name, _)| name).unwrap_or(title);
+    let file_identity = super::file_identity::renpy(&title, title_source, loose,
+        packed_options.as_ref().and_then(|options| options.source.as_deref()));
     Ok(Some(Detection {
         engine: "Ren'Py",
         version_source,
@@ -541,10 +947,14 @@ pub(super) fn detect_with_env(
         version_evidence,
         suggestions,
         namespace,
+        namespace_source,
         fingerprint: signature(&game)?,
         expected_save,
+        primary_save,
         play_candidate: None,
         title,
+        file_identity,
+        catalog_title_hint,
         version,
         launcher,
         saves,

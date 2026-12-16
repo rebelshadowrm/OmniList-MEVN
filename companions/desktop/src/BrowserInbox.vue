@@ -11,6 +11,8 @@ type Row = {
   aliases: string[];
   decision: string;
   exactMedia: string | null;
+  accountMedia: string | null;
+  identityConflict: boolean;
   media: string | null;
   candidates: Match[];
 };
@@ -18,10 +20,11 @@ type ImportPreview = {
   records: number;
   added: number;
   existing: number;
+  alreadyTracked: number;
   exactProviderMatches: number;
 };
 const db = useLibrary();
-const emit = defineEmits<{ select: [string] }>();
+const emit = defineEmits<{ select: [string]; account: [] }>();
 const rows = ref<Row[]>([]);
 const path = ref("");
 const preview = ref<ImportPreview>();
@@ -79,7 +82,7 @@ function importRows() {
     });
     preview.value = undefined;
     await refresh();
-    return `${result.added} discoveries added for local review.`;
+    return `${result.added} discoveries added for local review. ${result.alreadyTracked} already in your OmniList library.`;
   });
 }
 function decide(row: Row, decision: string, media?: string) {
@@ -101,20 +104,26 @@ function decide(row: Row, decision: string, media?: string) {
   <section class="panel">
     <h2>Browser discoveries</h2>
     <p>
-      Import game discoveries into the local review inbox. Review and linking
-      work offline.
+      Games saved to OmniList from Browser Companion appear in your account
+      library. Refresh there to see new saves from any client.
     </p>
-    <button :disabled="db.busy" @click="choose">Choose Browser export</button>
-    <div v-if="preview">
-      <p>
-        {{ preview.records }} records · {{ preview.added }} new IDs ·
-        {{ preview.existing }} already in review ·
-        {{ preview.exactProviderMatches }} known provider IDs
-      </p>
-      <button class="primary" :disabled="db.busy" @click="importRows">
-        Add to review inbox
-      </button>
-    </div>
+    <button class="primary" @click="emit('account')">View OmniList account library</button>
+    <h3>Local discovery review</h3>
+    <details>
+      <summary>Import a Browser export</summary>
+      <p>Use an export to review discoveries locally, including ones you have not saved to OmniList.</p>
+      <button :disabled="db.busy" @click="choose">Choose Browser export</button>
+      <div v-if="preview">
+        <p>
+          {{ preview.records }} records · {{ preview.added }} new IDs ·
+          {{ preview.existing }} already in review ·
+          {{ preview.alreadyTracked }} already in your OmniList library
+        </p>
+        <button class="primary" :disabled="db.busy || !preview.added" @click="importRows">
+          Add to review inbox
+        </button>
+      </div>
+    </details>
     <div class="toolbar">
       <input
         type="search"
@@ -163,7 +172,11 @@ function decide(row: Row, decision: string, media?: string) {
         <small
           >{{ row.provider }} {{ row.externalId }} ·
           {{
-            row.exactMedia
+            row.identityConflict
+              ? "Conflicting provider links"
+              : row.accountMedia
+                ? "In your OmniList library"
+                : row.exactMedia
               ? "Exact local provider ID"
               : row.candidates.length
                 ? "Title or alias candidates"
@@ -176,15 +189,16 @@ function decide(row: Row, decision: string, media?: string) {
           Open game
         </button>
         <template v-else-if="row.decision === 'pending'">
+          <button v-if="row.accountMedia" @click="emit('select', row.accountMedia)">Open game</button>
           <button
-            v-if="row.exactMedia"
+            v-else-if="row.exactMedia"
             :disabled="db.busy"
             @click="decide(row, 'linked', row.exactMedia)"
           >
             Confirm exact link
           </button>
           <button
-            v-else
+            v-else-if="!row.identityConflict"
             @click="
               selected = row;
               mediaSearch = '';

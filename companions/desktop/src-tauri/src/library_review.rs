@@ -41,7 +41,7 @@ fn source_key(provider: &str, external: &str) -> String {
     )
 }
 
-fn different_edition(a: &str, b: &str) -> bool {
+pub(super) fn different_edition(a: &str, b: &str) -> bool {
     static MARKERS: OnceLock<regex::Regex> = OnceLock::new();
     let regex = MARKERS.get_or_init(|| regex::Regex::new(
         r"(?ix)\b(?:chapter|episode|part|season|volume|vol)\s*[-_. ]*\s*(?:[0-9]+[a-z]?|[ivxlcdm]+|one|two|three|four|five)\b|\b(?:remaster(?:ed)?|redux|definitive|deluxe|expanded|collector'?s?|director'?s?\s+cut|special\s+edition)\b"
@@ -173,13 +173,16 @@ impl Evidence<'_> {
             .filter(|r| !flag(&r["stale"]))
             .filter_map(|r| text(&r["version"]))
             .collect::<BTreeSet<_>>();
-        let published_order = if newest.len() == 1 {
-            played
-                .or_else(|| observed.filter(|c| flag(&c["available"])).and_then(trusted))
-                .and_then(|base| metadata::compare(newest.first()?, base))
-        } else {
-            None
-        };
+        let installed_versions: Vec<_> = self
+            .copies
+            .iter()
+            .copied()
+            .filter(|copy| flag(&copy["available"]))
+            .map(trusted)
+            .collect();
+        let release_state = (newest.len() == 1).then(|| {
+            updates::publication_state(newest.first().unwrap(), played, &installed_versions)
+        });
         let saves = self.local.is_some_and(|l| flag(&l["historicalPlayed"]))
             || self.copies.iter().any(|c| {
                 values(&c["observation"]["locations"]).any(|v| v["slots"].as_u64().unwrap_or(0) > 0)
@@ -218,11 +221,16 @@ impl Evidence<'_> {
                     "This linked local copy is older than the primary copy",
                 ),
             }
-        } else if let Some(order) = published_order {
-            match order {
-                Ordering::Greater => ("possible_update", "Cached release is newer than the verified installed or recorded played version"),
-                Ordering::Equal | Ordering::Less => ("stale_or_same_version", "Cached release is equal to or older than the verified baseline"),
-            }
+        } else if release_state == Some("newer") {
+            (
+                "possible_update",
+                "A newer cached release has no available installation",
+            )
+        } else if matches!(release_state, Some("on_disk" | "current")) {
+            (
+                "stale_or_same_version",
+                "Cached release is already installed or is not newer",
+            )
         } else if self.remote.is_some() {
             (
                 "already_tracked_or_played",
@@ -331,7 +339,7 @@ impl Library {
             FROM provider_ref WHERE domain='GAME' AND media_id IS NOT NULL",
         )?;
         let releases = load("SELECT json_object('media',media,'version',version,'stale',stale) FROM published_release")?;
-        let browser = self.browser_inbox()?;
+        let browser = self.browser_inbox_for(scope)?;
         let mut local_title = BTreeMap::new();
         let mut local_by_id = BTreeMap::new();
         let mut local_refs = BTreeMap::new();
@@ -567,6 +575,9 @@ impl Library {
             );
         }
         for row in values(&browser).filter(|r| r["decision"] != "dismissed") {
+            if row["accountMedia"].is_string() {
+                continue;
+            }
             let title = text(&row["title"]).unwrap_or("Browser discovery");
             let key = text(&row["provider"])
                 .zip(text(&row["externalId"]))

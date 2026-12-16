@@ -4,6 +4,7 @@ use serde::Serialize;
 #[cfg(all(windows, feature = "app-updater"))]
 use {
     reqwest::Url,
+    std::sync::atomic::{AtomicBool, Ordering},
     std::time::{Duration, Instant},
     tauri::async_runtime::Mutex,
     tauri_plugin_updater::{Update, UpdaterExt},
@@ -19,7 +20,17 @@ pub(crate) struct State {
 struct Channel {
     fixture: bool,
     endpoint: Url,
+    beta_endpoint: Option<Url>,
+    beta_selected: AtomicBool,
     offer: Mutex<Option<CheckedUpdate>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ReleaseChannel {
+    #[default]
+    Stable,
+    Beta,
 }
 
 #[cfg(all(windows, feature = "app-updater"))]
@@ -45,7 +56,7 @@ impl State {
     pub fn from_launch(home: &Path, config: &tauri::Config) -> anyhow::Result<Self> {
         let args: Vec<_> = std::env::args_os().skip(1).collect();
         if !args.iter().any(|arg| arg == "--update-pilot") {
-            return Ok(Self::release(config));
+            return Ok(Self::release(home, config));
         }
         #[cfg(not(all(windows, feature = "updater-pilot")))]
         {
@@ -86,22 +97,29 @@ impl State {
                 channel: Some(Channel {
                     fixture: true,
                     endpoint,
+                    beta_endpoint: None,
+                    beta_selected: AtomicBool::new(false),
                     offer: Mutex::new(None),
                 }),
             })
         }
     }
-    fn release(_config: &tauri::Config) -> Self {
+    fn release(_home: &Path, _config: &tauri::Config) -> Self {
         #[cfg(all(windows, feature = "updater-release"))]
         if let Some(endpoint) = option_env!("OMNILIST_UPDATE_FEED")
             .and_then(|address| Url::parse(address).ok())
             .filter(valid_release_feed)
             .filter(|_| signing_configured(_config, false))
         {
+            let beta_endpoint = production_beta_endpoint(&endpoint);
+            let beta_selected =
+                beta_endpoint.is_some() && ReleaseChannel::load(_home) == ReleaseChannel::Beta;
             return Self {
                 channel: Some(Channel {
                     fixture: false,
                     endpoint,
+                    beta_endpoint,
+                    beta_selected: AtomicBool::new(beta_selected),
                     offer: Mutex::new(None),
                 }),
             };
@@ -160,6 +178,18 @@ const RELEASE_PREFIX: &str = "/windows/x86_64/";
 
 #[cfg(all(windows, feature = "app-updater"))]
 const OMNILIST_RAW_REPO: &str = "/rebelshadowrm/OmniList-MEVN/";
+
+#[cfg(all(windows, feature = "updater-release"))]
+fn production_beta_endpoint(stable: &Url) -> Option<Url> {
+    if stable.as_str() != "https://raw.githubusercontent.com/rebelshadowrm/OmniList-MEVN/omnilist-desktop-updates/windows/x86_64/latest.json" {
+        return None;
+    }
+    let mut beta = stable.clone();
+    beta.set_path(&format!(
+        "{OMNILIST_RAW_REPO}omnilist-desktop-beta{RELEASE_PREFIX}latest.json"
+    ));
+    Some(beta)
+}
 
 #[cfg(all(windows, feature = "updater-release"))]
 fn valid_release_feed(url: &Url) -> bool {
@@ -230,12 +260,43 @@ impl Startup {
     }
 
     fn save(&self, home: &Path) -> anyhow::Result<()> {
-        use std::io::Write;
-        let mut temp = tempfile::NamedTempFile::new_in(home)?;
-        temp.write_all(&serde_json::to_vec_pretty(self)?)?;
-        temp.as_file().sync_all()?;
-        temp.persist(home.join(Self::FILE))?;
-        Ok(())
+        write_update_state(home, Self::FILE, self)
+    }
+}
+
+fn write_update_state(home: &Path, name: &str, value: &impl Serialize) -> anyhow::Result<()> {
+    use std::io::Write;
+    let mut temp = tempfile::NamedTempFile::new_in(home)?;
+    temp.write_all(&serde_json::to_vec_pretty(value)?)?;
+    temp.as_file().sync_all()?;
+    temp.persist(home.join(name))?;
+    Ok(())
+}
+
+#[cfg(all(windows, feature = "updater-release"))]
+impl ReleaseChannel {
+    const FILE: &str = "desktop-update-channel.json";
+
+    fn load(home: &Path) -> Self {
+        use std::io::Read;
+        let path = home.join(Self::FILE);
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            return Self::default();
+        };
+        if !metadata.is_file() || metadata.len() > 64 {
+            return Self::default();
+        }
+        let mut data = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|file| file.take(65).read_to_end(&mut data))
+            .ok()
+            .and_then(|_| serde_json::from_slice(&data).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(self, home: &Path) -> anyhow::Result<()> {
+        std::fs::create_dir_all(home)?;
+        write_update_state(home, Self::FILE, &self)
     }
 }
 
@@ -273,9 +334,27 @@ fn nsis_package(bytes: &[u8]) -> bool {
 
 #[cfg(all(windows, feature = "app-updater"))]
 impl Channel {
+    fn selection(&self) -> Option<ReleaseChannel> {
+        self.beta_endpoint.as_ref().map(|_| {
+            if self.beta_selected.load(Ordering::Relaxed) {
+                ReleaseChannel::Beta
+            } else {
+                ReleaseChannel::Stable
+            }
+        })
+    }
+
+    fn selected_endpoint(&self) -> &Url {
+        if self.beta_selected.load(Ordering::Relaxed) {
+            self.beta_endpoint.as_ref().unwrap_or(&self.endpoint)
+        } else {
+            &self.endpoint
+        }
+    }
+
     fn accepts_package(&self, update: &Update) -> bool {
         let url = &update.download_url;
-        if url.origin() != self.endpoint.origin() || update.signature.trim().is_empty() {
+        if url.origin() != self.selected_endpoint().origin() || update.signature.trim().is_empty() {
             return false;
         }
         if self.fixture {
@@ -333,6 +412,8 @@ pub(crate) struct Status {
     last_startup: Option<Startup>,
     #[serde(skip_serializing_if = "Option::is_none")]
     offer: Option<Offer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    channel: Option<ReleaseChannel>,
 }
 
 #[derive(Serialize)]
@@ -360,13 +441,58 @@ pub(crate) fn app_update_status(
         });
     #[cfg(not(all(windows, feature = "app-updater")))]
     let offer = None;
+    #[cfg(all(windows, feature = "app-updater"))]
+    let channel = state.channel.as_ref().and_then(Channel::selection);
+    #[cfg(not(all(windows, feature = "app-updater")))]
+    let channel = None;
     Ok(Status {
         current_version: app.package_info().version.to_string(),
         enabled: state.enabled(),
         offer,
+        channel,
         last_startup: Startup::load(&storage.home)
             .map_err(|_| "Could not read the last app update status.")?,
     })
+}
+
+#[tauri::command]
+pub(crate) fn set_app_update_channel(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, State>,
+    storage: tauri::State<'_, super::Storage>,
+    selection: ReleaseChannel,
+) -> Result<ReleaseChannel, String> {
+    #[cfg(not(all(windows, feature = "updater-release")))]
+    {
+        let _ = (app, state, storage, selection);
+        Err("This installation uses a fixed update channel.".into())
+    }
+    #[cfg(all(windows, feature = "updater-release"))]
+    {
+        use tauri::Emitter;
+        let channel = state
+            .channel
+            .as_ref()
+            .ok_or("App updates are disabled in this installation.")?;
+        let mut offer = channel
+            .offer
+            .try_lock()
+            .map_err(|_| "An update operation is already active.")?;
+        let current = channel
+            .selection()
+            .ok_or("This installation uses a fixed update channel.")?;
+        if selection != current {
+            selection
+                .save(&storage.home)
+                .map_err(|_| "Could not save the update channel.")?;
+            channel
+                .beta_selected
+                .store(selection == ReleaseChannel::Beta, Ordering::Relaxed);
+            *offer = None;
+            let _ = app.emit("desktop-update-channel-changed", selection);
+        }
+        Ok(selection)
+    }
 }
 
 #[tauri::command]
@@ -398,7 +524,7 @@ pub(crate) async fn check_app_update(
         }
         let updater = app
             .updater_builder()
-            .endpoints(vec![channel.endpoint.clone()])
+            .endpoints(vec![channel.selected_endpoint().clone()])
             .map_err(|e| e.to_string())?
             .version_comparator(|current, release| release.version > current)
             .configure_client(|builder| {
@@ -548,6 +674,26 @@ mod tests {
         startup.save(home.path())?;
         confirm_startup(home.path(), expected)?;
         assert!(Startup::load(home.path())?.unwrap().state == StartupState::HandoffFailed);
+        Ok(())
+    }
+
+    #[cfg(all(windows, feature = "updater-release", target_arch = "x86_64"))]
+    #[test]
+    fn release_channel_defaults_to_stable_and_reloads_the_saved_beta_choice() -> anyhow::Result<()>
+    {
+        let home = tempfile::tempdir()?;
+        assert_eq!(ReleaseChannel::load(home.path()), ReleaseChannel::Stable);
+        let endpoint = Url::parse("https://raw.githubusercontent.com/rebelshadowrm/OmniList-MEVN/omnilist-desktop-updates/windows/x86_64/latest.json")?;
+        let beta = production_beta_endpoint(&endpoint).unwrap();
+        assert_eq!(beta.as_str(), "https://raw.githubusercontent.com/rebelshadowrm/OmniList-MEVN/omnilist-desktop-beta/windows/x86_64/latest.json");
+        let fixture = Url::parse("https://raw.githubusercontent.com/rebelshadowrm/OmniList-MEVN/omnilist-desktop-verification/windows/x86_64/latest.json")?;
+        assert!(production_beta_endpoint(&fixture).is_none());
+        ReleaseChannel::Beta.save(home.path())?;
+        assert_eq!(ReleaseChannel::load(home.path()), ReleaseChannel::Beta);
+        ReleaseChannel::Stable.save(home.path())?;
+        assert_eq!(ReleaseChannel::load(home.path()), ReleaseChannel::Stable);
+        std::fs::write(home.path().join(ReleaseChannel::FILE), b"invalid")?;
+        assert_eq!(ReleaseChannel::load(home.path()), ReleaseChannel::Stable);
         Ok(())
     }
 

@@ -7,8 +7,13 @@ mod desktop_scope;
 mod device_link;
 mod engines;
 mod everything;
+mod f95_artwork;
+#[doc(hidden)]
+pub mod f95_discovery;
+mod file_identity;
 mod library_review;
 mod lifecycle;
+mod local_thumbnail;
 mod localgen;
 mod localgen_match;
 mod metadata;
@@ -17,12 +22,18 @@ mod play_evidence;
 mod preservation;
 mod reconcile;
 mod renpy;
+mod renpy_archive;
+mod renpy_compiled;
 mod sessions;
 mod storage_review;
 mod sync;
+mod updates;
 mod version_audit;
 use anyhow::{ensure, Context, Result};
-pub use desktop_scope::{desktop_action, RELEASE_ORIGIN};
+pub use desktop_scope::{
+    desktop_action, desktop_f95_cover_queue, desktop_f95_queue, desktop_f95_record,
+    desktop_f95_save_cover, RELEASE_ORIGIN,
+};
 pub use device_link::verification_uri;
 use renpy::{directory, ordinary, path_text};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -65,6 +76,7 @@ pub enum Request {
     EverythingStatus {
         helper: Option<PathBuf>,
     },
+    F95Discovery,
     SaveHistory,
     KeepHistory {
         path: PathBuf,
@@ -84,6 +96,13 @@ pub enum Request {
         excluded: bool,
     },
     Storage,
+    StorageMove {
+        source: PathBuf,
+        destination: PathBuf,
+        installations: Vec<String>,
+        #[serde(default)]
+        digest: Option<String>,
+    },
     StorageReview {
         current: String,
         incoming: String,
@@ -100,6 +119,8 @@ pub enum Request {
     },
     ArtworkData {
         media: String,
+        #[serde(default)]
+        with_source: bool,
     },
     CatalogArtwork {
         media: String,
@@ -122,10 +143,17 @@ pub enum Request {
         collection: String,
         category: String,
         rating: Option<f64>,
+        #[serde(default)]
+        preserve_rating: bool,
+    },
+    RateLocal {
+        media: String,
+        rating: Option<f64>,
     },
     CatalogSearch {
         origin: String,
         query: String,
+        media: Option<String>,
     },
     CatalogResolve {
         origin: String,
@@ -163,6 +191,8 @@ pub enum Request {
     LocalgenLink {
         media: String,
         entity: String,
+        #[serde(default)]
+        reference: Option<catalog_resolve::Alias>,
     },
     LocalgenInspect {
         entity: String,
@@ -215,6 +245,21 @@ pub enum Request {
         provisional: bool,
     },
     DesktopSetup,
+    DesktopHistoryReview {
+        media: String,
+    },
+    DesktopGameRefresh {
+        mode: String,
+    },
+    DesktopPublicPlaceholder {
+        media: String,
+        title: String,
+    },
+    DesktopHistoryApply {
+        media: String,
+        review: String,
+        fields: Vec<String>,
+    },
     DesktopTracking {
         media: String,
         rating: Option<f64>,
@@ -299,6 +344,10 @@ pub enum Request {
         approved: bool,
     },
     MatchGroups,
+    GroupConfirmed {
+        media: String,
+        installations: Vec<String>,
+    },
     GroupBatch {
         media: String,
         installations: Vec<String>,
@@ -338,6 +387,10 @@ pub enum Request {
     },
     Backup {
         installation: String,
+    },
+    PinPreoperationSnapshot {
+        snapshot: String,
+        pinned: bool,
     },
     Verify {
         snapshot: String,
@@ -380,18 +433,25 @@ pub enum Request {
         installation: String,
         root: PathBuf,
         source: Option<PathBuf>,
+        expected: Option<String>,
     },
     Review {
         operation: String,
     },
     Activate {
         operation: String,
+        discard_previous: Option<String>,
+        reviewed_previous: Option<String>,
     },
     CleanupPreview {
         operation: String,
     },
     RevealRetained {
         operation: String,
+    },
+    RevealInstallation {
+        installation: String,
+        saves: bool,
     },
     Rollback {
         operation: String,
@@ -469,6 +529,7 @@ impl Library {
             Request::ScanRoot { path } => self.scan_roots(Some(&directory(&path)?)),
             Request::ScanStatus => Ok(organization::scan_status(&self.home)),
             Request::CancelScan => Ok(organization::cancel_scan(&self.home)),
+            Request::F95Discovery => self.f95_discovery(),
             Request::Discover { path } => self.discover(path.as_deref()),
             Request::DiscoverEverything { helper, path } => {
                 self.discover_everything(helper.as_deref(), &path)
@@ -482,6 +543,18 @@ impl Library {
             Request::RootSettings { path, name, role } => self.root_settings(&path, &name, &role),
             Request::SetExcluded { path, excluded } => self.set_excluded(&path, excluded),
             Request::Storage => self.storage(),
+            Request::StorageMove {
+                source,
+                destination,
+                installations,
+                digest,
+            } => self.storage_move(
+                &source,
+                &destination,
+                &installations,
+                digest.as_deref(),
+                |path| fs2::available_space(path).ok(),
+            ),
             Request::StorageReview {
                 current,
                 incoming,
@@ -497,7 +570,7 @@ impl Library {
             ),
             Request::MeasureStorage { path } => self.measure_storage(&path),
             Request::Artwork { media, path } => self.artwork(&media, &path),
-            Request::ArtworkData { media } => self.artwork_data(&media),
+            Request::ArtworkData { media, with_source } => self.artwork_data(&media, with_source),
             Request::CatalogArtwork { media } => self.catalog_artwork(&media),
             Request::Unlink { installation } => self.group(&installation, None),
             Request::SetActive { installation } => self.set_active(&installation),
@@ -513,8 +586,25 @@ impl Library {
                 collection,
                 category,
                 rating,
-            } => self.organize(&media, aliases, tags, collection, category, rating),
-            Request::CatalogSearch { origin, query } => catalog::search(&origin, &query),
+                preserve_rating,
+            } => self.organize(
+                &media,
+                aliases,
+                tags,
+                collection,
+                category,
+                rating,
+                preserve_rating,
+            ),
+            Request::RateLocal { media, rating } => {
+                Self::write_rating(&self.db, &media, rating)?;
+                Ok(json!(true))
+            }
+            Request::CatalogSearch {
+                origin,
+                query,
+                media,
+            } => self.catalog_search(&origin, &query, media.as_deref()),
             Request::CatalogResolve { origin, items } => {
                 catalog_resolve::resolve(&self.home, &origin, &items)
             }
@@ -540,9 +630,11 @@ impl Library {
                 digest,
                 grades,
             } => self.localgen_export(RELEASE_ORIGIN, &path, &digest, grades),
-            Request::LocalgenLink { media, entity } => {
-                self.localgen_link(RELEASE_ORIGIN, &media, &entity)
-            }
+            Request::LocalgenLink {
+                media,
+                entity,
+                reference,
+            } => self.localgen_link(RELEASE_ORIGIN, &media, &entity, reference.as_ref()),
             Request::LocalgenInspect { entity } => localgen::inspect(RELEASE_ORIGIN, &entity),
             Request::LocalgenMatch { .. } => {
                 anyhow::bail!("Use a signed-in Desktop session for batch matching")
@@ -567,6 +659,10 @@ impl Library {
             Request::DesktopSync { .. }
             | Request::DesktopAdopt { .. }
             | Request::DesktopSetup
+            | Request::DesktopHistoryReview { .. }
+            | Request::DesktopGameRefresh { .. }
+            | Request::DesktopPublicPlaceholder { .. }
+            | Request::DesktopHistoryApply { .. }
             | Request::DesktopTracking { .. } => anyhow::bail!("Use the signed-in Desktop window"),
             Request::AccountPull { media } => self.account(&media, None),
             Request::AccountPush { media, rating } => self.account(&media, Some(rating)),
@@ -585,6 +681,8 @@ impl Library {
                 audit["source"] = json!(d.version_source);
                 audit["confidence"] = json!(d.version_confidence);
                 audit["titleSource"] = json!(d.title_source);
+                audit["compiledCandidate"] = d.version_evidence.iter()
+                    .find(|v| v["confidence"] == "candidate").cloned().unwrap_or_default();
                 audit["historical"] = json!(d
                     .version_evidence
                     .into_iter()
@@ -594,7 +692,7 @@ impl Library {
             }
             Request::Detect { path } => {
                 let d = engines::detect(&directory(&path)?, self.external.as_deref())?;
-                Ok(d.map_or(Value::Null,|d|json!({"engine":d.engine,"title":d.title,"version":d.version,"launcher":d.launcher,"saves":d.saves,"coverage":d.coverage,"locations":d.evidence,"launchers":d.launchers,"titleSource":d.title_source})))
+                Ok(d.map_or(Value::Null,|d|json!({"engine":d.engine,"title":d.title,"version":d.version,"launcher":d.launcher,"saves":d.saves,"coverage":d.coverage,"locations":d.evidence,"launchers":d.launchers,"titleSource":d.title_source,"catalogTitleHint":d.catalog_title_hint,"fileIdentity":d.file_identity})))
             }
             Request::Compatibility { path } => {
                 let path = directory(&path)?;
@@ -684,16 +782,33 @@ impl Library {
                 installation,
                 root,
                 source,
-            } => self.plan(&installation, &root, source.as_deref()),
+            } => {
+                let mut plan = self.plan(&installation, &root, source.as_deref())?;
+                plan["reviewDigest"] = json!(lifecycle::staging_receipt(&plan)?);
+                Ok(plan)
+            }
             Request::Stage {
                 installation,
                 root,
                 source,
-            } => self.stage(&installation, &root, source.as_deref()),
+                expected,
+            } => {
+                if let Some(expected) = expected {
+                    let plan = self.plan(&installation, &root, source.as_deref())?;
+                    ensure!(lifecycle::staging_receipt(&plan)? == expected, "The installation or package changed. Preview it again.");
+                    self.stage_plan(&installation, plan, None)
+                } else {
+                    self.stage(&installation, &root, source.as_deref())
+                }
+            }
             Request::Review { operation } => self.review(&operation),
-            Request::Activate { operation } => self.switch(&operation, false),
+            Request::Activate { operation, discard_previous, reviewed_previous } => self.activate_reviewed(&operation, discard_previous.as_deref(), reviewed_previous.as_deref()),
             Request::CleanupPreview { operation } => self.review_cleanup(&operation, false),
             Request::RevealRetained { operation } => self.review_cleanup(&operation, true),
+            Request::RevealInstallation {
+                installation,
+                saves,
+            } => self.reveal_installation(&installation, saves),
             Request::Rollback { operation } => self.switch(&operation, true),
             Request::Abandon { operation } => {
                 ensure!(self.db.execute("UPDATE managed SET status='abandoned' WHERE id=? AND status IN ('staging','ready','failed')",[operation])?==1,"Operation already active or closed");
@@ -759,7 +874,11 @@ impl Library {
                 decision,
                 media,
             } => self.browser_decision(&provider, &external_id, &decision, media.as_deref()),
-            Request::MatchGroups => self.matching_groups(),
+            Request::MatchGroups => self.matching_groups(RELEASE_ORIGIN),
+            Request::GroupConfirmed {
+                media,
+                installations,
+            } => self.group_confirmed(RELEASE_ORIGIN, &media, &installations),
             Request::GroupBatch {
                 media,
                 installations,
@@ -833,6 +952,7 @@ impl Library {
                 media,
             } => self.group(&installation, Some(&media)),
             Request::Backup { installation } => self.backup(&installation),
+            Request::PinPreoperationSnapshot { snapshot, pinned } => self.pin_preoperation_snapshot(&snapshot, pinned),
             Request::Verify { snapshot } => self.check_snapshot(&snapshot, false, false),
             Request::Preview { snapshot } => self.check_snapshot(&snapshot, true, false),
             Request::Restore { snapshot } => self.check_snapshot(&snapshot, true, true),
@@ -948,31 +1068,109 @@ impl Library {
                         continue;
                     }
                 }
-                let mut prior=tx.prepare_cached("SELECT i.id,i.title,json_extract(o.details,'$.fingerprint') FROM installation i LEFT JOIN observation o ON o.installation=i.id WHERE i.path=? AND coalesce(json_extract(o.details,'$.engine'),'Ren''Py')=? ORDER BY i.available DESC,i.rowid DESC")?;
+                let launcher = d.launcher.as_deref().map(path_text).transpose()?;
+                let mut prior=tx.prepare_cached("SELECT i.id,i.title,json_extract(o.details,'$.fingerprint'),json_extract(o.details,'$.titleSource'),i.launcher FROM installation i LEFT JOIN observation o ON o.installation=i.id WHERE i.path=? AND coalesce(json_extract(o.details,'$.engine'),'Ren''Py')=? ORDER BY i.available DESC,i.rowid DESC")?;
                 let scanned = prior.query_map(params![path, d.engine], |r| {
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, String>(1)?,
                         r.get::<_, Option<String>>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, Option<String>>(4)?,
                     ))
                 })?;
                 let mut old = None;
                 for row in scanned {
-                    let (id, title, signature) = row?;
+                    let (id, title, signature, title_source, prior_launcher) = row?;
+                    let display_cleanup = title != d.title
+                        && renpy::display_fallback(&title) == d.title
+                        && matches!(
+                            d.title_source,
+                            "launcher stem" | "package name" | "directory name"
+                        )
+                        && title_source.as_deref() == Some(d.title_source);
+                    let recovered_title = title != d.title
+                        && matches!(
+                            d.title_source,
+                            "RPA options.rpy config.name"
+                                | "RPA options.rpyc config.name"
+                                | "RPA nested options.rpyc config.name"
+                                | "loose options.rpyc config.name"
+                                | "RPA gui.rpyc config.name"
+                        )
+                        && signature.is_some()
+                        && signature == d.fingerprint
+                        && matches!(
+                            title_source.as_deref(),
+                            Some("launcher stem" | "package name" | "directory name")
+                        );
+                    let recovered_spelling_without_signature = title != d.title
+                        && matches!(d.title_source, "RPA options.rpyc config.name" | "RPA nested options.rpyc config.name")
+                        && title_source.as_deref() == Some("launcher stem")
+                        && signature.is_none()
+                        && d.fingerprint.is_none()
+                        && launcher.is_some()
+                        && launcher == prior_launcher.as_deref()
+                        && metadata::identity_key(&title) == metadata::identity_key(&d.title);
+                    let manifest_cleanup = title != d.title
+                        && d.title_source == "Ren'Py packaged build manifest"
+                        && title_source.as_deref() == Some(d.title_source)
+                        && d.version.as_deref().is_some_and(|version| {
+                            renpy::manifest_title(&title, version) == d.title
+                        });
+                    let unity_title_recovered = title != d.title
+                        && d.engine == "Unity"
+                        && d.title_source == "Unity app.info"
+                        && title_source.as_deref() == Some("launcher stem")
+                        && launcher.is_some()
+                        && launcher == prior_launcher.as_deref()
+                        && launcher
+                            .and_then(|path| Path::new(path).file_stem())
+                            .is_some_and(|stem| stem == title.as_str())
+                        && d.title
+                            .split(|c: char| c.is_whitespace() || ":<>\"|?*/\\".contains(c))
+                            .filter(|word| !word.is_empty())
+                            .eq(title.split_whitespace());
                     if title == d.title
+                        || display_cleanup
+                        || manifest_cleanup
+                        || unity_title_recovered
+                        || recovered_spelling_without_signature
                         || (signature.is_some() && signature == d.fingerprint)
                         || (signature.is_none()
                             && metadata::package(&title).is_some_and(|(base, _)| {
                                 metadata::identity_key(&base) == metadata::identity_key(&d.title)
                             }))
                     {
-                        old = Some(id);
+                        old = Some((
+                            id,
+                            (display_cleanup
+                                || recovered_title
+                                || recovered_spelling_without_signature
+                                || manifest_cleanup
+                                || unity_title_recovered)
+                                .then_some(title),
+                        ));
                         break;
                     }
                 }
                 drop(prior);
                 tx.execute("UPDATE installation SET available=0 WHERE path=?", [path])?;
-                let inst = if let Some(i) = old {
+                let inst = if let Some((i, old_title)) = old {
+                    if let Some(old_title) = old_title {
+                        tx.execute(
+                            "UPDATE media SET title=?1 WHERE title=?2
+                             AND id IN (SELECT i.media_id FROM installation i JOIN discovery_origin d
+                               ON d.installation=i.id AND d.media=i.media_id WHERE i.id=?3)
+                             AND id NOT IN (SELECT media FROM desktop_account_media)
+                             AND id NOT IN (SELECT media FROM companion_link)
+                             AND id NOT IN (SELECT media FROM catalog_cache)
+                             AND id NOT IN (SELECT media FROM localgen_catalog_link)
+                             AND NOT EXISTS (SELECT 1 FROM provider_ref WHERE media_id=media.id)
+                             AND (SELECT count(*) FROM installation WHERE media_id=media.id)=1",
+                            params![d.title, old_title, i],
+                        )?;
+                    }
                     i
                 } else {
                     let m = id();
@@ -985,12 +1183,7 @@ impl Library {
                 tx.execute("DELETE FROM embedded_copy WHERE installation=?", [&inst])?;
                 tx.execute(
                     "UPDATE installation SET available=1,title=?,version=?,launcher=? WHERE id=?",
-                    params![
-                        d.title,
-                        d.version,
-                        d.launcher.as_deref().map(path_text).transpose()?,
-                        inst
-                    ],
+                    params![d.title, d.version, launcher, inst],
                 )?;
                 Self::observe(&tx, &inst, &d)?;
                 for child in ["game", "lib", "renpy"] {
@@ -1037,7 +1230,11 @@ impl Library {
                 params![i, path_text(p)?],
             )?;
         }
-        let details = json!({"engine":d.engine,"locations":d.evidence,"coverage":d.coverage,"launchers":d.launchers,"titleSource":d.title_source,"saveSuggestions":d.suggestions,"versionSource":d.version_source,"versionConfidence":d.version_confidence,"versionEvidence":d.version_evidence,"fingerprint":d.fingerprint,"namespace":d.namespace,"expectedSave":d.expected_save,"playCandidate":d.play_candidate});
+        let mut details = json!({"engine":d.engine,"locations":d.evidence,"coverage":d.coverage,"launchers":d.launchers,"titleSource":d.title_source,"saveSuggestions":d.suggestions,"versionSource":d.version_source,"versionConfidence":d.version_confidence,"versionEvidence":d.version_evidence,"fingerprint":d.fingerprint,"namespace":d.namespace,"namespaceSource":d.namespace_source,"expectedSave":d.expected_save,"primarySave":d.primary_save,"playCandidate":d.play_candidate});
+        if let Some(title) = &d.catalog_title_hint {
+            details["catalogTitleHint"] = json!(title);
+        }
+        details["fileIdentity"] = json!(d.file_identity);
         db.execute(
             "INSERT OR REPLACE INTO observation VALUES(?,?)",
             params![i, details.to_string()],
@@ -1063,7 +1260,7 @@ impl Library {
                 .or_default()
                 .push((id, title));
         }
-        let mut stmt=self.db.prepare("SELECT i.id,i.media_id,m.title,i.path,coalesce(p.version,i.version),coalesce(p.launcher,i.launcher),i.available,i.title,p.version IS NOT NULL FROM installation i JOIN media m ON m.id=i.media_id LEFT JOIN preference p ON p.installation=i.id ORDER BY m.title,i.path")?;
+        let mut stmt=self.db.prepare("SELECT i.id,i.media_id,m.title,i.path,coalesce(p.version,i.version),coalesce(p.launcher,i.launcher),i.available,i.title,p.version IS NOT NULL,i.root,i.launcher FROM installation i JOIN media m ON m.id=i.media_id LEFT JOIN preference p ON p.installation=i.id ORDER BY m.title,i.path")?;
         let mut rows = stmt.query([])?;
         while let Some(r) = rows.next()? {
             let i: String = r.get(0)?;
@@ -1073,7 +1270,7 @@ impl Library {
                 self.strings("SELECT target FROM decision WHERE installation=?", [&i])?;
             let candidates:Vec<_>=by_title.get(&metadata::identity_key(&detected)).into_iter().flatten().filter(|(target,_)|target!=&media&&!dismissed.contains(target))
                 .map(|(id,title)|json!({"media":id,"title":title,"confidence":0.65,"reason":"Normalized title only"})).collect();
-            let snapshots=self.strings("SELECT json_object('id',id,'created',created,'coverage',json_extract(manifest,'$.coverage'),'fileCount',json_array_length(manifest,'$.files')) FROM snapshot WHERE installation=? ORDER BY rowid DESC",[&i])?.iter().map(|s|serde_json::from_str(s)).collect::<serde_json::Result<Vec<Value>>>()?;
+            let snapshots=self.objects("SELECT json_object('id',s.id,'created',s.created,'coverage',json_extract(s.manifest,'$.coverage'),'fileCount',json_array_length(s.manifest,'$.files'),'preoperation',p.snapshot IS NOT NULL,'pinned',p.pinned) FROM snapshot s LEFT JOIN snapshot_preoperation p ON p.snapshot=s.id WHERE s.installation=? ORDER BY s.rowid DESC",&i)?;
             let mut details=self.objects("SELECT details FROM observation WHERE installation=?",&i)?.pop().unwrap_or(json!({"coverage":"Scan to refresh save locations","locations":[],"launchers":[]}));
             if r.get::<_, bool>(8)? {
                 details["versionSource"] = json!("user confirmed");
@@ -1084,7 +1281,7 @@ impl Library {
                 [&i],
             )?;
             let sessions=self.objects("SELECT json_object('id',id,'started',started,'state',state,'seconds',seconds,'backup',backup) FROM session WHERE installation=? ORDER BY rowid DESC",&i)?;
-            let operations=self.objects("SELECT json_object('id',id,'kind',kind,'status',status,'original',original,'destination',destination,'container',container) FROM managed WHERE installation=? ORDER BY rowid DESC",&i)?;
+            let operations=self.objects("SELECT json_object('id',m.id,'kind',m.kind,'status',CASE WHEN m.status='active' AND EXISTS(SELECT 1 FROM removal r WHERE r.original=m.original AND r.installation=m.installation AND r.retained=1 AND r.state='purged') THEN 'previous game removed' ELSE m.status END,'original',m.original,'destination',m.destination,'container',m.container) FROM managed m WHERE m.installation=? ORDER BY m.rowid DESC",&i)?;
             let post_backup = self
                 .db
                 .query_row(
@@ -1104,11 +1301,19 @@ impl Library {
                 .optional()?;
             let reversible:bool=self.db.query_row("SELECT EXISTS(SELECT 1 FROM grouping WHERE installation=?1) OR EXISTS(SELECT 1 FROM discovery_origin WHERE installation=?1 AND media!=?2)",params![i,media],|r|r.get(0))?;
             let imported=self.objects("SELECT json_object('category',category,'grade',grade,'source',source) FROM import_evidence WHERE installation=?",&i)?.pop();
-            entries.push(json!({"importEvidence":imported,"embeddedIn":embedded,"canUnlink":reversible,"details":details,"manual":manual,"sessions":sessions,"operations":operations,"postBackup":post_backup,"id":i,"media":media,"title":r.get::<_,String>(2)?,"detectedTitle":detected,"path":r.get::<_,String>(3)?,"version":r.get::<_,Option<String>>(4)?,"launcher":r.get::<_,Option<String>>(5)?,"available":r.get::<_,bool>(6)?,"saves":self.strings("SELECT path FROM save_location WHERE installation=? ORDER BY path",[&i])?,"candidates":candidates,"snapshots":snapshots,"launches":self.strings("SELECT started FROM launch WHERE installation=? ORDER BY rowid DESC",[&i])?,"versions":self.strings("SELECT version FROM version_seen WHERE installation=? ORDER BY rowid",[&i])?}))
+            let path: String = r.get(3)?;
+            let launcher: Option<String> = r.get(10)?;
+            let available: bool = r.get(6)?;
+            let f95 = if available && embedded.is_none() && !details["fileIdentity"].is_null() {
+                self.f95_entry(&i, &path, &detected, launcher.as_deref(), &details)?
+            } else {
+                None
+            };
+            entries.push(json!({"importEvidence":imported,"embeddedIn":embedded,"canUnlink":reversible,"details":details,"manual":manual,"sessions":sessions,"operations":operations,"postBackup":post_backup,"id":i,"media":media,"title":r.get::<_,String>(2)?,"detectedTitle":detected,"path":path,"root":r.get::<_,Option<String>>(9)?,"version":r.get::<_,Option<String>>(4)?,"launcher":r.get::<_,Option<String>>(5)?,"available":available,"f95Work":f95,"saves":self.strings("SELECT path FROM save_location WHERE installation=? ORDER BY path",[&i])?,"candidates":candidates,"snapshots":snapshots,"launches":self.strings("SELECT started FROM launch WHERE installation=? ORDER BY rowid DESC",[&i])?,"versions":self.strings("SELECT version FROM version_seen WHERE installation=? ORDER BY rowid",[&i])?}))
         }
-        Ok(
-            json!({"roots":self.strings("SELECT path FROM root ORDER BY path",[])?, "entries":entries,"media":self.summarize(&entries)?,"directories":self.roots_info()?}),
-        )
+        let mut view = json!({"roots":self.strings("SELECT path FROM root ORDER BY path",[])?, "entries":entries,"media":self.summarize(&entries)?,"directories":self.roots_info()?});
+        updates::classify(&mut view);
+        Ok(view)
     }
 }
 

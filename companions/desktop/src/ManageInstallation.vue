@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   action,
@@ -11,13 +11,19 @@ import {
 const props = defineProps<{
   entry: Entry;
   section?: "saves" | "installations";
+  editVersion?: boolean;
 }>();
 const db = useLibrary(),
   root = ref(""),
   selected = ref(""),
   title = ref(""),
   version = ref(""),
-  launcher = ref("");
+  launcher = ref(props.entry.launcher || "");
+const launchers = computed(() => props.entry.details.launchers ?? []);
+const versionField = ref<HTMLInputElement>();
+onMounted(() => {
+  if (props.editVersion) versionField.value?.focus();
+});
 function similarity(e: Entry) {
   if (
     e.details.fingerprint &&
@@ -51,10 +57,16 @@ interface Plan {
   source: string;
   root: string;
   warning: string;
+  stagingBytes: number;
+  reviewDigest: string;
+  storage: { volume: string; current: number; input: number; staging: number; saveUpperBound: number | null; peakAdditional: number | null }[];
   proposed: string | { title: string; version: string | null };
   currentSaves: string[];
 }
 interface Review {
+  canActivate: boolean;
+  previousBytes: number;
+  previousDigest: string | null;
   mapping: {
     source: string;
     destination: string | null;
@@ -75,7 +87,9 @@ const plan = ref<Plan>(),
   stageFields = ref<Fields>(),
   review = ref<Review>(),
   reviewed = ref(""),
-  next = ref("");
+  next = ref(""),
+  keepPrevious = ref(false),
+  discardApproval = ref("");
 function preview(kind: "move" | "directory" | "zip") {
   db.run(async () => {
     plan.value = undefined;
@@ -91,7 +105,7 @@ function preview(kind: "move" | "directory" | "zip") {
       fields.source = source;
     }
     plan.value = await action<Plan>("plan", fields);
-    stageFields.value = fields;
+    stageFields.value = { ...fields, expected: plan.value.reviewDigest };
     return "";
   });
 }
@@ -104,6 +118,8 @@ function stage() {
     review.value = await action<Review>("review", { operation: r.operation });
     reviewed.value = r.operation;
     next.value = "activate";
+    keepPrevious.value = false;
+    discardApproval.value = "";
     return "Staged copy verified. Review before activating.";
   });
 }
@@ -113,13 +129,22 @@ function inspect(id: string, rollback: boolean) {
     review.value = await action<Review>("review", { operation: id });
     reviewed.value = id;
     next.value = rollback ? "rollback" : "activate";
+    keepPrevious.value = false;
+    discardApproval.value = "";
     return "";
   });
 }
 function confirm() {
   db.run(async () => {
-    await action(next.value, { operation: reviewed.value });
+    const fields: Record<string, unknown> = { operation: reviewed.value };
+    if (next.value === "activate" && review.value?.previousDigest && !keepPrevious.value) {
+      fields.discard_previous = discardApproval.value;
+      fields.reviewed_previous = review.value.previousDigest;
+    }
+    const outcome = await action<{ previous?: { state: string; removedBytes: number; message?: string } }>(next.value, fields);
     review.value = undefined;
+    if (outcome.previous?.state === "purged") return `Active installation updated. ${outcome.previous.removedBytes.toLocaleString()} bytes removed from the previous game.`;
+    if (outcome.previous) return `Active installation updated. Previous game cleanup needs review. ${outcome.previous.message || ""}`;
     return "Active installation updated. The previous directory is retained.";
   });
 }
@@ -170,7 +195,7 @@ function reveal() {
     <button @click="addSave">Select save directory</button>
   </template>
   <template v-if="section !== 'saves'">
-    <details>
+    <details :open="editVersion">
       <summary>Installation settings</summary>
       <p>
         Title source · {{ entry.details.titleSource || "Unknown" }}<br />Version
@@ -188,7 +213,7 @@ function reveal() {
       <p>
         <label
           >Version override
-          <input v-model="version" :placeholder="entry.version || 'Unknown'"
+          <input ref="versionField" v-model="version" :placeholder="entry.version || 'Unknown'"
         /></label>
         <button
           @click="
@@ -198,10 +223,11 @@ function reveal() {
           Apply version
         </button>
       </p>
-      <p>
+      <p v-if="entry.available && !launchers.length">No launch target detected for this copy.</p>
+      <p v-else-if="entry.available && (launchers.length > 1 || !entry.launcher)">
         <select v-model="launcher" aria-label="Native launcher">
           <option value="">Choose a launcher</option>
-          <option v-for="p in entry.details.launchers" :key="p">
+          <option v-for="p in launchers" :key="p" :value="p">
             {{ displayPath(p) }}
           </option>
         </select>
@@ -258,7 +284,7 @@ function reveal() {
         Confirm reassociation
       </button>
     </details>
-    <details v-else>
+    <details v-else :open="entry.operations.some((op) => op.status === 'ready' || op.status === 'staging')">
       <summary>Move or update installation</summary>
       <label
         >Destination library
@@ -287,6 +313,13 @@ function reveal() {
           }}
         </p>
         <p>{{ plan.warning }}</p>
+        <ul>
+          <li v-for="volume in plan.storage" :key="volume.volume">
+            {{ volume.volume }} · {{ volume.current.toLocaleString() }} B current install · {{ volume.input.toLocaleString() }} B existing input · {{ volume.staging.toLocaleString() }} B staged ·
+            {{ volume.saveUpperBound === null ? 'Save space unknown' : `Up to ${volume.saveUpperBound.toLocaleString()} B for saves` }} ·
+            {{ volume.peakAdditional === null ? 'Peak free space unknown' : `Up to ${volume.peakAdditional.toLocaleString()} B additional file contents` }}
+          </li>
+        </ul>
         <button @click="stage">Stage verified copy</button>
       </section>
       <section v-for="op in entry.operations" :key="op.id" class="panel">
@@ -347,10 +380,17 @@ function reveal() {
         }}
       </p>
       <p>{{ review.coverage }}. {{ review.migration }}</p>
-      <button class="primary" @click="confirm">
+      <p v-if="!review.canActivate">This package needs an authored title before it can replace the current installation.</p>
+      <template v-if="review.previousDigest">
+        <label><input v-model="keepPrevious" type="checkbox" /> Keep full previous game for rollback ({{ review.previousBytes.toLocaleString() }} B)</label>
+        <label v-if="!keepPrevious">Type PERMANENTLY DELETE to remove the reviewed previous installation after a verified save backup.
+          <input v-model="discardApproval" autocomplete="off" />
+        </label>
+      </template>
+      <button class="primary" :disabled="!review.canActivate || (!!review.previousDigest && !keepPrevious && discardApproval !== 'PERMANENTLY DELETE')" @click="confirm">
         {{
           next === "activate"
-            ? "Back up known saves and activate"
+            ? review.previousDigest && !keepPrevious ? "Back up saves, activate and remove previous game" : "Back up known saves and activate"
             : "Back up known saves and roll back"
         }}
       </button>

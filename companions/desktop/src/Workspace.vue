@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import GameReleaseCheck from "./GameReleaseCheck.vue";
 import { computed, onMounted, ref, watch } from "vue";
 import { open } from "@tauri-apps/plugin-dialog";
 import AccountSync from "./AccountSync.vue";
@@ -6,13 +7,14 @@ import AppUpdates from "./AppUpdates.vue";
 import DeviceSignIn from "./DeviceSignIn.vue";
 import StorageSetup from "./StorageSetup.vue";
 import StorageReview from "./StorageReview.vue";
+import StorageFolder from "./StorageFolder.vue";
 import {
   action,
   displayPath,
   lastPart,
-  published,
   useLibrary,
   type Directory,
+  type LibraryAction,
   type Media,
 } from "./library";
 const props = defineProps<{
@@ -23,7 +25,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   theme: [string];
-  select: [string];
+  select: [string, LibraryAction?, string?];
   scan: [string?];
 }>();
 const db = useLibrary();
@@ -34,17 +36,6 @@ const roles = {
   downloads: "Downloads",
   backup: "Backup storage",
 };
-const destination = ref(""),
-  plan = ref<
-    {
-      title: string;
-      installation: string;
-      source: string;
-      root: string;
-      warning?: string;
-      error?: string;
-    }[]
-  >([]);
 const preview = ref<{
   recommendations: { path: string; count: number }[];
   entries: { title: string; path: string; version: string | null }[];
@@ -68,11 +59,23 @@ const storage = ref<{
   excluded: string[];
 }>();
 const windows = navigator.platform.startsWith("Win");
+const updateRating = ref("");
+const updateTitles = computed(() => db.media
+  .filter((m) => (m.accountTracked || m.installed || m.followed) &&
+    (!updateRating.value || (m.accountTracked && m.rating != null && m.rating >= Number(updateRating.value))))
+  .sort((a, b) => (b.rating ?? -1) - (a.rating ?? -1) || a.title.localeCompare(b.title)));
 const updateRows = computed(() =>
-  db.media
-    .filter((m) => m.update)
-    .sort((a, b) => a.title.localeCompare(b.title)),
+  updateTitles.value.filter((m) => m.update),
 );
+const readyUpdates = computed(() => updateTitles.value.filter((m) => m.updateEvidence?.ready));
+const publishedUpdates = computed(() => updateTitles.value.filter((m) => m.releaseState === "newer"));
+const otherReleaseData = computed(() => updateTitles.value.filter((m) => m.releaseState !== "newer"));
+const releaseLabel: Record<string, string> = {
+  on_disk: "Published version is available on disk",
+  current: "No newer published version",
+  uncertain: "Release comparison uncertain",
+  unknown: "Published version unknown",
+};
 type Replacement = {
   from: string;
   to: string;
@@ -91,6 +94,7 @@ const updatePlans = ref<
   }[]
 >([]);
 watch(selectedUpdates, () => (updatePlans.value = []));
+watch(updateRating, () => (selectedUpdates.value = []));
 function previewUpdates() {
   db.run(async () => {
     const results: typeof updatePlans.value = [];
@@ -137,7 +141,7 @@ const staged = computed(() =>
   db.entries.flatMap((i) =>
     i.operations
       .filter((o) => ["ready", "staging", "failed"].includes(o.status))
-      .map((o) => ({ ...o, media: i.media, title: i.title })),
+      .map((o) => ({ ...o, media: i.media, installation: i.id, title: i.title })),
   ),
 );
 const activity = computed(() =>
@@ -160,7 +164,9 @@ function run(op: string, fields: Record<string, unknown>, msg: string) {
   });
 }
 async function refresh() {
-  storage.value = await action("storage");
+  const generation = db.accountGeneration;
+  const result = await action<NonNullable<typeof storage.value>>("storage");
+  if (db.accountGeneration === generation) storage.value = result;
 }
 onMounted(() => {
   if (props.view === "Storage" || props.view === "Settings")
@@ -175,7 +181,6 @@ watch(
       refresh().catch((e) => (db.message = String(e)));
   },
 );
-watch(destination, () => (plan.value = []));
 function add(path?: string) {
   db.run(async () => {
     const selected = path || (await open({ directory: true }));
@@ -255,52 +260,7 @@ function gb(value: number | null | undefined) {
   if (value >= 1024 ** 3) return (value / 1024 ** 3).toFixed(1) + " GB";
   return (value / 1024 ** 2).toFixed(1) + " MB";
 }
-function bulk() {
-  db.run(async () => {
-    const root = destination.value;
-    const rows: typeof plan.value = [];
-    for (const game of props.selection) {
-      try {
-        const result = await action<{
-          source: string;
-          root: string;
-          warning: string;
-        }>("plan", { installation: game.active, root });
-        rows.push({ title: game.title, installation: game.active, ...result });
-      } catch (e) {
-        rows.push({
-          title: game.title,
-          installation: game.active,
-          root,
-          source: "",
-          error: String(e),
-        });
-      }
-    }
-    plan.value = rows;
-    return "";
-  });
-}
-function stageBulk() {
-  db.run(async () => {
-    let count = 0;
-    const failures: string[] = [];
-    for (const row of plan.value.filter((r) => !r.error)) {
-      try {
-        await action("stage", {
-          installation: row.installation,
-          root: row.root,
-        });
-        count++;
-      } catch (e) {
-        failures.push(row.title + " · " + String(e));
-      }
-    }
-    plan.value = [];
-    await refresh();
-    return [count + " copies staged for review.", ...failures].join("\n");
-  });
-}
+
 </script>
 <template>
   <section class="page workspace">
@@ -308,7 +268,9 @@ function stageBulk() {
       <div>
         <h1>{{ view }}</h1>
         <p v-if="view === 'Updates'">
-          {{ updateRows.length }} newer local copies
+          Ready to play {{ readyUpdates.length }} ·
+          Newer published releases without an available installation {{ publishedUpdates.length }} ·
+          Queued or failed installation operations {{ staged.length }}
         </p>
         <p v-if="view === 'Storage'">
           {{ db.directories.length }} registered directories
@@ -472,81 +434,99 @@ function stageBulk() {
       <AccountSync :key="db.accountGeneration" />
     </template>
     <template v-else-if="view === 'Storage'">
-      <StorageReview />
-      <div class="volume-grid">
-        <section v-for="v in storage?.volumes" :key="v.label" class="panel">
-          <h2>{{ displayPath(v.label) }}</h2>
-          <progress
-            v-if="v.capacity && v.free !== null"
-            :value="v.capacity - v.free"
-            :max="v.capacity"
-          ></progress>
-          <p>{{ gb(v.free) }} free of {{ gb(v.capacity) }}</p>
-        </section>
-      </div>
-      <section class="panel">
-        <h2>Registered directories</h2>
-        <p>{{ gb(storage?.backupBytes) }} of verified snapshot payloads</p>
-        <div v-for="dir in storage?.directories" :key="dir.path" class="line">
-          <div>
-            <strong>{{ dir.name || lastPart(dir.path) }}</strong><small
-              class="path"
-              >{{ displayPath(dir.path) }} ·
-              {{ roles[dir.role as keyof typeof roles] }}</small
-            ><small
-              >{{ dir.installed }} installations · {{ dir.pending }} staged ·
-              {{
-                dir.measurement
-                  ? gb(dir.measurement.bytes) +
-                    " game files / " +
-                    gb(dir.measurement.retainedBytes) +
-                    " retained" +
-                    (dir.measurement.partial ? " (partial)" : "")
-                  : "Size unmeasured"
-              }}<template v-if="dir.quarantineBytes">
-                &middot; {{ gb(dir.quarantineBytes) }} in quarantine</template
-              ></small
+      <StorageFolder
+        :key="db.accountGeneration"
+        :directories="storage?.directories"
+        :initial="selection"
+        @review="(media, installation) => emit('select', media, 'installations', installation)"
+      />
+      <details class="panel">
+        <summary>Advanced storage review</summary>
+        <StorageReview />
+        <div class="volume-grid">
+          <section v-for="v in storage?.volumes" :key="v.label" class="panel">
+            <h2>{{ displayPath(v.label) }}</h2>
+            <progress
+              v-if="v.capacity && v.free !== null"
+              :value="v.capacity - v.free"
+              :max="v.capacity"
+            ></progress>
+            <p>{{ gb(v.free) }} free of {{ gb(v.capacity) }}</p>
+          </section>
+        </div>
+        <section class="panel">
+          <h2>Registered directories</h2>
+          <p>{{ gb(storage?.backupBytes) }} of verified snapshot payloads</p>
+          <div v-for="dir in storage?.directories" :key="dir.path" class="line">
+            <div>
+              <strong>{{ dir.name || lastPart(dir.path) }}</strong><small
+                class="path"
+                >{{ displayPath(dir.path) }} ·
+                {{ roles[dir.role as keyof typeof roles] }}</small
+              ><small
+                >{{ dir.installed }} installations · {{ dir.pending }} staged ·
+                {{
+                  dir.measurement
+                    ? gb(dir.measurement.bytes) +
+                      " game files / " +
+                      gb(dir.measurement.retainedBytes) +
+                      " retained" +
+                      (dir.measurement.partial ? " (partial)" : "")
+                    : "Size unmeasured"
+                }}<template v-if="dir.quarantineBytes">
+                  &middot; {{ gb(dir.quarantineBytes) }} in quarantine</template
+                ></small
+              >
+            </div>
+            <button
+              @click="
+                run('measure_storage', { path: dir.path }, 'Directory measured.')
+              "
             >
+              Measure size
+            </button>
           </div>
-          <button
-            @click="
-              run('measure_storage', { path: dir.path }, 'Directory measured.')
-            "
-          >
-            Measure size
-          </button>
-        </div>
-      </section>
-      <section class="panel">
-        <h2>Move selected games</h2>
-        <p>{{ selection.length }} selected in Library</p>
-        <div class="toolbar">
-          <select v-model="destination" aria-label="Destination directory">
-            <option value="">Choose a destination</option>
-            <option v-for="d in db.directories" :key="d.path" :value="d.path">
-              {{ d.name || lastPart(d.path) }}
-            </option></select
-          ><button :disabled="!selection.length || !destination" @click="bulk">
-            Preview moves
-          </button>
-        </div>
-        <div v-for="r in plan" :key="r.installation" class="line">
-          <strong>{{ r.title }}</strong><small class="path">{{
-            r.error || displayPath(r.source) + " → " + displayPath(r.root)
-          }}</small>
-        </div>
-        <button v-if="plan.some((p) => !p.error)" @click="stageBulk">
-          Stage valid moves
-        </button>
-      </section>
+        </section>
+      </details>
     </template>
     <template v-else-if="view === 'Updates'">
+      <GameReleaseCheck :key="db.accountGeneration" />
+      <label class="toolbar">
+        Minimum OmniList account rating
+        <select v-model="updateRating">
+          <option value="">Any rating</option>
+          <option value="0">Any rated game</option>
+          <option value="7">7 or higher</option>
+          <option value="8">8 or higher</option>
+          <option value="9">9 or higher</option>
+        </select>
+      </label>
       <section class="panel">
-        <h2>Ready on disk</h2>
-        <p v-if="!updateRows.length">
-          Group local copies to compare installed versions. Ambiguous version
-          strings stay in review.
-        </p>
+        <h2>Ready to play on disk</h2>
+        <p v-if="!readyUpdates.length">No playable copy with a verified version newer than the recorded played version.</p>
+        <div v-for="m in readyUpdates" :key="m.id" class="line">
+          <div>
+            <strong>{{ m.title }}</strong>
+            <small>Played {{ m.playedVersion }} &middot; Installed {{ m.updateEvidence!.ready!.version }}</small>
+            <small>No Desktop launch recorded for this copy<template v-if="m.releaseState === 'on_disk'"> &middot; Published version on disk</template></small>
+          </div>
+          <button @click="emit('select', m.id, 'installations', m.updateEvidence!.ready!.installation)">Open installed copy</button>
+        </div>
+      </section>
+      <section class="panel">
+        <h2>Newer published releases without an available installation</h2>
+        <p v-if="!publishedUpdates.length">No newer published release confirmed to need an installation.</p>
+        <div v-for="m in publishedUpdates" :key="m.id" class="line">
+          <div>
+            <strong>{{ m.title }}</strong>
+            <small>Published {{ m.updateEvidence?.publishedVersion }}<template v-if="m.playedVersion"> &middot; Played {{ m.playedVersion }}</template></small>
+          </div>
+          <button @click="emit('select', m.id)">Open release details</button>
+        </div>
+      </section>
+      <details class="panel">
+        <summary>Local replacement review ({{ updateRows.length }})</summary>
+        <p v-if="!updateRows.length">No newer comparable copy is available to replace the active installation.</p>
         <div v-if="updateRows.length" class="toolbar">
           <button :disabled="!selectedUpdates.length" @click="previewUpdates">
             Preview selected replacements
@@ -561,7 +541,7 @@ function stageBulk() {
             ></label
           ><button @click="emit('select', m.id)">Review replacement</button>
         </div>
-      </section>
+      </details>
       <section v-if="updatePlans.length" class="panel">
         <h2>Replacement preview</h2>
         <p>Back up known saves and retain both local copies.</p>
@@ -604,82 +584,27 @@ function stageBulk() {
         <h2>Installation queue</h2>
         <p v-if="!staged.length">No pending installation operations.</p>
         <div class="line" v-for="r in staged" :key="r.id">
-          <span>{{ r.title }} · {{ r.kind }} · {{ r.status }}</span
-          ><button @click="emit('select', r.media)">Open game</button>
+          <span>{{ r.title }} · {{ r.kind }} · {{ r.status === "ready" ? "Staged, awaiting activation" : r.status }}</span
+          ><button @click="emit('select', r.media, 'installations', r.installation)">Review installation</button>
         </div>
       </section>
-      <section class="panel">
-        <h2>Followed and newer published versions</h2>
-        <p
-          v-if="!db.media.some((m) => m.followed || m.releaseState === 'newer')"
-        >
-          Follow a game in its Overview to see release information here.
-        </p>
-        <div
-          v-for="m in db.media
-            .filter((m) => m.followed || m.releaseState === 'newer')
-            .sort(
-              (a, b) =>
-                Number(b.releaseState === 'newer') -
-                  Number(a.releaseState === 'newer') ||
-                (b.rating || 0) - (a.rating || 0),
-            )"
-          :key="m.id"
-          class="line"
-        >
+      <details class="panel">
+        <summary>Other published release information ({{ otherReleaseData.length }})</summary>
+        <p v-if="!otherReleaseData.length">No other games match this view.</p>
+        <div v-for="m in otherReleaseData" :key="m.id" class="line">
           <div>
-            <button class="quiet" @click="emit('select', m.id)">
-              {{ m.title }}</button><small
-              >{{ m.installState }} &middot;
-              {{
-                m.releaseState === "newer"
-                  ? "Newer published release"
-                  : m.releaseState === "current"
-                    ? "Comparable release checked"
-                    : "Release unknown or uncertain"
-              }}
-              <template v-if="m.playedVersion">
-                &middot; played {{ m.playedVersion }}</template
-              ></small
-            >
+            <button class="quiet" @click="emit('select', m.id)">{{ m.title }}</button>
+            <small>{{ m.updateEvidence?.distinctInstallments ? "Separate installments need review" : releaseLabel[m.releaseState] }}
+              <template v-if="m.updateEvidence?.publishedVersion"> &middot; {{ m.updateEvidence.publishedVersion }}</template>
+              <template v-if="m.followed"> &middot; Followed</template>
+            </small>
           </div>
-          <button
-            v-if="m.catalog || m.companionLinked"
-            @click="
-              run('catalog_refresh', { media: m.id }, 'Catalog refreshed.')
-            "
-          >
-            Check published releases
+          <button v-if="m.catalog || m.companionLinked"
+            @click="run('catalog_refresh', { media: m.id }, 'Latest available OmniList catalog data loaded.')">
+            Reload catalog release data
           </button>
         </div>
-      </section>
-      <section class="panel">
-        <h2>Published release data</h2>
-        <p v-if="!db.media.some((m) => m.catalog)">
-          Link a game to the OmniList catalog to check its publisher and
-          provider versions.
-        </p>
-        <div
-          v-for="m in db.media.filter((m) => m.catalog)"
-          :key="m.id"
-          class="line"
-        >
-          <span
-            >{{ m.title
-            }}<small>{{
-              published(m)
-                .map((r) => r.source + " " + r.version)
-                .join(" / ") || "No provider version"
-            }}</small></span
-          ><button
-            @click="
-              run('catalog_refresh', { media: m.id }, 'Catalog refreshed.')
-            "
-          >
-            Check releases
-          </button>
-        </div>
-      </section>
+      </details>
     </template>
     <template v-else>
       <section class="panel">

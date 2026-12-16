@@ -44,6 +44,14 @@ pub fn identity_key(value: &str) -> String {
         .collect()
 }
 
+pub(super) fn part_markers(value: &str) -> impl Iterator<Item = String> + '_ {
+    static PART: OnceLock<Regex> = OnceLock::new();
+    let pattern = PART.get_or_init(|| Regex::new(
+        r"(?i)\b(?:chapter|chp\.?|episode|season|part)[-_ .]*\d+(?:[.-]\d+)*|\b(?:prologue|epilogue)\b"
+    ).unwrap());
+    pattern.find_iter(value).map(|m| identity_key(m.as_str()))
+}
+
 pub fn trusted_version(details: &Value) -> bool {
     matches!(
         details["versionConfidence"].as_str(),

@@ -1,6 +1,9 @@
 use super::*;
 use sha2::{Digest, Sha256};
+use std::cell::Cell;
 use std::collections::{btree_map::Entry, BTreeMap, HashMap, HashSet};
+
+const SYNC_TIMEOUT_BACKOFF: Duration = Duration::from_millis(500);
 
 fn game_kind(kind: &Value) -> bool {
     matches!(kind.as_str(), Some("GAME" | "VN" | "AVN"))
@@ -8,6 +11,7 @@ fn game_kind(kind: &Value) -> bool {
 pub(super) fn status(value: &str) -> &str {
     match value {
         "playing" | "repeating" => "in_progress",
+        "caught-up" => "caught_up",
         "completed" => "completed",
         "dropped" => "dropped",
         "on-hold" | "paused" => "on_hold",
@@ -77,7 +81,7 @@ fn request_key(plan: &str, suffix: &str) -> String {
 }
 
 impl Library {
-    fn companion_local(&self, media: &str) -> Result<Value> {
+    pub(super) fn companion_local(&self, media: &str) -> Result<Value> {
         Ok(self.objects(
             "SELECT json_object('rating',p.rating,'progress',p.progress,'state',r.state,'playedVersion',r.played_version,'followed',r.followed,'collection',d.collection) FROM media m LEFT JOIN personal p ON p.media_id=m.id LEFT JOIN progress_record r ON r.media=m.id LEFT JOIN media_details d ON d.media=m.id WHERE m.id=?",
             media)?.pop().unwrap_or_default())
@@ -102,12 +106,31 @@ impl Library {
                 .optional()?
                 .unwrap_or(0)
         };
+        // Share one retry across the refresh so slow pages cannot each extend it.
+        let timeout_retry_available = Cell::new(true);
         for _ in 0..25 {
             let response = catalog::authenticated(client, account, |c, a| {
-                Ok(c.get(a.origin.join("api/companion/v1/sync")?)
-                    .query(&[("after", after), ("limit", 100)])
-                    .bearer_auth(&a.access)
-                    .send()?)
+                let url = a.origin.join("api/companion/v1/sync")?;
+                let send_page = || {
+                    c.get(url.clone())
+                        .query(&[("after", after), ("limit", 100)])
+                        .bearer_auth(&a.access)
+                        .send()
+                };
+                let response = match send_page() {
+                    Err(error) if error.is_timeout() && timeout_retry_available.replace(false) => {
+                        // Resend just the GET at the same committed cursor.
+                        std::thread::sleep(SYNC_TIMEOUT_BACKOFF);
+                        send_page()
+                    }
+                    result => result,
+                };
+                match response {
+                    Err(error) if error.is_timeout() => Err(error).context(
+                        "OmniList sync page timed out. Refresh to resume from the last saved page",
+                    ),
+                    result => Ok(result?),
+                }
             })?;
             let returned = response["cursor"]
                 .as_u64()
@@ -132,7 +155,8 @@ impl Library {
             }
             for change in changes.iter().filter_map(sanitize) {
                 tx.execute(
-                    "INSERT OR REPLACE INTO companion_change VALUES(?,?,?,?,?,?)",
+                    "INSERT INTO companion_change VALUES(?,?,?,?,?,?) ON CONFLICT(origin,account,kind,resource)
+                     DO UPDATE SET revision=excluded.revision,value=excluded.value WHERE excluded.revision>companion_change.revision",
                     params![
                         origin,
                         owner,
@@ -158,6 +182,99 @@ impl Library {
             }
         }
         Ok(after)
+    }
+    pub(super) fn fetch_revised_game_tracking(
+        &self,
+        client: &reqwest::blocking::Client,
+        account: &mut catalog::Account,
+    ) -> Result<()> {
+        let origin = account.origin.as_str().to_owned();
+        let owner = account.id.clone();
+        let mut after = self
+            .db
+            .query_row(
+                "SELECT cursor FROM companion_revised_cursor WHERE origin=? AND account=?",
+                params![origin, owner],
+                |r| r.get::<_, u64>(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        for _ in 0..25 {
+            let page = catalog::authenticated(client, account, |c, a| {
+                Ok(c.get(a.origin.join("api/companion/v1/sync")?)
+                    .bearer_auth(&a.access)
+                    .query(&[("after", after), ("limit", 100), ("savedWorkRevision", 1)])
+                    .send()?)
+            })?;
+            let cursor = page["cursor"]
+                .as_u64()
+                .context("Invalid saved-work cursor")?;
+            let more = page["hasMore"]
+                .as_bool()
+                .context("Invalid saved-work pagination")?;
+            ensure!(
+                cursor >= after && (!more || cursor > after),
+                "Saved-work cursor did not advance"
+            );
+            let tx = self.db.unchecked_transaction()?;
+            for change in page["changes"]
+                .as_array()
+                .context("Invalid saved-work changes")?
+            {
+                if change["type"] != "tracking" || change["deleted"] == true {
+                    continue;
+                }
+                let binding = &change["value"];
+                let tracking = &binding["tracking"];
+                // The revised binding omits the work title and kind. The ordinary
+                // sync supplies those fields and filters reading entries.
+                if !tracking
+                    .as_object()
+                    .is_some_and(|fields| fields.contains_key("lastPlayedVersion"))
+                {
+                    continue;
+                }
+                let revision = change["revision"]
+                    .as_u64()
+                    .context("Invalid saved-work revision")?;
+                let resource = catalog::entity_id(change["id"].as_str().unwrap_or_default())?;
+                let entity = catalog::entity_id(binding["mediaId"].as_str().unwrap_or_default())?;
+                ensure!(
+                    binding["trackingId"] == resource && binding["trackingRevision"] == revision,
+                    "Unexpected saved-work binding"
+                );
+                if self
+                    .db
+                    .query_row(
+                        "SELECT cursor FROM companion_cursor WHERE origin=? AND account=?",
+                        params![origin, owner],
+                        |r| r.get::<_, u64>(0),
+                    )
+                    .optional()?
+                    .unwrap_or(0)
+                    < revision
+                {
+                    // A change arrived between the two feeds. Commit only the
+                    // cursor through the preceding cached changes and resume later.
+                    tx.commit()?;
+                    return Ok(());
+                }
+                tx.execute("UPDATE companion_change SET value=json_set(value,'$.status',?6,'$.savedWorkRevision',1,
+                    '$.accountInstalledVersion',?7) WHERE origin=?1 AND account=?2 AND kind='tracking'
+                    AND resource=?3 AND revision=?4 AND json_extract(value,'$.media.id')=?5",
+                    params![origin, owner, resource, revision, entity, tracking["status"].as_str(), tracking["installedVersion"]["value"].as_str()])?;
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO companion_revised_cursor VALUES(?,?,?)",
+                params![origin, owner, cursor],
+            )?;
+            tx.commit()?;
+            after = cursor;
+            if !more {
+                return Ok(());
+            }
+        }
+        anyhow::bail!("Saved-work sync is still pending. Refresh to continue.")
     }
     pub(super) fn refresh_review_account(&self) -> Result<Value> {
         catalog::with_account(&self.home, |client, account| {

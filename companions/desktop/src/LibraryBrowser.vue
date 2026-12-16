@@ -1,12 +1,78 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { displayPath, lastPart, type Media, useLibrary, published, titleSearchKey } from "./library";
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
+import { action, displayPath, lastPart, type LibraryAction, type Media, useLibrary, published, titleSearchKey } from "./library";
 import Cover from "./Cover.vue";
-const props = defineProps<{ review: boolean }>();
-const emit = defineEmits<{ select: [Media] }>();
+const props = defineProps<{ review: boolean; accountOnly?: boolean; openedTitle?: string }>();
+const mode = defineModel<string>("mode", { required: true });
+const emit = defineEmits<{ select: [Media, LibraryAction?] }>();
 const db = useLibrary();
+const menu = shallowRef<{ media: Media; anchor: HTMLElement; x: number; y: number }>();
+const menuPanel = ref<HTMLElement>();
+const menuEntry = computed(() => {
+  const media = menu.value?.media;
+  if (!media) return;
+  return db.entries.find((entry) => entry.available && entry.id === (media.active || media.installations[0]));
+});
+const canRevealSaves = computed(() => menuEntry.value && (
+  !menuEntry.value.manual.length && menuEntry.value.details.primarySave
+));
+const installedCount = computed(() => db.media.filter((m) => m.installed).length);
+const accountCount = computed(() => db.media.filter((m) => m.accountTracked).length);
+
+async function showMenu(event: MouseEvent | KeyboardEvent, media: Media) {
+  const row = event.currentTarget as HTMLElement;
+  const anchor = row.matches(".game-title") ? row : row.querySelector<HTMLElement>(".game-title");
+  if (!anchor) return;
+  event.preventDefault();
+  const rect = anchor.getBoundingClientRect();
+  const pointer = event instanceof MouseEvent && (event.clientX || event.clientY);
+  menu.value = { media, anchor, x: pointer ? event.clientX : rect.left,
+    y: pointer ? event.clientY : rect.bottom };
+  await nextTick();
+  const panel = menuPanel.value;
+  if (!panel || !menu.value) return;
+  panel.style.left = Math.max(4, Math.min(menu.value.x, window.innerWidth - panel.offsetWidth - 4)) + "px";
+  panel.style.top = Math.max(4, Math.min(menu.value.y, window.innerHeight - panel.offsetHeight - 4)) + "px";
+  panel.querySelector("button")?.focus();
+}
+function menuKey(event: KeyboardEvent, media: Media) {
+  if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) void showMenu(event, media);
+}
+function closeMenu(restore: boolean) {
+  const anchor = menu.value?.anchor;
+  menu.value = undefined;
+  if (restore) anchor?.focus();
+}
+function navigateMenu(event: KeyboardEvent) {
+  if (event.key === "Escape" || event.key === "Tab") {
+    if (event.key === "Escape") event.preventDefault();
+    closeMenu(true);
+    return;
+  }
+  const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
+  if (!keys.includes(event.key)) return;
+  const buttons = Array.from(menuPanel.value?.querySelectorAll("button") || []);
+  const current = buttons.indexOf(document.activeElement as HTMLButtonElement);
+  const last = buttons.length - 1;
+  const next = event.key === "Home" ? 0 : event.key === "End" ? last :
+    event.key === "ArrowDown" ? (current + 1) % buttons.length : (current <= 0 ? last : current - 1);
+  event.preventDefault();
+  buttons[next]?.focus();
+}
+function openAction(intent?: LibraryAction) {
+  const media = menu.value?.media;
+  closeMenu(true);
+  if (media) emit("select", media, intent);
+}
+function reveal(saves: boolean) {
+  const installation = menuEntry.value?.id;
+  closeMenu(true);
+  if (installation) db.run(async () => {
+    await action("reveal_installation", { installation, saves });
+    return "";
+  });
+}
 const search = ref(""),
-  mode = ref(localStorage.getItem("library-view") || "table"),
   sort = ref("title"),
   descending = ref(false);
 const state = ref(""),
@@ -19,7 +85,14 @@ const state = ref(""),
   played = ref("");
 const include = ref<string[]>([]),
   exclude = ref<string[]>([]);
-const quick = ref("");
+const quick = ref(props.accountOnly ? "account" : "");
+watch(() => props.accountOnly, (on) => {
+  if (on) quick.value = "account";
+  else if (quick.value === "account") quick.value = "";
+});
+watch(() => props.review, (review) => {
+  if (review && quick.value === "account") quick.value = "";
+});
 const selected = ref(new Set<string>());
 const fields = [
   "Installed",
@@ -46,10 +119,7 @@ const columns = ref<string[]>(
       '["Installed","Latest","State","Rating","Last played"]',
   ),
 );
-watch(mode, (m) => {
-  localStorage.setItem("library-view", m);
-  reset();
-});
+watch(mode, reset);
 watch(columns, (c) =>
   localStorage.setItem("library-columns", JSON.stringify(c)),
 );
@@ -62,6 +132,49 @@ const tagsFor = (m: Media) => [
 ];
 const unique = (items: string[]) =>
   [...new Set(items.filter(Boolean))].sort((a, b) => a.localeCompare(b));
+const enginesByTitle = computed(() => {
+  const observed = new Map<string, { available: boolean; engines: Set<string> }>();
+  for (const entry of db.entries) {
+    if (entry.embeddedIn) continue;
+    let title = observed.get(entry.media);
+    if (!title || (entry.available && !title.available)) {
+      title = { available: entry.available, engines: new Set() };
+      observed.set(entry.media, title);
+    }
+    const detected = entry.details.engine;
+    if (detected && (entry.available || !title.available)) title.engines.add(detected);
+  }
+  return observed;
+});
+const engines = computed(() =>
+  unique([...enginesByTitle.value.values()].flatMap((title) => [...title.engines])),
+);
+const unknownEngine = computed(() =>
+  db.media.some((title) => !enginesByTitle.value.get(title.id)?.engines.size),
+);
+watch([engines, unknownEngine], ([detected, hasUnknown]) => {
+  if (engine.value && !detected.includes(engine.value) && !(engine.value === "unknown" && hasUnknown)) {
+    engine.value = "";
+  }
+});
+const installationF95Links = computed(() => {
+  const threads = new Map<string, Set<string>>();
+  for (const entry of db.entries) {
+    if (entry.embeddedIn || !entry.available || !entry.f95Work?.id) continue;
+    const links = threads.get(entry.media) ?? new Set<string>();
+    links.add(entry.f95Work.id);
+    threads.set(entry.media, links);
+  }
+  return threads;
+});
+function linkedToF95(title: Media) {
+  const refs = title.providers.filter((reference) => reference.provider.toLowerCase() === "f95");
+  if (refs.length) {
+    const ids = new Set(refs.map((reference) => reference.id));
+    return ids.size === 1 && /^[1-9]\d{0,15}$/.test(refs[0].id);
+  }
+  return installationF95Links.value.get(title.id)?.size === 1;
+}
 const tags = computed(() => unique(db.media.flatMap(tagsFor)));
 const categories = computed(() =>
   unique(db.media.map((m) => m.details?.category || "")),
@@ -137,6 +250,9 @@ const results = computed(() => {
   const q = titleSearchKey(search.value);
   return db.media
     .filter((m) => {
+      if (quick.value === "account" && !m.accountTracked) return false;
+      if (quick.value === "unlinked-f95" && linkedToF95(m)) return false;
+      if (quick.value === "unlinked-catalog" && (m.catalog || m.providers.length || linkedToF95(m))) return false;
       if (quick.value === "uninstalled" && m.installState !== "uninstalled")
         return false;
       if (quick.value === "rated" && (m.rating ?? 0) < 8) return false;
@@ -186,7 +302,10 @@ const results = computed(() => {
         (version.value === "known" && !m.version)
       )
         return false;
-      if (engine.value && engine.value !== m.engine) return false;
+      if (engine.value) {
+        const detected = enginesByTitle.value.get(m.id)?.engines;
+        if (engine.value === "unknown" ? detected?.size : !detected?.has(engine.value)) return false;
+      }
       if (
         (played.value === "played" && !m.lastPlayed) ||
         (played.value === "never" && m.lastPlayed)
@@ -249,6 +368,23 @@ const end = computed(() =>
 const visible = computed(() =>
   results.value.slice(start.value * perRow.value, end.value * perRow.value),
 );
+const updateVersions = computed(() => {
+  const available = new Map(db.entries.filter((entry) => entry.available).map((entry) => [entry.id, entry.version]));
+  const updates = new Map<string, { from: string; to: string; label: string }>();
+  for (const title of db.media) {
+    if (!title.installed || !title.version) continue;
+    const local = title.update ? available.get(title.update) : null;
+    const published = title.updateEvidence?.newerThanInstalled ? title.updateEvidence.publishedVersion : null;
+    const usePublished = published && (title.releaseState === "newer" || !local);
+    const to = usePublished ? published : local;
+    if (to) updates.set(title.id, {
+      from: title.version,
+      to,
+      label: `Installed ${title.version}. ${usePublished ? "Published update" : "Newer copy on disk"} ${to}`,
+    });
+  }
+  return updates;
+});
 let observer: ResizeObserver | undefined;
 function reset() {
   if (viewport.value) viewport.value.scrollTop = 0;
@@ -276,6 +412,7 @@ watch(
 );
 onMounted(() => {
   observer = new ResizeObserver(([entry]) => {
+    if (!entry.contentRect.width) return;
     width.value = entry.contentRect.width;
     height.value = entry.contentRect.height;
   });
@@ -324,15 +461,11 @@ function cp(m: Media, field: string) {
         <p>
           {{ results.length.toLocaleString() }}
           {{ results.length === 1 ? "game" : "games" }}
-          <span v-if="!review"
-            >·
-            {{
-              db.entries.filter((e) => !e.embeddedIn).length.toLocaleString()
-            }}
-            installations</span
-          >
+          <span v-if="!review"> · {{ accountCount.toLocaleString() }} in OmniList · {{ installedCount.toLocaleString() }} installed here</span>
         </p>
       </div>
+      <div class="library-header-actions">
+      <slot name="account" />
       <div class="segmented" aria-label="Library layout">
         <button
           v-for="label in ['sidebar', 'table', 'grid']"
@@ -342,6 +475,7 @@ function cp(m: Media, field: string) {
         >
           {{ label[0].toUpperCase() + label.slice(1) }}
         </button>
+      </div>
       </div>
     </div>
     <div class="toolbar">
@@ -353,6 +487,9 @@ function cp(m: Media, field: string) {
       />
       <select v-model="quick" aria-label="Quick view">
         <option value="">Quick views</option>
+        <option v-if="!review" value="account">OmniList account</option>
+        <option value="unlinked-f95">Unlinked to F95</option>
+        <option value="unlinked-catalog">No catalog link</option>
         <option value="uninstalled">Uninstalled</option>
         <option value="rated">Rating 8 and up</option>
         <option value="completed">Completed or caught up</option>
@@ -425,8 +562,8 @@ function cp(m: Media, field: string) {
             >Engine
             <select v-model="engine">
               <option value="">Any engine</option>
-              <option value="Ren'Py">Ren’Py</option>
-              <option>Electron</option>
+              <option v-for="detected in engines" :key="detected" :value="detected">{{ detected === "Ren'Py" ? "Ren’Py" : detected }}</option>
+              <option v-if="unknownEngine" value="unknown">Unknown engine</option>
             </select></label
           >
           <label
@@ -481,6 +618,7 @@ function cp(m: Media, field: string) {
         :selected="db.media.filter((m) => selected.has(m.id))"
       />
     </div>
+    <slot name="setup" />
     <div
       class="table-head"
       v-if="mode === 'table'"
@@ -516,6 +654,7 @@ function cp(m: Media, field: string) {
             class="game-row"
             :class="'layout-' + mode"
             :style="{ height: rowHeight + 'px' }"
+            @contextmenu="showMenu($event, m)"
           >
             <input
               type="checkbox"
@@ -523,11 +662,19 @@ function cp(m: Media, field: string) {
               :checked="selected.has(m.id)"
               @change="toggle(m.id)"
             />
-            <button class="game-title" @click="emit('select', m)">
+            <button class="game-title" aria-haspopup="menu" :aria-current="openedTitle === m.id ? 'true' : undefined" @keydown="menuKey($event, m)" @click="emit('select', m)">
               <Cover v-if="mode === 'grid'" :game="m" /><strong
                 :title="m.title"
                 >{{ m.title }}</strong
-              ><small v-if="mode !== 'table'"
+              ><small v-if="updateVersions.has(m.id)" class="listing-update"
+                :title="updateVersions.get(m.id)?.label" :aria-label="updateVersions.get(m.id)?.label">
+                {{ updateVersions.get(m.id)?.from }}
+                <span aria-hidden="true">→</span>
+                <b>{{ updateVersions.get(m.id)?.to }}</b>
+                <span v-if="mode !== 'table' || m.installations.length > 1" class="listing-copy-count">
+                  · {{ m.installations.length }} {{ m.installations.length === 1 ? "copy" : "copies" }}
+                </span>
+              </small><small v-else-if="mode !== 'table'"
                 >{{ m.version || "Unknown version" }} ·
                 {{ m.installations.length }}
                 {{ m.installations.length === 1 ? "copy" : "copies" }}</small
@@ -548,5 +695,17 @@ function cp(m: Media, field: string) {
         </div>
       </div>
     </div>
+    <Teleport to="body">
+      <div v-if="menu" class="item-menu-layer" @pointerdown.self="closeMenu(false)">
+        <div ref="menuPanel" class="item-menu" role="menu" :aria-label="'Actions for ' + menu.media.title" @keydown="navigateMenu">
+          <button role="menuitem" tabindex="-1" @click="openAction()">Open details</button>
+          <button v-if="menuEntry" role="menuitem" tabindex="-1" @click="openAction('version')">Edit installed version</button>
+          <button role="menuitem" tabindex="-1" @click="openAction('category')">Edit categorization</button>
+          <button v-if="menuEntry" role="menuitem" tabindex="-1" @click="reveal(false)">Reveal installation folder</button>
+          <button v-if="menuEntry || menu.media.savesFound" role="menuitem" tabindex="-1" @click="openAction('saves')">Open save locations</button>
+          <button v-if="canRevealSaves" role="menuitem" tabindex="-1" @click="reveal(true)">Reveal main save folder</button>
+        </div>
+      </div>
+    </Teleport>
   </section>
 </template>

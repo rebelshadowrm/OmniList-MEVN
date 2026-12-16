@@ -7,3 +7,9 @@ Goals
 -------------------------------  
 The main goal of the project is allow the user varying customization options within their account. Most notable is the custom theme picker.
 The rest of the site will act as a fully functional anime list website, complete with discussions and reviews.  
+
+Desktop companion
+-------------------------------
+
+OmniList Desktop scans installed games, links catalog entries, tracks versions and preserves saves.
+See the [Desktop project overview](companions/desktop/README.md) for the app features, source layout, development setup and Windows update instructions.

@@ -4,7 +4,7 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { action, useLibrary } from "./library";
 
 type ReviewRow = { media: string; title: string; reason: string; canLink: boolean };
-type Preview = { ready: number; rated: number; duplicates: number; installations: number; digest: string; review: ReviewRow[] };
+type Preview = { ready: number; rated: number; duplicates: number; installations: number; localGroups: number; accountTracked: number; reusedExact: number; digest: string; review: ReviewRow[] };
 type Candidate = { omniListId: string; title?: string; developer?: string };
 type CandidateDetail = { entity: string; title: string; refs: { provider: string; externalId: string }[] };
 type Source = { provider: string; externalId: string; title?: string };
@@ -21,10 +21,14 @@ const query = ref("");
 const page = ref(0);
 const selected = ref<ReviewRow>();
 const title = ref("");
+const developer = ref("");
 const provider = ref("VNDB");
 const providerId = ref("");
 const candidates = ref<Candidate[]>([]);
 const detail = ref<CandidateDetail>();
+const checkedReference = ref<Source>();
+const referenceMatches = computed(() => !checkedReference.value || detail.value?.refs.some(row =>
+  row.provider === checkedReference.value?.provider && row.externalId === checkedReference.value?.externalId));
 const evidenceFolder = ref<string>();
 const evidence = ref<Evidence>();
 const batchMatches = ref<Record<string, MatchRow>>({});
@@ -72,10 +76,11 @@ onMounted(() => work(reload));
 
 function review(row: ReviewRow) {
   selected.value = row;
-  title.value = row.title;
+  title.value = developer.value = "";
   providerId.value = "";
   candidates.value = batchMatches.value[row.media]?.candidates ?? [];
   detail.value = undefined;
+  checkedReference.value = undefined;
   message.value = error.value = "";
 }
 
@@ -122,8 +127,9 @@ function useSource(source: Source) {
   return search();
 }
 
-async function inspect(entity: string) {
+async function inspect(entity: string, reference?: Source) {
   detail.value = undefined;
+  checkedReference.value = reference;
   detail.value = await action<CandidateDetail>("localgen_inspect", { entity });
 }
 
@@ -131,22 +137,28 @@ function search() {
   return work(async () => {
     candidates.value = [];
     detail.value = undefined;
-    const id = providerId.value.trim().toLowerCase();
-    const hint = id ? { provider: provider.value, providerId: id } : { title: title.value.trim() };
-    const result = await action<{ items: (Candidate & { state: string; candidates?: Candidate[] })[] }>(
+    checkedReference.value = undefined;
+    const id = providerId.value.trim();
+    const hint = id ? { provider: provider.value, providerId: id } : {
+      title: title.value.trim(), ...(developer.value.trim() ? { developer: developer.value.trim() } : {}),
+    };
+    const result = await action<{ items: (Candidate & { state: string; reference?: Source; candidates?: Candidate[] })[] }>(
       "catalog_resolve", { origin: db.accountOrigin, items: [{ key: "localgen-review", ...hint }] },
     );
     const match = result.items[0];
+    checkedReference.value = match?.reference;
     candidates.value = match?.candidates ?? [];
-    if (match?.state === "exact" && match.omniListId) await inspect(match.omniListId);
+    if (match?.state === "exact" && match.omniListId) await inspect(match.omniListId, match.reference);
     else if (!candidates.value.length) message.value = "No stored OmniList match. Try a known VNDB or F95 ID.";
   });
 }
 
 function link() {
   return work(async () => {
-    if (!selected.value || !detail.value?.refs.length) return;
-    await action("localgen_link", { media: selected.value.media, entity: detail.value.entity });
+    if (!selected.value || !detail.value?.refs.length || !referenceMatches.value) return;
+    const chosen = checkedReference.value ?? detail.value.refs[0];
+    await action("localgen_link", { media: selected.value.media, entity: detail.value.entity,
+      reference: { provider: chosen.provider, providerId: chosen.externalId } });
     selected.value = undefined;
     detail.value = undefined;
     await reload();
@@ -178,6 +190,8 @@ function exportFile() {
       <button class="primary" :disabled="busy || !plan?.ready || plan.ready > 3000" @click="exportFile">Save LocalGen JSON</button>
     </div>
     <p v-if="plan">{{ plan.ready }} ready to export · {{ plan.review.length }} need review · {{ plan.duplicates }} linked copies consolidated<span v-if="grades"> · {{ plan.rated }} rating suggestions</span></p>
+    <p v-if="plan">{{ plan.installations }} available installations · {{ plan.localGroups }} local title groups · {{ plan.accountTracked }} account-tracked titles in the local cache</p>
+    <p v-if="plan?.reusedExact">{{ plan.reusedExact }} local title groups matched by confirmed provider IDs in the saved OmniList catalog.</p>
     <p v-if="plan && plan.ready > 3000">The Website accepts up to 3,000 linked games per file.</p>
     <p v-if="message" role="status">{{ message }}</p>
     <p v-if="error" role="alert">{{ error }}</p>
@@ -202,9 +216,10 @@ function exportFile() {
       <section v-if="selected" class="panel" aria-label="Review catalog link">
         <h3>Link {{ selected.title }}</h3>
         <form class="settings-form" @submit.prevent="search">
-          <label>Catalog title <input v-model="title" maxlength="200" /></label>
           <label>Provider <select v-model="provider"><option>VNDB</option><option>F95</option></select></label>
-          <label>Exact provider ID <input v-model="providerId" maxlength="20" placeholder="e.g. v1234 or 1234" /></label>
+          <label>Exact provider ID or URL <input v-model="providerId" maxlength="2048" placeholder="VNDB game or F95 thread" /></label>
+          <label v-if="!providerId.trim()">Catalog title <input v-model="title" maxlength="200" /></label>
+          <label v-if="!providerId.trim()">Developer (optional) <input v-model="developer" maxlength="160" /></label>
           <button :disabled="busy || (!title.trim() && !providerId.trim())">Find catalog match</button>
           <button type="button" :disabled="busy" @click="selected = undefined">Cancel link</button>
         </form>
@@ -214,11 +229,12 @@ function exportFile() {
         </div>
         <div class="line" v-for="candidate in candidates" :key="candidate.omniListId">
           <span>{{ candidate.title || "Catalog result" }} <small>{{ candidate.developer }}</small></span>
-          <button :disabled="busy" @click="work(() => inspect(candidate.omniListId))">Review candidate</button>
+          <button :disabled="busy" @click="work(() => inspect(candidate.omniListId, checkedReference))">Review candidate</button>
         </div>
         <div v-if="detail" class="line">
           <span>{{ detail.title }} <small v-if="detail.refs.length">{{ detail.refs.map(r => `${r.provider} ${r.externalId}`).join(" · ") }}</small><small v-else>No verified VNDB or F95 link.</small></span>
-          <button class="primary" :disabled="busy || !detail.refs.length" @click="link">Confirm catalog link</button>
+          <small v-if="!referenceMatches">The requested ID is missing from this catalog work. Check the source and try again.</small>
+          <button class="primary" :disabled="busy || !detail.refs.length || !referenceMatches" @click="link">Confirm catalog link</button>
         </div>
       </section>
       <div class="line" v-for="row in rows" :key="row.media">

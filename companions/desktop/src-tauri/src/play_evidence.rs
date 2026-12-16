@@ -14,7 +14,7 @@ pub(super) struct Files {
     pub incomplete: bool,
 }
 
-fn renpy_slot(name: &str) -> bool {
+pub(super) fn renpy_slot(name: &str) -> bool {
     static SLOT: OnceLock<Regex> = OnceLock::new();
     SLOT.get_or_init(|| {
         Regex::new(r"(?i)^(?:[0-9]+|auto|quick|timeline_[a-z0-9_-]+)-[0-9]+(?:-LT[0-9]+)?\.save$")
@@ -197,6 +197,7 @@ impl Library {
             }
             let mut files = Files::default();
             let mut owned_slots = 0;
+            let mut shared = false;
             for (i, (key, (p, renpy))) in paths.into_iter().enumerate() {
                 if i >= 12 || directory_budget == 0 {
                     unresolved = true;
@@ -205,11 +206,11 @@ impl Library {
                 directory_budget -= 1;
                 let found = inspect(Path::new(&p), renpy);
                 if found.slots > 0 {
-                    let shared = owners.get(&key).is_some_and(Option::is_none);
-                    if !shared {
-                        owned_slots += found.slots;
-                    } else {
+                    if owners.get(&key).is_some_and(Option::is_none) {
+                        shared = true;
                         unresolved = true;
+                    } else {
+                        owned_slots += found.slots;
                     }
                 }
                 files.slots += found.slots;
@@ -241,7 +242,7 @@ impl Library {
                 None
             };
             output.push(json!({"media":media,"title":title,"installed":installed,"saveEvidence":evidence,
-                "slots":files.slots,"incomplete":incomplete,"suggestedStatus":proposal,"existingStatus":remote.or(local),"accountTracked":tracked}));
+                "slots":files.slots,"incomplete":incomplete,"sharedLocation":shared,"suggestedStatus":proposal,"existingStatus":remote.or(local),"accountTracked":tracked}));
         }
         Ok(json!({"rows":output,"next":null}))
     }

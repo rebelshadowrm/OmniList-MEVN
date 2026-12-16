@@ -1,8 +1,11 @@
 import { defineStore } from "pinia";
 import { invoke } from "@tauri-apps/api/core";
 
+export type LibraryAction = "version" | "category" | "saves" | "installations";
+
 export interface Entry {
   importEvidence?: { category: string; grade: string; source: string } | null;
+  f95Work?: { id: string; title: string; creator: string } | null;
 
   id: string;
   media: string;
@@ -11,6 +14,7 @@ export interface Entry {
   title: string;
   detectedTitle: string;
   path: string;
+  root: string | null;
   version: string | null;
   available: boolean;
   launcher: string | null;
@@ -18,7 +22,9 @@ export interface Entry {
   details: {
     engine?: string;
     playCandidate?: string | null;
-    locations: { path: string; provenance: string; persistent: boolean }[];
+    primarySave?: string | null;
+    namespaceSource?: string | null;
+    locations: { path: string; provenance: string; persistent: boolean; slots?: number; state?: string }[];
     coverage: string;
     launchers: string[];
     saveSuggestions?: string[];
@@ -26,6 +32,7 @@ export interface Entry {
     versionConfidence?: "verified" | "probable" | "unresolved" | "manual";
     fingerprint?: string | null;
     titleSource?: string;
+    catalogTitleHint?: string;
     versionEvidence?: { version: string; source: string; confidence: string }[];
   };
   manual: string[];
@@ -58,6 +65,8 @@ export interface Entry {
     created: string;
     coverage: string | null;
     fileCount: number;
+    preoperation?: number;
+    pinned?: number | null;
   }[];
 }
 export interface Rating {
@@ -98,10 +107,20 @@ export interface Media {
   companionLinked: boolean;
   syncedCollections: string[];
   playedVersion: string | null;
+  localPlayedVersion?: string | null;
+  accountPlayedVersion?: string | null;
+  accountInstalledVersion?: string | null;
   lastInstalledVersion: string | null;
   installState: string;
   followed: boolean;
   releaseState: string;
+  updateEvidence?: {
+    ready: { installation: string; version: string } | null;
+    publishedVersion: string | null;
+    distinctInstallments: boolean;
+    newContentSincePlayed?: boolean | null;
+    newerThanInstalled?: boolean | null;
+  };
   importedSources: { provider: string; id: string }[];
   historicalSnapshots: Entry["snapshots"];
   historical: {
@@ -146,6 +165,9 @@ export interface Directory {
   state: string;
   scanned: string | null;
   volume?: string;
+  available?: boolean;
+  moveDestination?: boolean;
+  freeOnVolume?: number | null;
   installed?: number;
   pending?: number;
   quarantineBytes?: number;

@@ -4,7 +4,7 @@ import { action } from "./library";
 
 type Row = {
   media: string; title: string; installed: boolean; saveEvidence: string;
-  slots: number; incomplete: boolean; suggestedStatus: string | null; existingStatus: string | null; accountTracked: boolean;
+  slots: number; incomplete: boolean; sharedLocation?: boolean; suggestedStatus: string | null; existingStatus: string | null; accountTracked: boolean;
 };
 const emit = defineEmits<{ select: [string] }>();
 const result = ref<{ rows: Row[]; next: number | null }>();
@@ -17,9 +17,9 @@ const statuses: Record<string,string> = {
   completed:"Completed", caught_up:"Caught up", dropped:"Dropped", "on-hold":"On hold", on_hold:"On hold", repeating:"Repeating",
 };
 const labels: Record<string,string> = {
-  slots:"Recognized Ren’Py slot filenames", persistent_only:"Persistent data only",
-  unverified_files:"Files found; save format unverified", config_only:"Configuration or logs only",
-  none_found:"No slots found in checked locations", unknown:"Save location unknown or unavailable",
+  slots:"Recognized save slots", persistent_only:"Persistent data only",
+  unverified_files:"Unverified files", config_only:"Configuration or logs only",
+  none_found:"No recognized slots in checked folders", unknown:"Save location unknown or unavailable",
 };
 async function load(start = 0) {
   busy.value = true;
@@ -34,8 +34,8 @@ async function load(start = 0) {
 
 <template>
   <section class="panel">
-    <h2>Play evidence</h2>
-    <p>Inspect filenames in known save folders and folders you selected. Installed state and account status are shown separately.</p>
+    <h2>Save evidence by game</h2>
+    <p>Save Inventory lists folders. This view checks filenames by game. Save evidence can suggest play, but it cannot establish a played version.</p>
     <label><input type="checkbox" v-model="suggest" :disabled="busy" @change="result && load(offset)" /> Preview status suggestions</label>
     <div class="actions"><button :disabled="busy" @click="load()">Check known save folders</button></div>
     <p v-if="error" role="alert">{{ error }}</p>
@@ -44,7 +44,10 @@ async function load(start = 0) {
       <tbody><tr v-for="row in result.rows" :key="row.media">
         <td><button class="quiet" @click="emit('select', row.media)">{{ row.title }}</button></td>
         <td>{{ row.installed ? "Installed here" : "Not installed here" }}</td>
-        <td>{{ labels[row.saveEvidence] }}<small v-if="row.slots">{{ row.slots }} found</small><small v-if="row.incomplete">Some locations are unresolved</small></td>
+        <td>{{ labels[row.saveEvidence] }}<small v-if="row.slots">{{ row.slots }} found</small>
+          <small v-if="row.sharedLocation">Folder shared with another game</small>
+          <small v-else-if="row.incomplete">Some folders could not be confirmed</small>
+        </td>
         <td>{{ row.existingStatus ? statuses[row.existingStatus] || row.existingStatus : row.suggestedStatus ? `Preview: ${statuses[row.suggestedStatus]}` : row.accountTracked ? "Account status kept" : "No status recorded" }}</td>
       </tr></tbody>
     </table>

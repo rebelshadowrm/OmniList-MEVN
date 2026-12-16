@@ -49,7 +49,7 @@ fn plain(value: &Value) -> Option<&str> {
         .filter(|v| v.len() <= 200 && display_text(v))
 }
 
-fn reference(provider: &str, id: &str) -> Option<Reference> {
+pub(super) fn reference(provider: &str, id: &str) -> Option<Reference> {
     let provider = provider.to_ascii_uppercase();
     let id = id.trim().to_ascii_lowercase();
     catalog::game_reference(&provider, &id)?;
@@ -57,29 +57,19 @@ fn reference(provider: &str, id: &str) -> Option<Reference> {
 }
 
 fn source(value: &Value) -> Option<Reference> {
-    if let Some(r) = value["provider"]
-        .as_str()
-        .zip(value["externalId"].as_str())
-        .and_then(|(p, i)| reference(p, i))
-    {
-        return Some(r);
-    }
-    let url = reqwest::Url::parse(value["url"].as_str()?).ok()?;
-    if !matches!(url.scheme(), "http" | "https")
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.port().is_some()
-    {
-        return None;
-    }
-    match url.host_str()? {
-        "vndb.org" | "www.vndb.org" => reference("VNDB", url.path().trim_matches('/')),
-        "f95zone.to" | "www.f95zone.to" => {
-            let thread = url.path().strip_prefix("/threads/")?.split('/').next()?;
-            reference("F95", thread.rsplit('.').next()?)
+    if let Some(provider) = value["provider"].as_str() {
+        let external = &value["externalId"];
+        let parsed = match external.as_str() {
+            Some(id) => reference(provider, id),
+            None => external
+                .as_u64()
+                .and_then(|id| reference(provider, &id.to_string())),
+        };
+        if parsed.is_some() {
+            return parsed;
         }
-        _ => None,
     }
+    catalog_resolve::reference_url(value["url"].as_str()?).map(|(kind, id)| (kind.to_owned(), id))
 }
 
 fn legacy_sources(
@@ -355,6 +345,61 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_numeric_f95_ids_are_unconfirmed_exact_path_hints() -> Result<()> {
+        let scratch = tempfile::tempdir()?;
+        let library = Library::open_with_external(scratch.path(), None)?;
+        library.db.execute_batch(
+            "INSERT INTO root VALUES('local');
+             INSERT INTO media VALUES('correct','Renamed Game'),('other','Old Title');
+             INSERT INTO installation VALUES
+                ('one','correct','local/game','local','Renamed Game',NULL,NULL,1),
+                ('two','other','local/other','local','Old Title',NULL,NULL,1);",
+        )?;
+        let export = json!({"format":"omnilist.avn-local-import.v1", "items":[
+            {"path":"local/game", "title":"Old Title", "lookup":{
+                "provider":"f95", "externalId":4103,
+                "candidates":[{"provider":"F95", "externalId":4104, "title":"Alternate"}]
+            }},
+            {"path":"elsewhere/other", "title":"Old Title", "lookup":{
+                "provider":"F95", "externalId":4105
+            }}
+        ]});
+        fs::write(
+            scratch.path().join("omnilist-avn-import.fixture.json"),
+            export.to_string(),
+        )?;
+
+        assert_eq!(
+            library.localgen_evidence(RELEASE_ORIGIN, Some(scratch.path()))?,
+            json!({
+                "files":1, "rows":[{"media":"correct", "confirmed":false, "sources":[
+                    {"provider":"F95", "externalId":"4103", "title":null},
+                    {"provider":"F95", "externalId":"4104", "title":"Alternate"}
+                ]}]
+            })
+        );
+        assert_eq!(library.localgen_preview(RELEASE_ORIGIN, false)?["ready"], 0);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_numeric_ids_keep_provider_validation_and_url_fallback() {
+        for invalid in [
+            json!(0),
+            json!(-4103),
+            json!(4103.0),
+            json!(10_000_000_000_000_000u64),
+        ] {
+            assert!(source(&json!({"provider":"F95", "externalId":invalid})).is_none());
+        }
+        assert!(source(&json!({"provider":"VNDB", "externalId":4103})).is_none());
+        assert_eq!(
+            source(&json!({"provider":"VNDB", "externalId":4103, "url":"https://vndb.org/v4103"})),
+            Some(("VNDB".into(), "v4103".into()))
+        );
+    }
 
     #[test]
     fn saved_hints_are_path_scoped_and_do_not_become_confirmed_links() -> Result<()> {

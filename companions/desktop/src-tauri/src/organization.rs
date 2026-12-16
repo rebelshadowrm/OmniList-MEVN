@@ -72,10 +72,19 @@ impl Library {
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        Self::group_installation(&tx, installation, target)?;
+        tx.commit()?;
+        Ok(json!(true))
+    }
+    pub(super) fn group_installation(
+        tx: &Connection,
+        installation: &str,
+        target: Option<&str>,
+    ) -> Result<()> {
         let current:String=tx.query_row("SELECT media_id FROM installation WHERE id=? AND id NOT IN (SELECT installation FROM embedded_copy)",[installation],|r|r.get(0))?;
         let next = if let Some(target) = target {
             if current == target {
-                return Ok(json!(true));
+                return Ok(());
             }
             tx.execute(
                 "INSERT INTO grouping(installation,prior_media) VALUES(?,?)",
@@ -107,8 +116,7 @@ impl Library {
             "DELETE FROM active_installation WHERE installation=?",
             [installation],
         )?;
-        tx.commit()?;
-        Ok(json!(true))
+        Ok(())
     }
     pub(super) fn set_active(&self, installation: &str) -> Result<Value> {
         ensure!(self.db.execute("INSERT INTO active_installation SELECT media_id,id FROM installation WHERE id=? AND available=1 AND id NOT IN (SELECT installation FROM embedded_copy) ON CONFLICT(media) DO UPDATE SET installation=excluded.installation",[installation])?==1,"Choose an available installation");
@@ -157,9 +165,11 @@ impl Library {
         );
         let open:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM session s JOIN installation i ON i.id=s.installation WHERE i.media_id=? AND s.state IN ('observing','observer lost','launcher ended; game exit unknown'))",[media],|r|r.get(0))?;
         ensure!(!open, "Close or acknowledge outstanding game sessions");
-        let _backup = self.protect(active)?;
+        let backup = self.protect(active)?;
         self.set_active(target)?;
         tx.commit()?;
+        let mut plan = plan;
+        plan["retention"] = self.rotate_preoperation(&backup);
         Ok(plan)
     }
     pub(super) fn organize(
@@ -170,6 +180,7 @@ impl Library {
         collection: String,
         category: String,
         rating: Option<f64>,
+        preserve_rating: bool,
     ) -> Result<Value> {
         ensure!(
             aliases.len() <= 40
@@ -178,10 +189,6 @@ impl Library {
                 && collection.len() <= 100
                 && category.len() <= 100,
             "Organization fields exceed limits"
-        );
-        ensure!(
-            rating.is_none_or(|n| (0.0..=10.0).contains(&n)),
-            "Rating must be from 0 to 10"
         );
         let tx = self.db.transaction()?;
         tx.execute(
@@ -194,9 +201,19 @@ impl Library {
                 category
             ],
         )?;
-        tx.execute("INSERT INTO personal(media_id,rating) VALUES(?,?) ON CONFLICT(media_id) DO UPDATE SET rating=excluded.rating",params![media,rating])?;
+        if !preserve_rating {
+            Self::write_rating(&tx, media, rating)?;
+        }
         tx.commit()?;
         Ok(json!(true))
+    }
+    pub(super) fn write_rating(db: &Connection, media: &str, rating: Option<f64>) -> Result<()> {
+        ensure!(
+            rating.is_none_or(|n| (0.0..=10.0).contains(&n)),
+            "Rating must be from 0 to 10"
+        );
+        db.execute("INSERT INTO personal(media_id,rating) VALUES(?,?) ON CONFLICT(media_id) DO UPDATE SET rating=excluded.rating",params![media,rating])?;
+        Ok(())
     }
     pub(super) fn summarize(&self, entries: &[Value]) -> Result<Vec<Value>> {
         let entries = entries
@@ -800,11 +817,26 @@ impl Library {
             let root = path_string.as_str();
             let path = Path::new(root);
             let (key, name) = Self::volume(path);
-            let volume=volumes.entry(key).or_insert_with(||json!({"label":name,"capacity":fs2::total_space(path).ok(),"free":fs2::available_space(path).ok()}));
+            let available = directory(path).is_ok();
+            row["available"] = json!(available);
+            row["moveDestination"] =
+                json!(available && row["role"] != "backup" && !self.inside_installation(path)?);
+            row["freeOnVolume"] = json!(if available {
+                fs2::available_space(path).ok()
+            } else {
+                None
+            });
+            let volume = volumes
+                .entry(key)
+                .or_insert_with(|| json!({"label":name,"capacity":null,"free":null}));
+            if available && volume["free"].is_null() {
+                volume["capacity"] = json!(fs2::total_space(path).ok());
+                volume["free"] = row["freeOnVolume"].clone();
+            }
             row["volume"] = volume["label"].clone();
             row["installed"] = json!(self
                 .strings(
-                    "SELECT id FROM installation WHERE root=? AND available=1",
+                    "SELECT id FROM installation WHERE root=? AND available=1 AND id NOT IN (SELECT installation FROM embedded_copy) AND id NOT IN (SELECT installation FROM removed_installation)",
                     [root]
                 )?
                 .len());
@@ -819,14 +851,25 @@ impl Library {
             json!({"volumes":volumes.into_values().collect::<Vec<_>>(),"directories":folders,"backupBytes":backup,"excluded":self.strings("SELECT path FROM excluded_path ORDER BY path",[])?}),
         )
     }
-    pub(super) fn artwork_data(&self, media: &str) -> Result<Value> {
+    pub(super) fn artwork_data(&self, media: &str, with_source: bool) -> Result<Value> {
         let data: Option<String> = self
             .db
             .query_row("SELECT data FROM artwork WHERE media=?", [media], |r| {
                 r.get(0)
             })
             .optional()?;
-        Ok(json!(data))
+        let (data, source) = if let Some(data) = data {
+            (Some(data), "chosen")
+        } else if let Some(data) = self.f95_artwork(media)? {
+            (Some(data), "f95")
+        } else {
+            (self.local_artwork(media)?, "package")
+        };
+        Ok(if with_source {
+            json!({"data":data,"source":data.as_ref().map(|_| source)})
+        } else {
+            json!(data)
+        })
     }
     pub(super) fn artwork(&self, media: &str, path: &Path) -> Result<Value> {
         ordinary(path)?;

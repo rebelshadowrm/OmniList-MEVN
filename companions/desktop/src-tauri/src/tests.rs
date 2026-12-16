@@ -24,6 +24,182 @@ fn game(path: &Path, version: &str) -> Result<()> {
 fn run(db: &mut Library, request: Value) -> Result<Value> {
     db.execute(serde_json::from_value(request)?)
 }
+
+#[test]
+fn storage_moves_are_owned_by_folder_and_require_a_current_preview() -> Result<()> {
+    let t = tempdir()?;
+    let source = t.path().join("Library");
+    let nested = source.join("Different root");
+    let similar = t.path().join("Library Extra");
+    let destination = t.path().join("Archive");
+    let backup = t.path().join("Backups");
+    let first = source.join("First");
+    let second = source.join("Second");
+    let inner = first.join("Inside a game");
+    for (path, version) in [
+        (first.clone(), "1.1"),
+        (second.clone(), "2.2"),
+        (nested.join("Owned here"), "3.3"),
+        (similar.join("Other root"), "4.4"),
+    ] {
+        game(&path, version)?;
+    }
+    for path in [&destination, &backup, &inner] {
+        fs::create_dir(path)?;
+    }
+    let home = t.path().join("profile");
+    let mut db = Library::open_with_external(&home, None)?;
+    for path in [&source, &similar, &destination, &backup] {
+        run(&mut db, json!({"op":"register","path":path}))?;
+    }
+    // Older databases can have overlapping roots from before registration blocked them.
+    for path in [&nested, &inner] {
+        db.db.execute(
+            "INSERT INTO root VALUES(?)",
+            [path_text(&directory(path)?)?],
+        )?;
+    }
+    for path in [&nested, &source, &similar, &destination, &backup, &inner] {
+        run(&mut db, json!({"op":"scan_root","path":path}))?;
+    }
+    run(
+        &mut db,
+        json!({"op":"root_settings","path":backup,"name":"Backups","role":"backup"}),
+    )?;
+    let library = db.library()?;
+    let entries = library["entries"].as_array().unwrap();
+    let version = |v: &str| entries.iter().find(|e| e["version"] == v).unwrap();
+    let old = version("1.1");
+    let new = version("2.2");
+    let nested_install = version("3.3");
+    let lookalike = version("4.4");
+    assert_eq!(nested_install["root"], json!(directory(&nested)?));
+    assert_eq!(lookalike["root"], json!(directory(&similar)?));
+    run(
+        &mut db,
+        json!({"op":"link","installation":new["id"],"media":old["media"]}),
+    )?;
+    let storage = db.storage()?;
+    let folders = storage["directories"].as_array().unwrap();
+    let folder = |p: &Path| {
+        folders
+            .iter()
+            .find(|r| r["path"] == json!(p.canonicalize().unwrap()))
+            .unwrap()
+    };
+    assert_eq!(folder(&source)["installed"], 2);
+    assert_eq!(folder(&nested)["installed"], 1);
+    assert_eq!(folder(&destination)["installed"], 0);
+    assert_eq!(folder(&destination)["moveDestination"], true);
+    assert_eq!(folder(&inner)["moveDestination"], false);
+    assert_eq!(folder(&backup)["moveDestination"], false);
+    assert!(folder(&source)["freeOnVolume"].is_number());
+
+    let preview = |dst: &Path, ids: Value| {
+        json!({
+            "op":"storage_move","source":source,"destination":dst,"installations":ids
+        })
+    };
+    let single = json!([old["id"]]);
+    assert!(run(&mut db, preview(&source, single.clone())).is_err());
+    assert!(run(&mut db, preview(&backup, single.clone())).is_err());
+    assert!(
+        run(&mut db, preview(&inner, json!([new["id"]])))?["rows"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("inside a game")
+    );
+    assert_eq!(
+        run(&mut db, preview(&destination, single))?["rows"][0]["version"],
+        "1.1"
+    );
+    let mut request = preview(
+        &destination,
+        json!([old["id"], new["id"], nested_install["id"], lookalike["id"]]),
+    );
+    let review = run(&mut db, request.clone())?;
+    assert_eq!(review["fits"], true);
+    assert_eq!(review["rows"][0]["version"], "1.1");
+    assert_eq!(review["rows"][1]["version"], "2.2");
+    assert!(review["rows"][2]["error"].is_string());
+    assert!(review["rows"][3]["error"].is_string());
+    assert_eq!(fs::read_dir(&destination)?.count(), 0);
+    let ids = vec![old["id"].as_str().unwrap().to_owned()];
+    let small = db.storage_move(&source, &destination, &ids, None, |_| Some(0))?;
+    assert_eq!(small["fits"], false);
+    assert!(db
+        .storage_move(
+            &source,
+            &destination,
+            &ids,
+            small["digest"].as_str(),
+            |_| Some(0)
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("Insufficient free space"));
+    let unmeasured = db.storage_move(&source, &destination, &ids, None, |_| None)?;
+    assert!(unmeasured["fits"].is_null());
+    assert_eq!(fs::read_dir(&destination)?.count(), 0);
+    request["digest"] = review["digest"].clone();
+    fs::write(first.join("changed.txt"), "make the copy estimate stale")?;
+    assert!(run(&mut db, request.clone())
+        .unwrap_err()
+        .to_string()
+        .contains("Preview it again"));
+    assert_eq!(fs::read_dir(&destination)?.count(), 0);
+    request.as_object_mut().unwrap().remove("digest");
+    request["digest"] = run(&mut db, request.clone())?["digest"].clone();
+    let staged = run(&mut db, request.clone())?;
+    assert_eq!(staged["staged"], 2);
+    assert!(run(&mut db, request).is_err());
+    let reopened = Library::open_with_external(&home, None)?.library()?;
+    for previous in [old, new] {
+        let row = reopened["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == previous["id"])
+            .unwrap();
+        assert_eq!(row["media"], old["media"]);
+        assert_eq!(row["path"], previous["path"]);
+        assert_eq!(row["version"], previous["version"]);
+        assert_eq!(row["operations"][0]["status"], "ready");
+        assert_eq!(
+            fs::read(Path::new(row["path"].as_str().unwrap()).join("game/saves/auto/1-LT1.save"))?,
+            [0x80, 0x04, 0x00]
+        );
+    }
+    fs::rename(&destination, t.path().join("Disconnected"))?;
+    let storage = db.storage()?;
+    let missing_path = json!(t.path().join("Archive"));
+    let disconnected = storage["directories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["path"] == missing_path)
+        .unwrap();
+    assert_eq!(disconnected["available"], false);
+    assert!(disconnected["freeOnVolume"].is_null());
+    assert!(run(&mut db, preview(&destination, json!([old["id"]]))).is_err());
+    Ok(())
+}
+fn archived_options(path: &Path, source: &str) -> Result<()> {
+    use std::io::Write;
+    let key = 0x42424242_u32;
+    let mut index = b"\x80\x02}q\0X\x0b\0\0\0options.rpyq\x01]q\x02J".to_vec();
+    index.extend((34 ^ key).to_le_bytes());
+    index.push(b'J');
+    index.extend((source.len() as u32 ^ key).to_le_bytes());
+    index.extend(b"U\0\x87q\x03as.");
+    let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    zlib.write_all(&index)?;
+    let mut archive = fs::File::create(path)?;
+    writeln!(archive, "RPA-3.0 {:016x} {:08x}", 34 + source.len(), key)?;
+    archive.write_all(source.as_bytes())?;
+    archive.write_all(&zlib.finish()?)?;
+    Ok(())
+}
 #[test]
 fn acceptance() -> Result<()> {
     let tmp = tempdir()?;

@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS decision(installation TEXT REFERENCES installation,ta
 CREATE TABLE IF NOT EXISTS personal(media_id TEXT PRIMARY KEY REFERENCES media,rating REAL,status TEXT,progress TEXT);
 CREATE TABLE IF NOT EXISTS source_candidate(id TEXT PRIMARY KEY,media_id TEXT REFERENCES media,provider TEXT,external_id TEXT,version TEXT);
 CREATE TABLE IF NOT EXISTS observation(installation TEXT PRIMARY KEY REFERENCES installation, details TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS f95_lookup(installation TEXT PRIMARY KEY REFERENCES installation ON DELETE CASCADE, evidence TEXT NOT NULL, decision TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS manual_save(installation TEXT REFERENCES installation,path TEXT,PRIMARY KEY(installation,path));
 CREATE TABLE IF NOT EXISTS preference(installation TEXT PRIMARY KEY REFERENCES installation,launcher TEXT,version TEXT,post_backup INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS session(id TEXT PRIMARY KEY,installation TEXT REFERENCES installation,pid INTEGER,started TEXT DEFAULT CURRENT_TIMESTAMP,state TEXT,seconds INTEGER,backup TEXT);
@@ -38,14 +39,19 @@ CREATE INDEX IF NOT EXISTS launch_installation ON launch(installation);
 CREATE INDEX IF NOT EXISTS managed_installation ON managed(installation);
 
 CREATE TABLE IF NOT EXISTS artwork(media TEXT PRIMARY KEY REFERENCES media,data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS local_thumbnail(installation TEXT PRIMARY KEY REFERENCES installation ON DELETE CASCADE,revision TEXT NOT NULL,data TEXT,source TEXT);
+CREATE TABLE IF NOT EXISTS f95_thumbnail(thread TEXT PRIMARY KEY,data TEXT,checked INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS storage_measure(path TEXT PRIMARY KEY REFERENCES root,bytes INTEGER NOT NULL,reclaimable INTEGER NOT NULL,partial INTEGER NOT NULL,measured TEXT DEFAULT CURRENT_TIMESTAMP);
 
 CREATE TABLE IF NOT EXISTS published_release(media TEXT REFERENCES media,provider TEXT NOT NULL,source_id TEXT NOT NULL,version TEXT NOT NULL,stale INTEGER NOT NULL,PRIMARY KEY(media,provider,source_id));
 
 CREATE TABLE IF NOT EXISTS progress_record(media TEXT PRIMARY KEY REFERENCES media, state TEXT NOT NULL, played_version TEXT, followed INTEGER NOT NULL, updated TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS desktop_history_migration(key TEXT PRIMARY KEY, media TEXT NOT NULL, body TEXT NOT NULL, verified_revision INTEGER);
+CREATE TABLE IF NOT EXISTS desktop_game_refresh(key TEXT PRIMARY KEY, game_ids TEXT NOT NULL, receipt TEXT, state TEXT NOT NULL, next_at INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS backup_setting(slot INTEGER PRIMARY KEY CHECK(slot=1), root TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS snapshot_store(snapshot TEXT PRIMARY KEY REFERENCES snapshot, root TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS snapshot_owner(snapshot TEXT PRIMARY KEY REFERENCES snapshot, media TEXT REFERENCES media);
+CREATE TABLE IF NOT EXISTS snapshot_preoperation(snapshot TEXT PRIMARY KEY REFERENCES snapshot, media TEXT NOT NULL REFERENCES media, pinned INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS removal(id TEXT PRIMARY KEY, installation TEXT REFERENCES installation, root TEXT NOT NULL, original TEXT NOT NULL, target TEXT NOT NULL, quarantine TEXT NOT NULL, state TEXT NOT NULL, snapshot TEXT REFERENCES snapshot, bytes INTEGER NOT NULL, retained INTEGER NOT NULL, created TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS removal_path ON removal(original,state);
 CREATE TABLE IF NOT EXISTS removed_installation(installation TEXT PRIMARY KEY REFERENCES installation,operation TEXT NOT NULL REFERENCES removal);
@@ -65,6 +71,7 @@ CREATE TABLE IF NOT EXISTS sync_cursor(origin TEXT NOT NULL, account TEXT NOT NU
 CREATE TABLE IF NOT EXISTS sync_plan(id TEXT PRIMARY KEY,origin TEXT NOT NULL,account TEXT NOT NULL,rows TEXT NOT NULL,created TEXT DEFAULT CURRENT_TIMESTAMP);
 
 CREATE TABLE IF NOT EXISTS companion_cursor(origin TEXT, account TEXT, cursor INTEGER NOT NULL, PRIMARY KEY(origin,account));
+CREATE TABLE IF NOT EXISTS companion_revised_cursor(origin TEXT, account TEXT, cursor INTEGER NOT NULL, PRIMARY KEY(origin,account));
 CREATE TABLE IF NOT EXISTS companion_change(origin TEXT, account TEXT, kind TEXT, resource TEXT, revision INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY(origin,account,kind,resource));
 CREATE TABLE IF NOT EXISTS companion_link(origin TEXT, entity TEXT, media TEXT REFERENCES media, PRIMARY KEY(origin,entity));
 CREATE TABLE IF NOT EXISTS companion_membership(origin TEXT, account TEXT, collection TEXT, media TEXT REFERENCES media, name TEXT NOT NULL, PRIMARY KEY(origin,account,collection,media));

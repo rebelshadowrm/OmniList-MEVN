@@ -1,4 +1,5 @@
 use super::*;
+use sha2::{Digest, Sha256};
 use std::{cmp::Ordering, collections::BTreeMap};
 
 #[derive(Deserialize)]
@@ -22,7 +23,7 @@ struct Volume {
     fits: Option<bool>,
 }
 
-fn size(path: &Path) -> Result<u64> {
+pub(super) fn size(path: &Path) -> Result<u64> {
     let mut bytes = 0u64;
     for entry in WalkDir::new(path)
         .follow_root_links(false)
@@ -44,6 +45,53 @@ fn size(path: &Path) -> Result<u64> {
     Ok(bytes)
 }
 
+pub(super) fn staging_volumes(
+    current: &Path,
+    source: &Path,
+    destination: &Path,
+    staging: u64,
+    store: &Path,
+    saves: &[String],
+) -> Result<Vec<Value>> {
+    let mut plan = BTreeMap::new();
+    for (path, field, bytes) in [
+        (current, "current", size(current)?),
+        (
+            source,
+            "input",
+            if source.starts_with(current) {
+                0
+            } else if source.is_file() {
+                fs::metadata(source)?.len()
+            } else {
+                staging
+            },
+        ),
+        (destination, "staging", staging),
+    ] {
+        let (key, label) = Library::volume(path);
+        plan.entry(key).or_insert_with(
+            || json!({"volume":label,"current":0,"input":0,"staging":0,"saveUpperBound":0}),
+        )[field] = json!(bytes);
+    }
+    if !saves.is_empty() {
+        let (key, label) = Library::volume(store);
+        let estimate = saves.iter().try_fold(0u64, |sum, path| {
+            sum.checked_add(size(Path::new(path)).ok()?)
+        });
+        plan.entry(key).or_insert_with(
+            || json!({"volume":label,"current":0,"input":0,"staging":0,"saveUpperBound":0}),
+        )["saveUpperBound"] = json!(estimate);
+    }
+    for row in plan.values_mut() {
+        row["peakAdditional"] = json!(row["staging"]
+            .as_u64()
+            .zip(row["saveUpperBound"].as_u64())
+            .and_then(|(a, b)| a.checked_add(b)));
+    }
+    Ok(plan.into_values().collect())
+}
+
 fn volume<'a>(volumes: &'a mut BTreeMap<String, Volume>, path: &Path) -> &'a mut Volume {
     let (key, label) = Library::volume(path);
     volumes.entry(key).or_insert_with(|| Volume {
@@ -59,6 +107,151 @@ fn volume<'a>(volumes: &'a mut BTreeMap<String, Volume>, path: &Path) -> &'a mut
 }
 
 impl Library {
+    pub(super) fn storage_move(
+        &self,
+        source: &Path,
+        destination: &Path,
+        installations: &[String],
+        digest: Option<&str>,
+        free_space: impl FnOnce(&Path) -> Option<u64>,
+    ) -> Result<Value> {
+        ensure!(
+            !installations.is_empty() && installations.len() <= 100,
+            "Select between 1 and 100 installations"
+        );
+        ensure!(
+            installations
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                == installations.len(),
+            "Select each installation only once"
+        );
+        let source = directory(source).context("Source folder unavailable")?;
+        let destination = directory(destination).context("Destination folder unavailable")?;
+        ensure!(
+            source != destination,
+            "Choose a different destination folder"
+        );
+        let source_owner = path_text(&source)?;
+        let registered: bool = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM root WHERE path=?1) AND
+             EXISTS(SELECT 1 FROM root WHERE path=?2 AND NOT EXISTS(
+                SELECT 1 FROM root_settings WHERE path=?2 AND role='backup'))",
+            params![source_owner, path_text(&destination)?],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            registered,
+            "Choose registered folders and a game-storage destination"
+        );
+
+        let mut rows = Vec::new();
+        let mut packages = Vec::new();
+        for installation in installations {
+            let proposed = || -> Result<(Value, PathBuf, u64)> {
+                let pending: bool = self.db.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM managed WHERE installation=? AND status IN ('staging','ready'))",
+                    [installation],
+                    |r| r.get(0),
+                )?;
+                ensure!(!pending, "Review the pending copy first");
+                let (title, version): (String, Option<String>) = self
+                    .db
+                    .query_row(
+                        "SELECT m.title,coalesce(p.version,i.version) FROM installation i
+                     JOIN media m ON m.id=i.media_id LEFT JOIN preference p ON p.installation=i.id
+                     WHERE i.id=?1 AND i.root=?2 AND i.available=1
+                         AND i.id NOT IN (SELECT installation FROM embedded_copy)
+                         AND i.id NOT IN (SELECT installation FROM removed_installation)",
+                        params![installation, source_owner],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .context("Installation is no longer available in this source folder")?;
+                let plan = self.plan(installation, &destination, None)?;
+                let package =
+                    PathBuf::from(plan["source"].as_str().context("Missing source package")?);
+                ensure!(
+                    package.starts_with(&source),
+                    "Source package is outside its registered folder"
+                );
+                let bytes = plan["stagingBytes"]
+                    .as_u64()
+                    .context("Missing staging size")?;
+                Ok((
+                    json!({"installation":installation,"title":title,"version":version,
+                          "path":plan["source"],"bytes":bytes,"plan":plan}),
+                    package,
+                    bytes,
+                ))
+            };
+            match proposed() {
+                Ok((row, package, bytes)) => {
+                    packages.push((rows.len(), package, bytes));
+                    rows.push(row);
+                }
+                Err(e) => rows.push(json!({"installation":installation,"error":format!("{e:#}")})),
+            }
+        }
+        // Nested packages cannot be staged as independent copies in the same batch.
+        for (i, (index, package, _)) in packages.iter().enumerate() {
+            if packages.iter().enumerate().any(|(other, (_, path, _))| {
+                i != other && (package.starts_with(path) || path.starts_with(package))
+            }) {
+                rows[*index]["error"] = json!("Selected packages overlap on disk");
+            }
+        }
+        let required = packages
+            .iter()
+            .filter(|(i, _, _)| rows[*i]["error"].is_null())
+            .try_fold(0u64, |total, (_, _, bytes)| {
+                total
+                    .checked_add(*bytes)
+                    .context("Selected package size overflow")
+            })?;
+        let free = free_space(&destination);
+        let fits = free.map(|bytes| bytes >= required);
+        let reviewed = format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&json!({
+                "source":source,"destination":destination,"rows":rows
+            }))?)
+        );
+        let Some(approved) = digest else {
+            return Ok(
+                json!({"digest":reviewed,"rows":rows,"required":required,"free":free,
+                             "fits":fits,"volume":Self::volume(&destination).1}),
+            );
+        };
+        ensure!(
+            approved == reviewed,
+            "Move selection changed. Preview it again."
+        );
+        ensure!(
+            fits != Some(false),
+            "Insufficient free space on the destination volume"
+        );
+        let mut staged = 0;
+        let mut results = Vec::new();
+        for row in rows.into_iter().filter(|row| row["error"].is_null()) {
+            let installation = row["installation"]
+                .as_str()
+                .context("Missing installation")?;
+            match self.stage_plan(installation, row["plan"].clone(), Some(source_owner)) {
+                Ok(operation) => {
+                    staged += 1;
+                    results.push(
+                        json!({"installation":installation,"operation":operation["operation"]}),
+                    );
+                }
+                Err(e) => {
+                    results.push(json!({"installation":installation,"error":format!("{e:#}")}))
+                }
+            }
+        }
+        Ok(json!({"staged":staged,"results":results}))
+    }
+
     pub(super) fn storage_review(
         &self,
         current: &str,
