@@ -14,6 +14,10 @@ const kinds = new Map([
     ['oel', 'WEBCOMIC'], ['global manga', 'WEBCOMIC'], ['webcomic', 'WEBCOMIC'], ['webtoon', 'WEBCOMIC'],
     ['novel', 'BOOK'], ['light novel', 'BOOK'],
 ])
+// MangaUpdates uses series type for several regions as well as media formats.
+const mangaUpdatesComicRegions = new Set([
+    'filipino', 'indonesian', 'thai', 'vietnamese', 'malaysian', 'nordic', 'french', 'spanish',
+])
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const list = value => Array.isArray(value) ? value : []
 const providerKnown = value => value === 'KITSU' || value === 'MANGAUPDATES'
@@ -111,12 +115,13 @@ function normalizeMangaUpdates(row, now) {
     const id = numericId(row?.series_id), title = safeText(row?.title, catalogTitleLimit)
     if (!id || !title) return null
     const format = safeText(row.type, 50) || null
+    const type = format?.toLowerCase()
     const rawPublishers = list(row.publishers).slice(0, 25).flatMap(p => {
         const name = safeText(p?.publisher_name, 160)
         return name ? [{name, role: safeText(p.type, 50) || 'Publisher'}] : []
     })
     return {...provenance('MANGAUPDATES', id, mangaUpdatesUrl(row.url, id), now), title, format,
-        kind: kinds.get(format?.toLowerCase()) ?? null,
+        kind: kinds.get(type) ?? (mangaUpdatesComicRegions.has(type) ? 'WEBCOMIC' : null),
         aliases: aliases(title, list(row.associated).map(item => [item?.title, 'und'])),
         creators: uniqueCreators(list(row.authors).map(person =>
             ({name: safeText(person?.name, 160), role: safeText(person?.type ?? person?.role, 60) || 'Contributor'}))),
@@ -227,18 +232,20 @@ function createReadingProviderLookup({fetcher = fetch, clock = Date.now} = {}) {
             activeProviders.delete(provider)
         }
     }
-    function decodeCandidates(provider, payload, now) {
-        if (provider === 'KITSU' ? !Array.isArray(payload?.data) : !Array.isArray(payload?.results)) {
+    function decodeCandidates(provider, payload, now, includeAllReturned) {
+        const rows = provider === 'KITSU' ? payload?.data : payload?.results
+        if (!Array.isArray(rows)) {
             throw new Error('Provider did not return a search response')
         }
+        const entries = includeAllReturned ? rows : rows.slice(0, LIMIT)
         const results = provider === 'KITSU'
-            ? payload.data.slice(0, LIMIT).map(row => normalizeKitsu(row, payload.included, now))
-            : payload.results.slice(0, LIMIT).map(result => normalizeMangaUpdates(result?.record, now))
+            ? entries.map(row => normalizeKitsu(row, payload.included, now))
+            : entries.map(result => normalizeMangaUpdates(result?.record, now))
         const candidates = [...new Map(results.filter(Boolean).map(r => [r.externalId, r])).values()]
         if (results.length && !candidates.length) throw new Error('Search schema did not include valid edition records')
         const total = Number(provider === 'KITSU' ? payload.meta?.count : payload.total_hits)
         const truncated = provider === 'KITSU' && Boolean(payload.links?.next) ||
-            (Number.isFinite(total) ? total > results.length : results.length === LIMIT)
+            (Number.isFinite(total) ? total > results.length : results.length >= LIMIT)
         if (truncated || results.some(item => !item)) return {provider,state:'incomplete',candidates}
         return {provider, state: candidates.length ? 'candidates' : 'unmatched', candidates}
     }
@@ -248,10 +255,11 @@ function createReadingProviderLookup({fetcher = fetch, clock = Date.now} = {}) {
         return {state: unavailable === results.length ? 'unavailable' : unavailable ? 'partial' : candidates.length ? 'candidates' : 'unmatched',
             candidates, providers: results.map(({candidates: ignored, ...state}) => state)}
     }
-    async function lookupReadingProviders(input) {
+    async function lookupReadingProviders(input, {includeAllReturned = false} = {}) {
         const [title, selected] = validateTitle(input)
-        return summarize(await Promise.all(selected.map(provider => run(provider, 'query|' + normalizedKey(title),
-            searchRequest(provider, title), (payload, now) => decodeCandidates(provider, payload, now)))))
+        const key = (includeAllReturned ? 'batch-query|' : 'query|') + normalizedKey(title)
+        return summarize(await Promise.all(selected.map(provider => run(provider, key,
+            searchRequest(provider, title), (payload, now) => decodeCandidates(provider, payload, now, includeAllReturned)))))
     }
     async function lookupAuthorizedAniList(title) {
         if (process.env.OMNILIST_READING_BATCH_ANILIST_AUTHORIZED !== '1') invalid('AniList is unavailable for reading batches.')

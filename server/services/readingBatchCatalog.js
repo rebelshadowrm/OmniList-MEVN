@@ -12,9 +12,16 @@ const {ApiError} = require('../utils/companionInput')
 const {publicText, serialComic} = require('../utils/readingTitle')
 const {validateSeriesObservation} = require('../utils/readingBatchInput')
 
+function multiplePublisherScopes(synopsis) {
+    const section = /\*\*original (?:webtoon|comic|manga):\*\*\s*([^]*?)(?:\*\*|$)/iu.exec(synopsis ?? '')?.[1]
+    const scopes = section?.match(/\b(?:s|season\s*)\d+(?:[-–]\d+)?\s*:/giu)
+    return new Set(scopes?.map(scope => scope.match(/\d+(?:[-–]\d+)?/u)[0])).size > 1
+}
+
 const termsFor = (capture, allowProviders) => ({
     title:capture.title, aliases:capture.aliases, creators:capture.creators,
-    synopsis:capture.synopsis, kind:capture.medium, allowProviders, rankMetadata:true,
+    synopsis:capture.synopsis, kind:capture.medium, allowProviders, rankMetadata:true, includeAllChoices:true,
+    mixedScope:multiplePublisherScopes(capture.synopsis),
 })
 const changed = () => new ApiError(409, 'reading_resolution_changed', 'Read the current catalog choices before linking this source.')
 
@@ -30,7 +37,7 @@ async function decide(owner, capture, allowProviders, {localOnly = false, lookup
     if (!allowProviders) return {...local, reason:'providers-not-requested'}
     if (localOnly && Providers.configuredProviders().length) return {state:'needs-provider'}
     return Providers.fallback(terms, Resolution.termsFor(terms), {
-        compare:Resolution.compare, connectorIdentity:Resolution.connectorIdentity,
+        compare:Resolution.compareCatalog, connectorIdentity:Resolution.connectorIdentity,
         findExisting:identity => Catalog.exact(null, {externalRefs:identity.externalRefs}, null, true),
     }, {lookup, checkpoint})
 }
@@ -112,7 +119,7 @@ async function selectedEntity(owner, capture, selection, session) {
     if (source === 'omnilist') {
         const media = await Catalog.byId(null, item.id, session)
         if (!media || String(media._id) !== item.id || (media.identityRevision ?? 0) !== item.revision ||
-            !serialComic(media, capture.medium)) throw changed()
+            !serialComic(media)) throw changed()
         return media
     }
     return Resolution.resolveDecision(owner, termsFor(capture, true), {state:'single', source, item}, session)

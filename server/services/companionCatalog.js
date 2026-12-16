@@ -236,14 +236,16 @@ async function matchPublicReading(title, session = null) {
         matches: [...(await describeAll(matches.slice(0, 20), session)).values()],
         truncated: matches.length > 20}
 }
-async function searchSharedComics(titles, session) {
+async function searchSharedComics(titles, session, {includeAllChoices = false} = {}) {
     const terms = Array.isArray(titles) ? titles : [titles]
     const keys = [...new Set(terms.flatMap(title => [titleKey(title),ReadingTitle.titleKey(title)]))]
-    const matches = await Entity.find({kind:{$in:ReadingTitle.comics},provisionalOwner:null,mergedInto:null,
+    const query = Entity.find({kind:{$in:ReadingTitle.comics},provisionalOwner:null,mergedInto:null,
         $or:[{workIntakeKey:{$exists:false}}, {workState:'identified'}],
         titleKeys:{$in:keys}})
-        .sort('_id').limit(21).maxTimeMS(1500).session(session).lean()
-    return {matches:[...(await describeAll(matches.slice(0,20),session)).values()],truncated:matches.length>20}
+        .sort('_id').maxTimeMS(1500).session(session).lean()
+    const matches = await (includeAllChoices ? query : query.limit(21))
+    const visible = includeAllChoices ? matches : matches.slice(0,20)
+    return {matches:[...(await describeAll(visible,session)).values()],truncated:!includeAllChoices && matches.length>20}
 }
 
 async function ensureSharedPlaceholder(input, intakeKey, session) {

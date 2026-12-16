@@ -52,6 +52,17 @@ test('explicit detail follows matching public ID and linked creator relationship
     const wrong=createReadingProviderLookup({fetcher:async()=>json({data:novel})})
     assert.equal((await wrong.readReadingProviderRecord({provider:'KITSU',externalId:'54597'})).state,'unavailable')
 })
+test('MangaUpdates regional types describe comics without admitting unknown formats or prose',async()=>{
+    const types=['Thai','Indonesian','Novel','Artbook','Unknown Region']
+    const api=createReadingProviderLookup({fetcher:async()=>json({
+        total_hits:types.length,results:types.map((type,index)=>({record:{...mu,series_id:100+index,type}})),
+    })})
+    const result=await api.lookupReadingProviders({title,providers:['MANGAUPDATES']})
+    assert.equal(result.state,'candidates')
+    assert.deepEqual(result.candidates.map(row=>[row.format,row.kind]),[
+        ['Thai','WEBCOMIC'],['Indonesian','WEBCOMIC'],['Novel','BOOK'],['Artbook',null],['Unknown Region',null],
+    ])
+})
 test('provider cooldown on 403/429 stops requests without losing healthy candidates',async()=>{
     let now=10000,k=0,m=0
     const api=createReadingProviderLookup({clock:()=>now,fetcher:async url=>{
@@ -98,4 +109,56 @@ test('invalid requests never fetch; oversized responses do not become successful
     assert.equal(attempts,0)
     assert.equal((await api.lookupReadingProviders({title,providers:['KITSU']})).state,'unavailable')
     assert.equal(attempts,1)
+})
+
+test('staged lookup settles title matches, combines alternate matches, and advances past incomplete searches',async t=>{
+    const Connector=require('../providers/readingCatalog')
+    const Cooldown=require('../models/readingProviderCooldown')
+    const Providers=require('../services/readingBatchProviders')
+    const Resolution=require('../services/readingResolution')
+    const saved=process.env.OMNILIST_READING_BATCH_PROVIDERS
+    process.env.OMNILIST_READING_BATCH_PROVIDERS='KITSU,MANGAUPDATES'
+    t.after(()=>{if(saved===undefined) delete process.env.OMNILIST_READING_BATCH_PROVIDERS
+        else process.env.OMNILIST_READING_BATCH_PROVIDERS=saved})
+    t.mock.method(Cooldown,'findOne',()=>({lean:async()=>null}))
+    const row=(id,name)=>({id:String(id),type:'manga',attributes:{canonicalTitle:name,subtype:'manga'}})
+    const calls=[]
+    let now=10_000
+    const api=createReadingProviderLookup({clock:()=>now+=4_000,fetcher:async(input,options)=>{
+        const url=new URL(input)
+        if(url.hostname==='kitsu.io') {
+            const name=url.searchParams.get('filter[text]')
+            calls.push([name,'KITSU'])
+            if(name==='Primary Comic') return json({meta:{count:6},data:[row(1,name)]})
+            if(name==='Alternate One') return json({data:[row(2,name)]})
+            if(name==='Alternate Two') return json({data:[row(3,name)]})
+            if(name==='Fallback Comic'||name==='Incomplete Comic') return json({meta:{count:6},data:[row(4,'Another Comic')]})
+            if(name==='Wide Conflict') return json({meta:{count:6},data:Array.from({length:6},(_,i)=>row(10+i,name))})
+            return json({data:[]})
+        }
+        const {search}=JSON.parse(options.body)
+        calls.push([search,'MANGAUPDATES'])
+        return json({results:search==='Fallback Comic'?[{record:{...mu,title:search,type:'Manga'}}]:[]})
+    }})
+    t.mock.method(Connector,'lookupReadingProviders',api.lookupReadingProviders)
+    const settle=async(title,aliases=[])=>{
+        calls.length=0
+        const terms={title,aliases,creators:[],kind:'MANGA',rankMetadata:true,includeAllChoices:true}
+        return Providers.fallback(terms,Resolution.termsFor(terms),{
+            connectorIdentity:Resolution.connectorIdentity,compare:Resolution.compareCatalog,findExisting:async()=>[],
+        })
+    }
+
+    assert.equal((await settle('Primary Comic',['Unused Alternate'])).state,'single')
+    assert.deepEqual(calls,[['Primary Comic','KITSU']])
+    const alternate=await settle('Unknown Primary',['Alternate One','Alternate Two'])
+    assert.equal(alternate.state,'review')
+    assert.deepEqual(alternate.items.map(item=>item.title),['Alternate One','Alternate Two'])
+    assert.deepEqual(calls.map(([name])=>name),['Unknown Primary','Alternate One','Alternate Two'])
+    assert.equal((await settle('Fallback Comic')).item.provider,'MANGAUPDATES')
+    assert.deepEqual(calls.map(([,provider])=>provider),selected)
+    assert.deepEqual(await settle('Incomplete Comic'),{state:'miss',reason:'incomplete',source:'connector'})
+    assert.deepEqual(calls.map(([,provider])=>provider),selected)
+    assert.equal((await settle('Wide Conflict')).items.length,6)
+    assert.deepEqual((await settle('Empty Comic')).confirmedEmptyProviders,selected)
 })

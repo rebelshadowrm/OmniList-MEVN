@@ -30,6 +30,13 @@ function request(value) {
 }
 
 function termsFor(terms) {
+    if (terms.rankMetadata) {
+        const names = [terms.title,...terms.aliases]
+        const uploadLabel = /\s*(?:\(re[- ]?upload(?:ed)?\)|\[re[- ]?upload(?:ed)?\])\s*$/iu
+        const base = terms.title.replace(uploadLabel, '').trim()
+        if (base && base!==terms.title && !names.some(name => titleKey(name)===titleKey(base))) names.push(base)
+        return {names}
+    }
     const explicit=terms.aliases.find(alias=>titleKey(alias)===titleKey(terms.title)+' the comic')
     return {explicit,names:explicit?[explicit,...[terms.title,...terms.aliases].filter(name=>name!==explicit)]:[terms.title,...terms.aliases]}
 }
@@ -50,15 +57,43 @@ function creditsFor(item) {
         details.creatorCredits : (details?.creators ?? []).map(name => ({name}))
 }
 
+function creditName(value) {
+    const text = String(value ?? '').normalize('NFKC').trim()
+    const bilingual = /^([^()]+?)\s*\(([\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}ー・ ]+)\)$/u.exec(text)
+    if (bilingual && /^\p{Script=Latin}[\p{Script=Latin}\p{M} .'’_-]*$/u.test(bilingual[1].trim())) {
+        const native = titleKey(bilingual[2])
+        if (native) return {native, keys:[titleKey(bilingual[1]),native]}
+    }
+    return {keys:[titleKey(text)].filter(Boolean)}
+}
+
+function sameCredit(left, right) {
+    if (left.native && right.native) return left.native === right.native
+    return left.keys.some(key => right.keys.includes(key))
+}
+
+function needsAliasCheck(item, terms) {
+    if (!terms.rankMetadata || !terms.aliases.length) return false
+    const source = terms.creators.map(({name,role}) => ({name:creditName(name), roles:roles(role)}))
+    const known = creditsFor(item).map(({name}) => creditName(name))
+    const dualCredits = source.filter(credit => credit.roles.includes('writer') &&
+        source.some(other => other.roles.includes('artist') && sameCredit(credit.name, other.name)))
+    return dualCredits.some(credit => known.some(name => sameCredit(credit.name, name))) &&
+        dualCredits.some(credit => !known.some(name => sameCredit(credit.name, name)))
+}
+
 function contradicted(item, terms) {
     const expected = new Map()
     for (const credit of terms.creators) for (const role of roles(credit.role)) {
-        if (!expected.has(role)) expected.set(role,new Set())
-        expected.get(role).add(titleKey(credit.name))
+        if (!expected.has(role)) expected.set(role,[])
+        expected.get(role).push(creditName(credit.name))
     }
     return [...expected].some(([role,names]) => {
         const assigned = creditsFor(item).filter(credit => roles(credit.role).includes(role))
-        return assigned.length > 0 && !assigned.some(credit => names.has(titleKey(credit.name)))
+        return assigned.length > 0 && !assigned.some(credit => {
+            const candidate = creditName(credit.name)
+            return names.some(name => sameCredit(name, candidate))
+        })
     })
 }
 
@@ -68,10 +103,10 @@ function metadataMatch(rows, terms) {
     for (const item of rows) {
         const credits = creditsFor(item)
         for (const input of terms.creators) {
-            const key = titleKey(input.name)
+            const name = creditName(input.name)
             const expected = roles(input.role)
             for (const credit of credits) {
-                if (key !== titleKey(credit.name)) continue
+                if (!sameCredit(name, creditName(credit.name))) continue
                 const assigned = roles(credit.role)
                 if (expected.length && assigned.length) {
                     if (expected.some(role => assigned.includes(role))) byRole.push(item)
@@ -93,16 +128,12 @@ function metadataMatch(rows, terms) {
 function compare(rows,terms) {
     if (terms.mixedScope) return {state:'private',reason:'mixed-source'}
     if (!rows.length) return {state:'miss'}
+    if (rows.length===1) return {state:'single',item:rows[0]}
     if (terms.rankMetadata) {
-        rows = rows.filter(item => !contradicted(item,terms))
-        if (!rows.length) return {state:'miss',reason:'creator-conflict'}
-    }
-    if (rows.length===1) {
-        return {state:'single',item:rows[0]}
-    }
-    if (terms.rankMetadata) {
-        const item = metadataMatch(rows, terms)
-        return item ? {state:'single', item} : review(rows)
+        const compatible = rows.filter(item => !contradicted(item,terms))
+        if (!compatible.length) return review(rows, 'conflicting-credits', terms)
+        const item = compatible.length===1 ? compatible[0] : metadataMatch(compatible, terms)
+        return item ? {state:'single', item} : review(compatible, undefined, terms)
     }
     const creatorKeys=values=>new Set(values.flatMap(value=>{
         const key=titleKey(value.name??value)
@@ -116,30 +147,66 @@ function compare(rows,terms) {
         return creators.some(name=>sourceCreators.has(titleKey(name))) && native.some(name=>sameTitle(item,name))
     })
     if (supported.length===1) return {state:'single',item:supported[0]}
-    return review(rows)
+    return review(rows, undefined, terms)
 }
 
-function review(rows) {
-    if (rows.length <= 4) return {state:'review', items:rows}
+function compareCatalog(rows, terms) {
+    rows = rows.filter(item => serialComic(item))
+    if (terms.rankMetadata && rows.length > 1) {
+        const source = terms.creators.map(({name,role}) => ({name:creditName(name), roles:roles(role)}))
+        const supported = rows.map(item => {
+            const credits = creditsFor(item).map(({name,role}) => ({name:creditName(name), roles:roles(role)}))
+            const matches = new Set(source.flatMap((credit,index) => credits.some(other =>
+                credit.roles.some(role => other.roles.includes(role)) && sameCredit(credit.name, other.name)) ? [index] : []))
+            return {item,matches}
+        }).filter(({matches}) => matches.size)
+        // Two exact-title comics with distinct credited teams are real choices.
+        // A reader's medium label cannot settle which team's work supplied its chapters.
+        const rivals = supported.filter(({matches}) => supported.some(({matches:other}) =>
+            other.size && ![...matches].some(index => other.has(index))))
+        if (rivals.length > 1) return review(rivals.map(({item}) => item), 'conflicting-credits', terms)
+    }
+    const compatible = rows.filter(item => serialComic(item,terms.kind))
+    if (compatible.length || !terms.rankMetadata) return compare(compatible,terms)
+    // The reader's regional label is weaker than independent comic identity
+    // evidence. A shared name on its own cannot cross that boundary.
+    const bylines = rows.filter(item => !contradicted(item,terms) && terms.creators.some(input =>
+        creditsFor(item).some(credit => roles(input.role).some(role => roles(credit.role).includes(role)) &&
+            sameCredit(creditName(input.name),creditName(credit.name)))))
+    const comicTitle = /\s+comic\s*$/iu.test(terms.title) ? terms.title.replace(/\s+comic\s*$/iu, '') : null
+    const native = terms.aliases.filter(alias => nonLatin.test(alias))
+    const editions = comicTitle ? rows.filter(item => sameTitle(item,comicTitle) &&
+        native.some(alias => sameTitle(item,alias))) : []
+    return compare([...new Set([...bylines,...editions])],terms)
+}
+
+function review(rows, reason, terms) {
+    if (terms?.includeAllChoices || rows.length <= 4) return {state:'review', items:rows, ...(reason && {reason})}
     return {state:'review', items:[], reason:'more-candidates', candidateCount:rows.length, choicesComplete:false}
 }
 
 async function shared(owner,terms,session=null) {
+    if (terms.mixedScope) return {state:'private',reason:'mixed-source',source:'omnilist'}
     const scope=termsFor(terms)
     const collected=new Map()
     const [first,...alternate] = scope.names
     for (const query of [[first],alternate].filter(terms => terms.length)) {
-        const {matches,truncated}=await Catalog.searchSharedComics(query,session)
+        const {matches,truncated}=await Catalog.searchSharedComics(query,session,{includeAllChoices:terms.includeAllChoices})
         if (truncated) return {state:'review',items:[],reason:'incomplete',candidateCountLowerBound:21,source:'omnilist'}
         for (const item of matches) {
-            if (serialComic(item,terms.kind) && query.some(term => sameTitle(item,term)) && (!scope.explicit||sameTitle(item,scope.explicit))) {
+            if (serialComic(item) && query.some(term => sameTitle(item,term)) && (!scope.explicit||sameTitle(item,scope.explicit))) {
                 collected.set(item.id,item)
             }
         }
-        if (collected.size === 1 && compare([...collected.values()],terms).state === 'single') break
+        if (collected.size) {
+            const decision = compareCatalog([...collected.values()],terms)
+            if (decision.state === 'review' || decision.state === 'single' && !needsAliasCheck(decision.item, terms)) {
+                return {...decision,source:'omnilist'}
+            }
+        }
     }
     const rows=[...collected.values()]
-    return {...compare(rows,terms),source:'omnilist'}
+    return {...compareCatalog(rows,terms),source:'omnilist'}
 }
 
 function connectorIdentity(item) {
@@ -240,4 +307,4 @@ async function resolveDecision(owner,terms,decision,session) {
     return Catalog.ensureProviderReading(identity,session)
 }
 
-module.exports={request,preview,resolveForSave,shared,termsFor,compare,connectorIdentity,resolveDecision}
+module.exports={request,preview,resolveForSave,shared,termsFor,compare,compareCatalog,needsAliasCheck,connectorIdentity,resolveDecision}

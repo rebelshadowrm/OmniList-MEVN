@@ -16,7 +16,7 @@ const Entity = require('../models/catalogEntity')
 const Item = require('../models/mediaListItem')
 const User = require('../models/user/user')
 const {generateAccessToken} = require('../security/authenticateUser')
-const {compare} = require('../services/readingResolution')
+const {compare,compareCatalog,needsAliasCheck,termsFor} = require('../services/readingResolution')
 const {catalogRef,catalogRefKeys} = require('../utils/entityRef')
 const {startRecording,openReplay,sha256} = require('../scripts/readingConnectorTape.cjs')
 
@@ -41,6 +41,58 @@ test('serial provider IDs share one namespace and wide conflicts retain their si
     assert.equal(decision.candidateCount,6)
     assert.equal(decision.choicesComplete,false)
     assert.deepEqual(decision.items,[])
+})
+
+test('bilingual credits compare within the same role without confusing different native names', () => {
+    const author = name => ({name,role:'Author'})
+    const candidate = (id, name) => ({id,title:'Fixture Comic',creators:[author(name)]})
+    const terms = {rankMetadata:true,aliases:[],creators:[author('Example Name (가나다)')]}
+    for (const spelling of ['Example Name','가나다','Other Transliteration (가나다)']) {
+        assert.equal(compare([candidate('exact',spelling)],terms).state,'single')
+    }
+    const other = candidate('different','Example Name (라마바)')
+    assert.equal(compare([other],terms).item.id,'different')
+    assert.equal(compare([other,candidate('exact','가나다')],terms).item.id,'exact')
+    const writer = {...other,creators:[{name:'Example Name',role:'Artist'}, author('Unrelated Writer')]}
+    assert.equal(compare([writer,other],terms).reason,'conflicting-credits')
+    assert.equal(compare([writer,candidate('exact','가나다')],terms).item.id,'exact')
+    const descriptive = {...terms,creators:[author('Example Name (artist)')]}
+    assert.equal(compare([candidate('plain','Example Name'),candidate('exact','Example Name (artist)')],descriptive).item.id,'exact')
+})
+
+test('conflicting source teams remain a choice across comics but exclude novels and unsupported rivals', () => {
+    const author = name => ({name,role:'Author'})
+    const item = (id,kind,name) => ({id,kind,title:'Fixture Title',creators:[author(name)]})
+    const terms = {rankMetadata:true,kind:'MANHWA',aliases:[],creators:[author('First Author'),author('Second Author')]}
+    const expected = item('first','MANHWA','First Author')
+    const rival = item('second','MANGA','Second Author')
+    const novel = item('novel','BOOK','Second Author')
+    const stray = item('stray','MANGA','Unrelated Author')
+    assert.equal(compareCatalog([expected,novel,stray],terms).item.id,'first')
+    const conflict = compareCatalog([expected,rival,novel,stray],terms)
+    assert.equal(conflict.reason,'conflicting-credits')
+    assert.deepEqual(conflict.items.map(value=>value.id),['first','second'])
+    const splitCredits = {...terms,aliases:['Second Public Title'],
+        creators:[...terms.creators,{name:'First Author',role:'Artist'},{name:'Second Author',role:'Artist'}]}
+    assert.equal(needsAliasCheck(expected,splitCredits),true)
+    assert.equal(needsAliasCheck(expected,{...splitCredits,creators:splitCredits.creators.filter(value=>value.name==='First Author')}),false)
+    assert.equal(needsAliasCheck(expected,{...splitCredits,aliases:[]}),false)
+})
+
+test('reader origin mismatches need comic identity evidence, and upload labels are search-only', () => {
+    const artist = name => ({name,role:'Artist'})
+    const base = {rankMetadata:true,title:'Original Saga Comic',kind:'MANHWA',aliases:['原文題名'],creators:[artist('Known Artist')]}
+    const visual = {kind:'MANHUA',title:'Original Saga',aliases:['原文題名']}
+    assert.equal(compareCatalog([visual],base).item,visual)
+    assert.equal(compareCatalog([{...visual,kind:'BOOK'}],base).state,'miss')
+    assert.equal(compareCatalog([{...visual,oneShot:true}],base).state,'miss')
+    assert.equal(compareCatalog([{...visual,aliases:[]}],base).state,'miss')
+    const writerBacked = {...visual,creators:[artist('Known Artist')]}
+    const bare = {...base,title:'Original Saga',aliases:[]}
+    assert.equal(compareCatalog([writerBacked],bare).item,writerBacked)
+    assert.equal(compareCatalog([{...visual,creators:[artist('Other Artist')]}],bare).state,'miss')
+    assert.deepEqual(termsFor({...base,title:'Example (Reuploaded)'}).names,['Example (Reuploaded)','原文題名','Example'])
+    assert.deepEqual(termsFor({...base,title:'Example (Remake)'}).names,['Example (Remake)','原文題名'])
 })
 
 test('Website reading batches stage and resume across processes, resolve, and keep source data private', {timeout:90_000}, async () => {
@@ -466,6 +518,12 @@ test('Website reading batches stage and resume across processes, resolve, and ke
         const contradicted = await processBatch(await v1Stage({...capture(catalogueName), aliases:[claimedAlias],
             creators:[{name:'Observed Writer',role:'writer'}]}),cDevice)
         assert.equal(contradicted.outcomes[0].mediaId,compatible)
+        assert.equal(calls.length,matchingCalls)
+        const split = {...capture('Synthetic Scoped Publication'),
+            synopsis:'Two story arcs. **Original Webtoon:** S1-2: [Publisher]( S3: [Publisher]( **Translations:** S1: [English]('}
+        const splitBatch = await processBatch(await v1Stage(split),cDevice)
+        assert.equal(splitBatch.outcomes[0].state,'review')
+        assert.equal(splitBatch.outcomes[0].reason,'mixed-source')
         assert.equal(calls.length,matchingCalls)
         const root = 'https://mangak.io/synthetic-harbor'
         const observedAt = '2026-12-05T12:01:00.000Z'
