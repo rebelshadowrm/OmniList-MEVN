@@ -48,7 +48,7 @@
           role="menu"
           @toggle="syncPopoverState">
         <router-link role="menuitem" :to="profilePath" @click="closeProfileMenu">Profile</router-link>
-        <router-link role="menuitem" to="/library" @click="closeProfileMenu">All tracked titles</router-link>
+        <router-link role="menuitem" :to="{path: profilePath, query: {section: 'list'}}" @click="closeProfileMenu">My List</router-link>
         <router-link role="menuitem" to="/discovery" @click="closeProfileMenu">Discovery</router-link>
         <router-link role="menuitem" to="/inbox" @click="closeProfileMenu">Inbox</router-link>
         <router-link role="menuitem" to="/settings" @click="closeProfileMenu">Settings</router-link>
@@ -126,7 +126,7 @@ import useUser from "../composables/user";
 const {getIsLoggedIn, getUser} = useUser()
 const isLoggedIn = getIsLoggedIn()
 const user = getUser()
-const profilePath = computed(() => `/profile/${user.value?.user?.userName ?? ''}`)
+const profilePath = computed(() => `/profile/${encodeURIComponent(user.value?.user?.userName ?? '')}`)
 </script>
 
 <style scoped>

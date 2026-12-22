@@ -1,21 +1,38 @@
-import {expect, test, vi} from 'vitest'
+import {expect, test} from 'vitest'
 import {createSSRApp} from 'vue'
 import {renderToString} from 'vue/server-renderer'
 import {createMemoryHistory, createRouter} from 'vue-router'
 import ProfileMediaList from './ProfileMediaList.vue'
-
-vi.mock('../ListComponent.vue', () => ({default:{render:() => null}}))
+import Header from '../Header.vue'
+import useUser from '../../composables/user'
 
 const url = 'https://reader.example.test/series/fixture/chapter/35?view=page#panel-2'
-async function render(ownerId, location = url) {
+test('My List opens the signed-in profile directly on the list tab', async () => {
   const router = createRouter({history:createMemoryHistory(),routes:[{path:'/:pathMatch(.*)*',component:ProfileMediaList}]})
-  await router.push('/profile/example?section=list')
-  const app = createSSRApp(ProfileMediaList, {ownerId, compact:true, rows:[{
+  await router.push('/discovery')
+  const {setUser} = useUser()
+  setUser({userName:'sample-reader'})
+  try {
+    const page = await renderToString(createSSRApp(Header).use(router))
+    expect(page).toMatch(/href="\/profile\/sample-reader\?section=list"[^>]*>My List<\/a>/)
+  } finally {
+    setUser(null)
+  }
+})
+
+async function listPage(props, query = {}) {
+  const router = createRouter({history:createMemoryHistory(),routes:[{path:'/:pathMatch(.*)*',component:ProfileMediaList}]})
+  await router.push({path:'/profile/example', query:{section:'list', ...query}})
+  const app = createSSRApp(ProfileMediaList, props)
+  app.use(router)
+  return renderToString(app)
+}
+
+async function render(ownerId, location = url) {
+  return listPage({ownerId, compact:true, rows:[{
     _id:'tracking', workId:'edition', mediaType:'MANGA', title:'Synthetic Editions', status:'reading',
     reading:{url:location,chapter:'35',resolution:'ambiguous',review:true,order:0},
   }]})
-  app.use(router)
-  return renderToString(app)
 }
 
 test('compact owner list keeps the exact resume location and the edition review route', async () => {
@@ -30,4 +47,58 @@ test('compact owner list keeps the exact resume location and the edition review 
 test('visitors and non-HTTPS locations cannot render a reader link', async () => {
   expect(await render(null)).not.toContain(url)
   expect(await render('owner','http://reader.example.test')).not.toContain('Continue Reading')
+})
+
+const row = (title, fields = {}) => ({_id:title, title, mediaType:'ANIME', status:'completed', ...fields})
+const titles = page => [...page.matchAll(/aria-label="Rating for ([^"]+)"/g)].map(match => match[1])
+
+test('sorts and filters the entire list before rendering a page', async () => {
+  const rows = Array.from({length:101}, (_, index) => row('Title ' + (index + 1), {progress:index}))
+  rows.push(row('Paused', {status:'paused', progress:200, mediaType:'MANGA'}))
+  const page = await listPage({rows}, {sort:'progress',status:'completed'})
+  expect(titles(page)).toHaveLength(100)
+  expect(titles(page)[0]).toBe('Title 101')
+  expect(titles(page).at(-1)).toBe('Title 2')
+  expect(page).toContain('Show more (100 of 101)')
+  expect(page).toMatch(/table-progress-head[^>]*aria-sort="descending"/)
+  const paused = await listPage({rows, compact:true}, {medium:'manga',status:'on-hold'})
+  expect(titles(paused)).toEqual(['Paused'])
+  expect(paused).toContain('Manga · On Hold')
+  expect(paused).not.toContain('table-progress-head')
+})
+
+test('keeps unrated titles last in either direction and counts zero progress', async () => {
+  const rows = [row('Low', {rating:4, progress:0}), row('Unrated', {rating:0, progress:4}),
+    row('High', {rating:9.5, progress:2}), row('Blank', {rating:-1, progress:-1})]
+  expect(titles(await listPage({rows}, {sort:'rating-asc'}))).toEqual(['Low','High','Blank','Unrated'])
+  expect(titles(await listPage({rows}, {sort:'rating'}))).toEqual(['High','Low','Blank','Unrated'])
+  expect(titles(await listPage({rows}, {sort:'progress-asc'}))).toEqual(['Low','High','Unrated','Blank'])
+  expect(titles(await listPage({rows}, {rating:'9-plus'}))).toEqual(['High'])
+})
+
+test('uses verified detail routes without making private imports editable', async () => {
+  const rows = [row('Native', {aniListId:'12', workId:'alternate', editable:false}),
+    row('MAL', {externalId:'13', workId:'shared'}), row('Kitsu', {externalId:'14'})]
+  const page = await listPage({rows, ownerId:'owner'})
+  expect(page).toContain('href="/anime/12"')
+  expect(page).toContain('href="/works/shared"')
+  expect(page).not.toContain('/works/alternate')
+  expect(page).not.toMatch(/\/anime\/(13|14)/)
+  expect(page).toMatch(/<select[^>]*disabled[^>]*aria-label="Rating for Native"/)
+})
+
+test('column toggles preserve list filters and a medium change clears the previous status', () => {
+  let query
+  const list = {...ProfileMediaList.methods, $router:{replace:location => { query = location.query }},
+    medium:'manga', status:'watching', sort:'title', rating:'9-plus'}
+  list.sortBy('title')
+  expect(query).toEqual({section:'list', medium:'manga', status:'watching', sort:'title-desc', rating:'9-plus'})
+  list.sort = query.sort
+  list.sortBy('title')
+  expect(query.sort).toBeUndefined()
+  list.sort = 'rating'
+  list.sortBy('rating')
+  expect(query.sort).toBe('rating-asc')
+  list.setFilter('medium','anime')
+  expect(query).toEqual({section:'list', medium:'anime', sort:'rating', rating:'9-plus'})
 })

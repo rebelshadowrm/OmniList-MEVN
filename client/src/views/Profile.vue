@@ -7,7 +7,6 @@
           :img-alt="imgAlt"
           :background-image="bgImg"
       />
-      <p v-if="ownerId && sessionOwner === ownerId"><RouterLink to="/settings#list-transfer">Import and export lists</RouterLink></p>
       <ProfileNav :active="section" :wrap="compact" v-bind="signedIn ? {} : {sections: [['mediaList', 'List']]}"
                   @active="activeSection"/>
     </header>

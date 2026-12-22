@@ -5,7 +5,7 @@
          :alt="mediaTitle"
          @error="setFallbackImage($event, 'banner', mediaTitle)">
     <div class="text">
-      <h1 class="title">{{ data?.title?.english ?? data?.title?.romaji }}</h1>
+      <h1 class="title">{{ mediaTitle }}</h1>
       <MediaAttribution :media="data" />
       <div v-html="data?.description" class="description"></div>
     </div>
@@ -151,7 +151,7 @@ export default {
       return Number.isNaN(total) || total < 1 ? null : total
     },
     progressTotalLabel() {
-      return this.progressTotal ?? '-'
+      return this.progressTotal ?? (this.data?.progressTotal > 0 ? this.data.progressTotal : '-')
     },
     progressValue() {
       const progress = Number.parseInt(this.listItem?.progress, 10)

@@ -132,6 +132,12 @@ function normalizeDetail(media, mediaType) {
 
     return {
         ...summary,
+        ...(mediaType === 'MANGA' && {
+            chapters: media.chapters ?? null, volumes: media.volumes ?? null,
+            // Keep volume counts separate from chapter progress.
+            progressTotal: media.chapters ?? 0,
+            progressDisplay: String(media.chapters ?? '---'),
+        }),
         startDate: formatDateParts(media?.startDate),
         endDate: formatDateParts(media?.endDate),
         status: media?.status ?? null,

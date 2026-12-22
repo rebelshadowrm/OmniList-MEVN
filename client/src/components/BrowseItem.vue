@@ -62,6 +62,7 @@
 
 <script>
 import {imageOrFallback, useFallbackImage} from "../utils/fallbackImages";
+import {aniListPath} from "../utils/mediaLinks.js";
 
 export default {
   name: "BrowseItem",
@@ -69,6 +70,7 @@ export default {
   props: {
     id: [Number, String],
     workId: String,
+    entityRef: Object,
     title: String,
     description: String,
     img: String,
@@ -118,6 +120,11 @@ export default {
   },
   computed: {
     detailPath() {
+      if (this.entityRef?.provider === 'ANILIST' && this.entityRef.domain === this.mediaPath.toUpperCase() &&
+          String(this.entityRef.externalId) === String(this.id)) {
+        const path = aniListPath(this.entityRef.domain, this.id)
+        if (path) return path
+      }
       return this.workId ? `/works/${this.workId}` : `/${this.mediaPath}/${this.id}`
     },
     scoreLabel() {

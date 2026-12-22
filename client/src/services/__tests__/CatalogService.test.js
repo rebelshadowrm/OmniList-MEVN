@@ -18,6 +18,8 @@ describe('CatalogService', () => {
 
         expect(fetchMock).toHaveBeenCalledWith('/api/catalog/anime/123')
         expect(payload).toEqual({id: '123'})
+        await CatalogService.detail('anime', '123', true)
+        expect(fetchMock).toHaveBeenLastCalledWith('/api/catalog/anime/123?detail=full')
     })
 
     it('serializes browse search params for server-side catalog requests', () => {

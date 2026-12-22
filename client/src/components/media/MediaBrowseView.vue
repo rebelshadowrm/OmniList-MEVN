@@ -34,6 +34,7 @@
                   :description="item.description"
                   :id="item.id"
                   :work-id="item.workId"
+                  :entity-ref="item.entityRef"
                   :img="item.coverImage.large"
                   :score="item.averageScore"
                   :title="item.title?.english ?? item.title?.romaji"

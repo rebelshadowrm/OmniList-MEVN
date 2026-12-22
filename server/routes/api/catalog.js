@@ -125,6 +125,32 @@ router.get('/works/:id', async (req, res) => {
         ...(String(media._id) !== req.params.id && {redirectedFrom:req.params.id})})
 })
 
+// Only a full media page opts into enrichment. Sync, lists, and saved work
+// lookups retain their provider-independent reads.
+async function fullAniListPage(snapshot, domain, externalId) {
+    let detail
+    try {
+        detail = await aniListDetail(domain, externalId)
+    } catch {
+        return snapshot
+    }
+    if (detail?.entityRef?.key !== snapshot.entityRef.key) return snapshot
+    return {
+        ...snapshot, ...detail,
+        workId: snapshot.workId, workState: snapshot.workState,
+        title: {...snapshot.title, ...detail.title,
+            english:detail.title?.english || detail.title?.romaji || snapshot.title.english,
+            userPreferred:detail.title?.userPreferred || snapshot.title.userPreferred},
+        coverImage: detail.coverImage?.large ? detail.coverImage : snapshot.coverImage,
+        description: detail.description || snapshot.description,
+        format: detail.format === domain && snapshot.format ? snapshot.format : detail.format,
+        genres: detail.genres?.length ? detail.genres : snapshot.genres,
+        tags: detail.tags?.length ? detail.tags : snapshot.tags,
+        progressTotal: detail.progressTotal || snapshot.progressTotal,
+        synonyms: [...new Set([...(detail.synonyms ?? []), ...(snapshot.synonyms ?? [])])],
+    }
+}
+
 router.get('/:domain/:externalId', async (req, res) => {
     try {
         const domain = domainFromRoute(req.params.domain)
@@ -132,6 +158,9 @@ router.get('/:domain/:externalId', async (req, res) => {
         if (supported[domain]) {
             const ref = websiteRef(domain, supported[domain], externalId)
             const snapshot = await websiteSnapshot(ref)
+            if (snapshot && req.query.detail === 'full' && ref.provider === 'ANILIST') {
+                return res.send(await fullAniListPage(snapshot, domain, externalId))
+            }
             if (snapshot) return res.send(snapshot)
         }
 

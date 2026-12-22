@@ -49,8 +49,8 @@ class CatalogService {
     return requestCatalog<CatalogGenre[]>(`/api/catalog/${domain}/genres`)
   }
 
-  static async detail(domain: string, externalId: string): Promise<CatalogDetail> {
-    return requestCatalog<CatalogDetail>(`/api/catalog/${domain}/${externalId}`)
+  static async detail(domain: string, externalId: string, full = false): Promise<CatalogDetail> {
+    return requestCatalog<CatalogDetail>(`/api/catalog/${domain}/${externalId}`, full ? {detail:'full'} : {})
   }
 
   static async updates(

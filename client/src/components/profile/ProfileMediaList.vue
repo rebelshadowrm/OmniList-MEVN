@@ -30,13 +30,19 @@
     </section>
     <ProfileNav label="List media types" :sections="mediaTabs" :active="medium" :wrap="compact"
                 @active="setFilter('medium', $event)"/>
+    <ProfileNav label="List status" :sections="statusTabs" :active="status" :wrap="compact"
+                @active="setFilter('status', $event)"/>
     <div>
       <label for="profile-list-sort">Sort</label>
       <select id="profile-list-sort" :value="sort" @change="setFilter('sort', $event.target.value)">
-        <option value="status">Group by status</option>
+        <option value="title">Title A–Z</option>
+        <option value="title-desc">Title Z–A</option>
+        <option value="progress">Progress high to low</option>
+        <option value="progress-asc">Progress low to high</option>
         <option value="rating">Rating high to low</option>
         <option value="rating-asc">Rating low to high</option>
-        <option value="title">Title A–Z</option>
+        <option value="type">Type A–Z</option>
+        <option value="type-desc">Type Z–A</option>
       </select>
       {{ ' ' }}
       <label for="profile-list-rating">Rating</label>
@@ -46,13 +52,6 @@
         <option value="9">Exactly 9</option>
         <option value="10">Exactly 10</option>
       </select>
-      <p v-if="sort === 'status' && groups.length">
-        <label for="profile-status-jump">Jump to status</label>
-        <select id="profile-status-jump" value="" @change="jumpTo($event)">
-          <option value="">Choose a status</option>
-          <option v-for="group in groups" :key="group.id" :value="group.id">{{ group.label }}</option>
-        </select>
-      </p>
       <GenreFilterSelect v-if="medium !== 'all' && genreOptions.length" :key="medium"
                          label="Tags and genres" placeholder="Search visible tags and genres"
                          :options="genreOptions" :included="genres"
@@ -61,13 +60,13 @@
     <div v-if="!filtered.length" class="no-content">
       <h2>{{ rows.length ? 'No entries match these filters.' : 'No visible list entries.' }}</h2>
     </div>
-    <template v-else-if="sort === 'status'">
-      <div v-for="group in groups" :key="group.id" :class="group.id">
-        <h3 :id="'profile-list-' + group.id" tabindex="-1">{{ group.label }}</h3>
-        <ListComponent :media-list="group.rows" :profile-owner-id="ownerId" :compact="compact" profile-list/>
-      </div>
+    <template v-else>
+      <ListComponent :media-list="filtered.slice(0, limit)" :profile-owner-id="ownerId" :compact="compact"
+                     profile-list show-status :sort="sort" @sort="sortBy"/>
+      <button v-if="limit < filtered.length" type="button" @click="limit += 100">
+        Show more ({{ limit }} of {{ filtered.length }})
+      </button>
     </template>
-    <ListComponent v-else :media-list="filtered" :profile-owner-id="ownerId" :compact="compact" profile-list show-status/>
   </div>
 </template>
 
@@ -86,10 +85,11 @@ const statusGroups = [
   ['watching', 'In Progress', ['watching', 'reading', 'playing', 'repeating']],
   ['caught-up', 'Caught up', ['caught-up']],
   ['completed', 'Completed', ['completed']],
-  ['on-hold', 'On Hold', ['on-hold']],
+  ['on-hold', 'On Hold', ['on-hold', 'paused']],
   ['dropped', 'Dropped', ['dropped']],
 ]
-const allowedSorts = ['status', 'rating', 'rating-asc', 'title']
+const alternateSort = {title: 'title-desc', type: 'type-desc', progress: 'progress-asc', rating: 'rating-asc'}
+const allowedSorts = [...Object.keys(alternateSort), ...Object.values(alternateSort)]
 const allowedRatings = ['any', '9-plus', '9', '10']
 const mangaKinds = new Set(['MANGA', 'MANHWA', 'MANHUA', 'WEBCOMIC'])
 const titles = new Intl.Collator(undefined, {sensitivity: 'base', numeric: true})
@@ -105,6 +105,12 @@ function groupId(status) {
   return statusGroups.find(([, , statuses]) => statuses.includes(status))?.[0] ?? 'other'
 }
 
+function sortValue(row, key) {
+  const value = Number(row[key] ?? -1)
+  if (!Number.isFinite(value) || value < 0 || (key === 'rating' && value === 0)) return null
+  return value
+}
+
 export default {
   name: 'ProfileMediaList',
   components: {GenreFilterSelect, ListComponent, ProfileNav},
@@ -115,7 +121,7 @@ export default {
     failed: Boolean,
     compact: Boolean,
   },
-  data: () => ({genres: [],readingViews,readingView:'all'}),
+  data: () => ({genres: [], readingViews, readingView:'all', limit:100}),
   computed: {
     readingRows() {
       if (!this.ownerId) return []
@@ -138,7 +144,7 @@ export default {
     },
     sort() {
       const value = this.$route.query.sort
-      return allowedSorts.includes(value) ? value : 'status'
+      return allowedSorts.includes(value) ? value : 'title'
     },
     rating() {
       const value = this.$route.query.rating
@@ -154,55 +160,69 @@ export default {
     genreOptions() {
       return this.medium === 'all' ? [] : [...new Set(this.scopedRows.flatMap(row => row.genres ?? []))]
     },
-    filtered() {
+    matching() {
       const tags = this.genres.filter(tag => this.genreOptions.includes(tag))
       return this.scopedRows.filter(row => {
         const score = Number(row.rating)
         const ratingMatches = this.rating === 'any' || (this.rating === '9-plus' ? score >= 9 && score <= 10 : score === Number(this.rating))
         return ratingMatches && tags.every(tag => row.genres?.includes(tag))
-      }).sort((a, b) => {
-        if (this.sort.startsWith('rating')) {
-          const rating = Number(b.rating ?? -1) - Number(a.rating ?? -1)
-          if (rating) return this.sort === 'rating' ? rating : -rating
-        }
-        return titles.compare(a.title, b.title)
       })
     },
-    groups() {
-      const grouped = new Map()
-      for (const row of this.filtered) {
-        const id = groupId(row.status)
-        if (!grouped.has(id)) grouped.set(id, [])
-        grouped.get(id).push(row)
-      }
-      return [...statusGroups, ['other', 'Other']].filter(([id]) => grouped.has(id))
-        .map(([id, label]) => ({id, label, rows: grouped.get(id)}))
+    statusTabs() {
+      const ids = new Set(this.matching.map(row => groupId(row.status)))
+      return [['all', 'All statuses'], ...[...statusGroups, ['other', 'Other']]
+        .filter(([id]) => ids.has(id) || id === this.status).map(([id, label]) => [id, label])]
+    },
+    status() {
+      const id = this.$route.query.status
+      if (id === 'other') return id
+      return statusGroups.find(([, , statuses]) => statuses.includes(id))?.[0] ?? 'all'
+    },
+    filtered() {
+      const rows = this.matching.filter(row => this.status === 'all' || groupId(row.status) === this.status)
+      const [key, direction] = this.sort.split('-')
+      return rows.sort((a, b) => {
+        if (key === 'progress' || key === 'rating') {
+          const left = sortValue(a, key), right = sortValue(b, key)
+          if (left !== right) {
+            if (left === null) return 1
+            if (right === null) return -1
+            return direction === 'asc' ? left - right : right - left
+          }
+        }
+        if (key === 'type') {
+          const byType = titles.compare(a.mediaType, b.mediaType)
+          if (byType) return direction === 'desc' ? -byType : byType
+        }
+        return titles.compare(a.title, b.title) * (this.sort === 'title-desc' ? -1 : 1)
+      })
     },
   },
   watch: {
+    sort() { this.limit = 100 },
+    status() { this.limit = 100 },
+    rating() { this.limit = 100 },
+    genres() { this.limit = 100 },
     medium() { this.genres = [] },
     rows() { this.genres = [] },
   },
   methods: {
+    sortBy(key) {
+      this.setFilter('sort', this.sort === key ? alternateSort[key] : key)
+    },
     setFilter(key, value) {
-      const filters = {medium: this.medium, sort: this.sort, rating: this.rating, [key]: value}
+      const filters = {medium: this.medium, sort: this.sort, rating: this.rating, status: this.status, [key]: value}
+      if (key === 'medium') filters.status = 'all'
       this.$router.replace({query: {
         section: 'list',
         ...(filters.medium !== 'all' && {medium: filters.medium}),
-        ...(filters.sort !== 'status' && {sort: filters.sort}),
+        ...(filters.sort !== 'title' && {sort: filters.sort}),
+        ...(filters.status !== 'all' && {status: filters.status}),
         ...(filters.rating !== 'any' && {rating: filters.rating}),
       }})
     },
     toggleGenre(genre) {
       this.genres = this.genres.includes(genre) ? this.genres.filter(item => item !== genre) : [...this.genres, genre]
-    },
-    jumpTo(event) {
-      const target = document.getElementById('profile-list-' + event.target.value)
-      if (target) {
-        target.focus({preventScroll: true})
-        target.scrollIntoView({block: 'start'})
-      }
-      event.target.value = ''
     },
   },
 }
@@ -243,15 +263,5 @@ export default {
 }
 .loaded > * {
   width: min(100%, 70rem);
-}
-
-h3 {
-  display: block;
-  width: 100%;
-  max-width: min(100%, 70rem);
-  padding: 1rem 0;
-  background-color: var(--clr-secondary-200-1);
-  text-align: center;
-  font-size: var(--txt-med);
 }
 </style>

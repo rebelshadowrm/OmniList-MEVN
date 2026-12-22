@@ -4,14 +4,20 @@
     <template #head>
       <tr>
         <th v-if="!compact" class="table-img-head" aria-label="Cover"></th>
-        <th v-if="profileList" class="table-title-head" scope="col">Title</th>
-        <OmniTh v-else class="table-title-head" sortKey="title" defaultSort="desc">Title</OmniTh>
-        <th v-if="profileList && !compact" class="table-type-head" scope="col">Type</th>
-        <OmniTh v-else-if="!compact" class="table-type-head" sortKey="mediaType">Type</OmniTh>
-        <th v-if="profileList" class="table-rating-head" scope="col">Rating</th>
-        <OmniTh v-else class="table-rating-head" sortKey="rating">Rating</OmniTh>
-        <th v-if="profileList && !compact" class="table-progress-head" scope="col">Progress</th>
-        <OmniTh v-else-if="!compact" class="table-progress-head" sortKey="progress">Progress</OmniTh>
+        <template v-if="profileList">
+          <th v-for="[key,label] in headers" :key="key" :class="'table-' + key + '-head'"
+              scope="col" :aria-sort="sortDirection(key)">
+            <button class="sort-column" type="button" @click="$emit('sort', key)">
+              {{ label }} <span aria-hidden="true">{{ sortDirection(key) === 'ascending' ? '↑' : sortDirection(key) === 'descending' ? '↓' : '↕' }}</span>
+            </button>
+          </th>
+        </template>
+        <template v-else>
+          <OmniTh class="table-title-head" sortKey="title" defaultSort="desc">Title</OmniTh>
+          <OmniTh v-if="!compact" class="table-type-head" sortKey="mediaType">Type</OmniTh>
+          <OmniTh class="table-rating-head" sortKey="rating">Rating</OmniTh>
+          <OmniTh v-if="!compact" class="table-progress-head" sortKey="progress">Progress</OmniTh>
+        </template>
       </tr>
     </template>
     <template #body="{ rows }">
@@ -78,6 +84,7 @@ import useUser from "../composables/user"
 import MediaListService from "../services/MediaListService";
 import UserService from "../services/UserService";
 import {MEDIA_TYPES, mediaConfig} from "../config/mediaTypes.js";
+import {aniListPath} from "../utils/mediaLinks.js";
 import {imageOrFallback, useFallbackImage} from "../utils/fallbackImages";
 import OmniTable from "./table/OmniTable.vue";
 import OmniTh from "./table/OmniTh.vue";
@@ -88,7 +95,9 @@ export default {
     OmniTable,
     OmniTh,
   },
+  emits: ['sort'],
   props: {
+    sort: {type: String, default: 'title'},
     mediaList: Array,
     animeList: Array,
     profileList: Boolean,
@@ -97,6 +106,10 @@ export default {
     showStatus: Boolean,
   },
   computed: {
+    headers() {
+      return [['title','Title'], ['type','Type'], ['rating','Rating'], ['progress','Progress']]
+        .filter(([key]) => !this.compact || key === 'title' || key === 'rating')
+    },
     rows() {
       return this.mediaList ?? this.animeList ?? []
     },
@@ -121,6 +134,10 @@ export default {
     }
   },
   methods: {
+    sortDirection(key) {
+      if (this.sort.split('-')[0] !== key) return 'none'
+      return ['title', 'type', 'progress-asc', 'rating-asc'].includes(this.sort) ? 'ascending' : 'descending'
+    },
     canEdit(row) {
       if (this.profileList) return Boolean(this.profileOwnerId && row.editable)
       return Boolean(this.user?._id && this.loggedInUser?.user?._id === this.user._id)
@@ -130,7 +147,7 @@ export default {
     },
     rowSummary(row) {
       const status = {planning:'Planning', watching:'Watching', reading:'Reading', playing:'Playing',
-        repeating:'Repeating', 'caught-up':'Caught up', completed:'Completed', 'on-hold':'On Hold', dropped:'Dropped'}[row.status]
+        repeating:'Repeating', 'caught-up':'Caught up', completed:'Completed', 'on-hold':'On Hold', paused:'On Hold', dropped:'Dropped'}[row.status]
       const progress = row.progressUnit === 'percent' ? this.progressValue(row) + '%' :
         this.progressTotal(row) ? this.progressValue(row) + '/' + this.progressTotal(row) : null
       return [this.compact && this.mediaLabel(row), this.showStatus && status, this.compact && progress].filter(Boolean).join(' · ')
@@ -214,11 +231,14 @@ export default {
       return row?.entityRef?.externalId ?? row?.externalId ?? row?.sourceId ?? row?.mediaId ?? row?.animeId
     },
     mediaDetailPath(row) {
+      const aniList = aniListPath(row.mediaType, row.aniListId)
+      if (aniList) return aniList
       if (row.workId) return `/works/${row.workId}`
       const type = this.mediaType(row)
       const id = this.mediaId(row)
       if (this.profileList && (!id || (!row.firstPartyReading && !MEDIA_TYPES[type]))) return null
       if (row.firstPartyReading) return `/reading/${id}`
+      if (this.profileList && ['ANIME', 'MANGA'].includes(type)) return null
       const config = mediaConfig(type)
 
       return `/${config.path}/${this.mediaId(row)}`
@@ -238,6 +258,15 @@ export default {
 </script>
 
 <style scoped>
+.sort-column {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: .5rem .25rem;
+}
+
 .addIcon {
   cursor: pointer;
   padding: 0 .5rem;

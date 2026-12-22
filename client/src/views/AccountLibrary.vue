@@ -21,7 +21,10 @@
     <p v-if="ready && !rows.length">Your library is empty.</p>
     <ul v-if="rows.length" class="account-tracking">
       <li v-for="row in visibleRows" :key="row.id">
-        <h2>{{ row.value.media.title }}</h2>
+        <h2>
+          <RouterLink v-if="detailPath(row.value.media)" :to="detailPath(row.value.media)">{{ row.value.media.title }}</RouterLink>
+          <template v-else>{{ row.value.media.title }}</template>
+        </h2>
         <small v-if="row.value.media.metadataSnapshot">Title source: {{ row.value.media.metadataSnapshot.attribution }}<template v-if="row.value.media.metadataSnapshot.revision"> · {{ row.value.media.metadataSnapshot.revision }}</template></small>
         <p>{{ row.value.media.kind }} · {{ row.value.status }} ·
           {{ row.value.rating > 0 ? row.value.rating + ' / 10' : 'Unrated' }} ·
@@ -49,6 +52,7 @@ import {computed, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {useRouter} from 'vue-router'
 import {axiosAuth as api} from '../axiosInterceptor'
 import useUser from '../composables/user'
+import {accountMediaPath as detailPath} from '../utils/mediaLinks'
 
 const rows = ref([]), draft = ref(null), title = ref(''), query = ref(''), limit = ref(50)
 const busy = ref(false), ready = ref(false), error = ref(''), message = ref('')
@@ -58,7 +62,7 @@ const router = useRouter()
 const account = getUser()
 const profileLink = computed(() => {
   const name = account.value.user?.userName
-  return name ? '/profile/' + encodeURIComponent(name) : null
+  return name ? '/profile/' + encodeURIComponent(name) + '?section=list' : null
 })
 const statuses = ['planning', 'watching', 'reading', 'playing', 'completed', 'paused', 'dropped', 'on-hold', 'repeating']
 const filteredRows = computed(() => rows.value.filter(row => row.value.media.title.toLowerCase().includes(query.value.toLowerCase())))

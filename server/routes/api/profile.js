@@ -55,7 +55,15 @@ router.get('/:username', async (req, res) => {
     const signedIn = Boolean(req.user)
     const isOwner = req.user?.user?._id === String(profile._id)
     const rows = await Item.find({user:profile._id, ...(!isOwner && {companionPrivate:{$ne:true}})})
-        .select(publicFields + (isOwner ? ' +companion' : '')).lean()
+        .select(publicFields + (isOwner ? ' +companion +mediaIdentityId' : '')).lean()
+    // Older companion imports can have a shared identity but no website catalogEntityId.
+    // Only use a shared work of the right kind as a fallback for non-AniList titles.
+    const fallbackIds = isOwner ? rows.filter(row => !row.catalogEntityId && row.mediaIdentityId &&
+        ['ANIME','MANGA'].includes(row.mediaType) && (row.entityRef?.provider ?? row.source) !== 'ANILIST')
+        .map(row => row.mediaIdentityId) : []
+    const fallbackWorks = fallbackIds.length ? await Entity.find({_id:{$in:fallbackIds}, provisionalOwner:null,
+        mergedInto:null, kind:{$in:['ANIME','MANGA']}}).select('kind').lean() : []
+    const sharedKinds = new Map(fallbackWorks.map(work => [String(work._id), work.kind]))
     const games = rows.filter(row => ['GAME','VN','AVN'].includes(row.mediaType))
     const publicGames = await visibleGameRecords(games, isOwner || (signedIn && req.query.includeAdult === 'true'))
     const allowedGames = new Set(publicGames)
@@ -80,15 +88,26 @@ router.get('/:username', async (req, res) => {
         const id = String(game ? row.catalogEntityId : row.entityRef?.externalId ?? row.externalId ?? row.sourceId ?? row.mediaId ?? row.animeId ?? '')
         const externalId = /^[a-z\d_.-]{1,180}$/i.test(id) ? id : undefined
         const privateEntry = row.companionPrivate === true
+        // Navigation and permission to edit a tracking record are independent.
+        // An ID from MAL or Kitsu is not interchangeable with an AniList ID.
+        const provider = row.entityRef?.provider ?? row.source
+        const aniListType = ['ANIME','MANGA'].includes(mediaType)
+        const aniListId = aniListType && provider === 'ANILIST' &&
+            /^[1-9]\d{0,9}$/.test(id) && Number(id) <= 2147483647
+        const workId = row.catalogEntityId ??
+            (sharedKinds.get(String(row.mediaIdentityId)) === mediaType ? row.mediaIdentityId : null)
         return [{
-            _id:row._id, title:row.title, mediaType, ...(!privateEntry && {externalId}), status:row.status, rating:row.rating,
+            _id:row._id, title:row.title, mediaType, status:row.status, rating:row.rating,
+            ...((!privateEntry || (isOwner && game)) && {externalId}),
+            ...((isOwner || !privateEntry) && aniListId && {aniListId:id}),
             ...(isOwner && reading.has(String(row._id)) && {reading:reading.get(String(row._id))}),
-            ...((!privateEntry || isOwner) && !game && row.catalogEntityId && {workId:String(row.catalogEntityId)}),
+            ...((!privateEntry || isOwner) && !game && workId && {workId:String(workId)}),
             progress:row.progress, progressTotal:row.progressTotal ?? row.totalEpisodes, progressUnit:row.progressUnit,
             image:publicImage(row.image), genres:[...new Set([...facets(row.genres ?? []), ...(gameTags.get(id) ?? [])])].slice(0,80),
             ...(game && {classifications:[...new Set([game.kind,...(game.classifications ?? [])])].filter(kind => ['VN','AVN'].includes(kind))}),
             ...(!privateEntry && row.entityRef?.provider === 'OMNILIST' && !game && {firstPartyReading:true}),
-            ...(isOwner && {editable:!privateEntry && Boolean(externalId) && (Boolean(game) || row.entityRef?.provider !== 'OMNILIST')}),
+            ...(isOwner && {editable:!privateEntry && Boolean(externalId) &&
+                (aniListType ? aniListId : Boolean(game) || provider !== 'OMNILIST')}),
         }]
     })
     res.json({profile:profileHeader(profile), isOwner, rows:entries})

@@ -1,5 +1,9 @@
 <template>
-  <MediaComponent
+  <p v-if="failed" role="alert">
+    Title details are unavailable. <button type="button" @click="loadMedia">Try again</button>
+  </p>
+  <p v-else-if="!data.id" role="status">Loading title…</p>
+  <MediaComponent v-else
       @update-favorite="updateFavorite"
       @add-to-list="addToList"
       @set-added="setAdded"
@@ -37,6 +41,7 @@ export default {
   data() {
     return {
       data: {},
+      failed: false,
       infoArr: [],
       added: false,
       favorite: false,
@@ -73,6 +78,7 @@ export default {
     },
     resetState(requestId) {
       this.requestId = requestId
+      this.failed = false
       this.data = {}
       this.infoArr = []
       this.added = false
@@ -82,24 +88,25 @@ export default {
       this.listItem = {}
     },
     async loadMedia() {
+      const requestId = this.requestId + 1
+      this.resetState(requestId)
       try {
-        const requestId = this.requestId + 1
-        this.resetState(requestId)
         const mediaId = `${this.id}`
-        const data = await CatalogService.detail(this.media.catalogPath, mediaId)
+        const data = await CatalogService.detail(this.media.catalogPath, mediaId, this.media.source === 'ANILIST')
 
         if (requestId !== this.requestId) {
           return
         }
 
+        if (!data?.id) throw new Error('Missing catalog identity')
         const entityId = `${data?.entityRef?.externalId ?? data?.id}`
         this.dataSetup(data)
         await this.addedCheck(entityId, requestId)
         await this.populateReviews(entityId, requestId)
         await this.populateDiscussions(entityId, requestId)
         await this.setFavorite(entityId, requestId)
-      } catch (err) {
-        console.log(err.message)
+      } catch {
+        if (requestId === this.requestId) this.failed = true
       }
     },
     async setFavorite(mediaId, requestId = this.requestId) {
@@ -221,7 +228,7 @@ export default {
     },
     infoEntry(title, values) {
       const cleanValues = (Array.isArray(values) ? values : [values])
-          .filter(value => value !== undefined && value !== null && value !== '')
+          .filter(value => value !== undefined && value !== null && value !== '' && value !== '---')
           .map(value => ({ value }))
 
       return cleanValues.length ? { title, values: cleanValues } : null
@@ -251,8 +258,11 @@ export default {
           .filter(Boolean)
     },
     dataSetup(data) {
-      const progressDisplay = data?.progressDisplay ?? this.aniListProgressDisplay(data)
-      const sourceMaterial = this.media.source === 'ANILIST' ? data?.source : null
+      const progressTotal = data?.progressTotal ?? data?.[this.media.totalField] ?? 0
+      const progressDisplay = data?.progressDisplay && data.progressDisplay !== '---'
+          ? data.progressDisplay : this.aniListProgressDisplay(data) ?? (progressTotal > 0 ? progressTotal : null)
+      const sourceMaterial = this.media.source === 'ANILIST'
+          ? data?.sourceMaterial ?? (data?.source === 'ANILIST' ? null : data?.source) : null
       this.data = {
         ...data,
         mediaType: this.media.type,
@@ -260,7 +270,7 @@ export default {
         sourceMaterial,
         progressLabel: this.media.progressLabel,
         progressUnit: this.media.progressUnit,
-        progressTotal: data?.[this.media.totalField] ?? 0,
+        progressTotal,
         progressDisplay,
       }
 
