@@ -5,7 +5,6 @@ const {once} = require('node:events')
 const {mkdtemp, rm} = require('node:fs/promises')
 const {tmpdir} = require('node:os')
 const {join} = require('node:path')
-const {setTimeout:delay} = require('node:timers/promises')
 const test = require('node:test')
 const {MongoMemoryReplSet} = require('mongodb-memory-server-core')
 const {MongoClient} = require('mongodb')
@@ -68,6 +67,16 @@ test('ordinary adds and file imports keep shared work pages and personal trackin
         replica = await MongoMemoryReplSet.create({replSet:{count:1, dbName:'omnilist_saved_work_disposable', ip:'127.0.0.1'}})
         uri = replica.getUri('omnilist_saved_work_disposable')
         assert.match(uri, /^mongodb:\/\/127\.0\.0\.1:/)
+        // The preceding requests can outlast the real three-second cooldown on CI.
+        // Control the fixture clock boundary and still require an actual reservation.
+        async function setF95AvailableAt(nextAt) {
+            const client = await new MongoClient(uri, {directConnection:true}).connect()
+            try {
+                const result = await client.db(localTarget(uri)).collection('gameProviderBudgets')
+                    .updateOne({_id:'F95'}, {$set:{nextAt}})
+                assert.equal(result.matchedCount, 1)
+            } finally { await client.close() }
+        }
         await start()
         const {savedWork} = await request('/companion/v1/capabilities')
         assert.equal(savedWork.revision,1)
@@ -270,6 +279,7 @@ test('ordinary adds and file imports keep shared work pages and personal trackin
 
         const denied = structuredClone(enrollment)
         denied.rows[0].media.externalRefs[0].externalId = '99022'
+        await setF95AvailableAt(new Date(Date.now() + 60_000))
         const waiting = (await request(importPath,owner,denied)).results[0].outcome
         assert.equal(waiting.resolution,'retryable')
         assert.equal(waiting.reason,'rate_limited')
@@ -280,7 +290,7 @@ test('ordinary adds and file imports keep shared work pages and personal trackin
         await request(claimPath,null,undefined,401)
         assert.doesNotMatch(JSON.stringify(await request('/catalog/games/' + waiting.saved.mediaId)),/99022|unverified/)
         assert.deepEqual(calls,['F95','F95'])
-        await delay(3_050)
+        await setF95AvailableAt(new Date(0))
         const blocked = (await request(importPath,owner,denied)).results[0].outcome
         assert.equal(blocked.resolution,'authentication-required')
         assert.equal(blocked.saved.workState,'details-under-review')
@@ -290,7 +300,7 @@ test('ordinary adds and file imports keep shared work pages and personal trackin
         assert.deepEqual(calls,['F95','F95','F95'])
         await stop()
         await start({gameProviders:true,f95Access:'available'})
-        await delay(3_050)
+        await setF95AvailableAt(new Date(0))
         const restored = (await alice.login()).accessToken
         const restoredOther = (await bob.login()).accessToken
         const savedA = await readDesktopGame(restored)
