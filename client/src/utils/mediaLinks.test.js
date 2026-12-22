@@ -27,3 +27,18 @@ test('ambiguous or unrelated sources fall back to the shared work only', () => {
   expect(accountMediaPath({kind:'VN', id, provisional:false})).toBe('/games/' + id)
   expect(accountMediaPath({kind:'VN', id, provisional:true})).toBeNull()
 })
+
+test('archived films, shows and books open their original detail pages with the shared ID retained', () => {
+  for (const [provider,domain,externalId,path] of [
+    ['TMDB','MOVIE','52','movies'],['TMDB','TV','53','tv'],['OPENLIBRARY','BOOK','OL54W','books'],
+  ]) {
+    const ref={provider,domain,externalId}
+    const entry={kind:domain,externalRefs:[ref],id,provisional:false}
+    const item={entityRef:ref,id:externalId,workId:id,mediaPath:path}
+    expect(accountMediaPath(entry)).toBe('/'+path+'/'+externalId)
+    expect(BrowseItem.computed.detailPath.call(item)).toBe('/'+path+'/'+externalId)
+    expect(BrowseItem.computed.detailPath.call({...item,id:'1'})).toBe('/works/'+id)
+    expect(accountMediaPath({...entry,externalRefs:[{...ref,externalId:'../1'}]})).toBe('/works/'+id)
+  }
+  expect(BrowseItem.computed.synopsis.call({description:'<i>A &amp; B</i><br>second'})).toBe('A & B\nsecond')
+})

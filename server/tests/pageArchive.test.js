@@ -6,6 +6,7 @@ const {publicImage} = require('../services/pageArtwork')
 const {snapshotPatch} = require('../services/gameCatalog')
 const Entity = require('../models/catalogEntity')
 const Source = require('../models/entitySource')
+const {Reference} = require('../models/companion')
 const mongoose = require('mongoose')
 const {setTimeout:delay} = require('node:timers/promises')
 
@@ -148,4 +149,34 @@ test('an unwarmed save repairs only its exact provider ID after a restart',()=>w
         assert.equal(page.averageScore,87)
         assert.match(page.bannerImage,/^\/api\/catalog\/artwork\//)
         assert.equal((await send('/api/work-tracking/'+page.workId,owner.website)).binding.tracking.progress,1)
+    }))
+
+test('attributed titles from earlier imports are searchable offline before their first detail repair',()=>withSite(
+    async ({account,restart,send,calls})=>{
+        const {owner}=await account('thin-import-owner')
+        const catalog={kind:'MANGA',metadataSnapshot:{attribution:'Example catalog'},titleKeys:['archived edition']}
+        const shared=await Entity.create({...catalog,title:'Archived Edition'})
+        const hidden=await Entity.create({...catalog,title:'Archived private copy',provisionalOwner:owner})
+        const reference=(entity,id,owner)=>({owner,provider:'ANILIST',domain:'MANGA',externalId:id,
+            key:'ANILIST:MANGA:'+id,mediaId:entity._id})
+        await Reference.create([reference(shared,'982',null),reference(hidden,'983',owner)])
+        await restart('',false,undefined,'blocked')
+        const before=calls.length
+        const [row,...remaining]=await send('/api/catalog/manga/search?search=archived')
+        assert.equal(row.title.english,'Archived Edition')
+        assert.equal(row.workId,shared.id)
+        assert.equal(row.entityRef.externalId,'982')
+        assert.equal(row.metadataSnapshot.attribution,'Example catalog')
+        assert.equal(remaining.length,0)
+        assert.equal(calls.length,before)
+        assert.equal(await Page.countDocuments(),0)
+        await restart('',false,undefined,'full')
+        const page=await send('/api/catalog/manga/982?detail=full')
+        assert.equal(page.workId,shared.id)
+        assert.equal(page.archive.provider,'ANILIST')
+        assert.equal(page.averageScore,87)
+        assert.equal(await Page.countDocuments(),1)
+        await restart('',false,undefined,'blocked')
+        assert.deepEqual(await send('/api/catalog/manga/search?search=archived&genre=Drama'),[page])
+        assert.equal(await Page.countDocuments(),1)
     }))

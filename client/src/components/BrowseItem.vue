@@ -40,7 +40,7 @@
          @error="setFallbackImage($event, 'poster', title)">
   </router-link>
     <div class="sub">
-      <div v-html="description"></div>
+      <div>{{ synopsis }}</div>
     </div>
     <div class="ribbon">
       <div class="info">
@@ -62,7 +62,8 @@
 
 <script>
 import {imageOrFallback, useFallbackImage} from "../utils/fallbackImages";
-import {aniListPath} from "../utils/mediaLinks.js";
+import {catalogMediaPath} from "../utils/mediaLinks.js";
+import {catalogSynopsis} from "../utils/catalogSynopsis.js";
 
 export default {
   name: "BrowseItem",
@@ -119,12 +120,12 @@ export default {
     }
   },
   computed: {
+    synopsis() {
+      return catalogSynopsis(this.description)
+    },
     detailPath() {
-      if (this.entityRef?.provider === 'ANILIST' && this.entityRef.domain === this.mediaPath.toUpperCase() &&
-          String(this.entityRef.externalId) === String(this.id)) {
-        const path = aniListPath(this.entityRef.domain, this.id)
-        if (path) return path
-      }
+      const path = catalogMediaPath(this.entityRef)
+      if (path && path === '/' + this.mediaPath + '/' + this.id) return path
       return this.workId ? `/works/${this.workId}` : `/${this.mediaPath}/${this.id}`
     },
     scoreLabel() {
@@ -399,6 +400,7 @@ h2 {
   padding: .25rem .5rem 0 .5rem;
 }
 .sub {
+  white-space: pre-line;
   grid-area: info;
   max-height: var(--rowHeight);
   overflow-y: auto;

@@ -106,6 +106,7 @@ import MediaListService from "../../services/MediaListService";
 import {mediaConfig} from "../../config/mediaTypes.js";
 import {imageOrFallback, useFallbackImage} from "../../utils/fallbackImages";
 import {buildLibraryEntryPayload} from "../../utils/libraryPayload";
+import {catalogSynopsis} from "../../utils/catalogSynopsis.js";
 
 
 export default {
@@ -143,9 +144,7 @@ export default {
   },
   computed: {
     synopsis() {
-      return String(this.data?.description ?? '').replace(/<br\s*\/?>/gi, '\n')
-        .replace(/<\/?(?:i|b|em|strong|p|a|span)(?:\s[^>]*)?>/gi, '')
-        .replaceAll('&amp;', '&').replaceAll('&quot;', '"').replaceAll('&#39;', "'")
+      return catalogSynopsis(this.data?.description)
     },
     media() {
       return mediaConfig(this.data?.mediaType)

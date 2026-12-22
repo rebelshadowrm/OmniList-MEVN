@@ -147,12 +147,16 @@ async function searchWebsiteSnapshots(domain,term,options={}) {
             'cached.detail.title.native','cached.detail.synonyms'].map(field=>({[field]:{$regex:pattern,$options:'i'}}))
         match.$or.push({titleKeys:titleKey(term)})
     }
-    if (include.length || exclude.length) match.genres={...(include.length&&{$all:include}),...(exclude.length&&{$nin:exclude})}
+    if (include.length || exclude.length) {
+        match.genres={...(include.length&&{$all:include}),...(exclude.length&&{$nin:exclude})}
+        // A title-only reference cannot establish the absence of a genre.
+        if (exclude.length) match['genres.0']={$exists:true}
+    }
     if (/^\d{4}$/.test(options.year)) match.year=Number(options.year)
     const order=String(options.sort??'').toLowerCase()
     const sort = /score|rating|vote_average/.test(order)?{'cached.detail.averageScore':-1}:
         /popularity|trending/.test(order)?{'cached.detail.popularity':-1}:
-            /date|year|recent/.test(order)?{year:-1}:{}
+            /date|year|recent|^new$/.test(order)?{year:-1}:order==='old'?{year:1}:{}
     // Start with actual public catalog references, never private library items.
     // Filter and page before loading cast lists or serializing shared identities.
     const hits = await require('../models/companion').Reference.aggregate([
@@ -161,10 +165,15 @@ async function searchWebsiteSnapshots(domain,term,options={}) {
         {$unwind:'$work'},{$replaceWith:{$mergeObjects:['$work',{refKey:'$key'}]}},{$match:query},
         {$lookup:{from:Page.collection.name,localField:'refKey',foreignField:'_id',as:'pages'}},
         {$set:{cached:{$first:'$pages'}}},
-        {$match:{$or:[{snapshot:{$exists:true}},{'cached.savedAt':{$type:'date'}}]}},
+        // Imported catalog identities can predate both kinds of detail. Their
+        // attributed public titles remain searchable without loading a list row.
+        {$match:{$or:[{snapshot:{$exists:true}},{'cached.savedAt':{$type:'date'}},
+            {'metadataSnapshot.attribution':{$type:'string',$ne:''}}]}},
         {$set:{genres:{$setUnion:[{$ifNull:['$snapshot.genres',[]]},{$ifNull:['$cached.detail.genres',[]]}]},
             year:{$ifNull:['$cached.detail.startDate.year','$snapshot.startDate.year']}}},
-        {$match:match},{$sort:{...sort,_id:1}},{$skip:(page-1)*limit},{$limit:limit},
+        {$match:match},{$project:{_id:1,refKey:1,year:1,'cached.detail.averageScore':1,'cached.detail.popularity':1,
+            detailed:{$or:[{$eq:[{$type:'$cached.savedAt'},'date']},{$eq:[{$type:'$snapshot'},'object']}]}}},
+        {$sort:{...sort,detailed:-1,_id:1}},{$skip:(page-1)*limit},{$limit:limit},
         {$project:{_id:1,refKey:1}},
     ]).option({maxTimeMS:3500})
     if (!hits.length) return []
