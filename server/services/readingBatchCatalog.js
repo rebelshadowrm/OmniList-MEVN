@@ -38,6 +38,7 @@ const changed = () => new ApiError(409, 'reading_resolution_changed', 'Read the 
 
 async function decide(owner, capture, allowProviders, {localOnly = false, lookup, checkpoint} = {}) {
     const existing = await ReadingRecovery.findOne({owner, sourceKey:capture.sourceKey}).select('trackingId resolution').lean()
+    if (existing?.resolution === 'separate') return {state:'separate'}
     if (existing && (!existing.resolution || existing.resolution === 'identified')) {
         const item = await boundMedia(owner, existing.trackingId)
         if (item) return {state:'bound'}
@@ -180,6 +181,7 @@ function placeholderInput(capture) {
 
 function resolutionFor(decision, pending, review) {
     if (!pending) return 'identified'
+    if (decision.state === 'separate') return 'separate'
     if (review) return 'ambiguous'
     if (decision.state === 'deferred') {
         return decision.reason === 'authentication_required' ? 'authentication-required' :
@@ -203,6 +205,12 @@ async function persist({owner, device, batchId, capture, decision, previous, sav
                 savedWorkRevision && stored.resolution === 'ambiguous'))) throw changed()
         if (previous?.saved && savedWorkRevision && (current.sequence !== previous.saved.trackingRevision ||
             current.value.media.revision !== previous.saved.mediaRevision)) throw changed()
+        // Declining both editions keeps the existing intake page and every private
+        // observation. A subsequent import must not silently pair it with a rival.
+        if (decision.state === 'separate' && (!savedWorkRevision || !current ||
+            (previous ? stored.resolution !== 'ambiguous' || String(stored.reviewBatchId) !== String(batchId) ||
+                previous.reason === 'duplicate-tracking' || current.value.media.workState !== 'details-under-review'
+                : stored.resolution !== 'separate'))) throw changed()
 
         let privateCapture = savedWorkRevision && stored ? stored.capture : mergeCapture(stored?.capture, captureSource(capture))
         if (savedWorkRevision && stored) {
@@ -366,7 +374,8 @@ async function persist({owner, device, batchId, capture, decision, previous, sav
         }
         await saveObservations(owner, capture.sourceKey, capture.source.observations, session)
         const choices = review && !multiple ? reviewChoices(decision) : []
-        const reason = multiple ? 'duplicate-tracking' : decision.reason ?? (review ? 'multiple-candidates' : 'no-catalog-match')
+        const reason = multiple ? 'duplicate-tracking' : decision.state === 'separate' ? 'kept-separate' :
+            decision.reason ?? (review ? 'multiple-candidates' : 'no-catalog-match')
         const state = !pending ? 'linked' : review ? 'review' : retryAt ? 'deferred' : 'tentative'
         const outcome = {state, trackingId, mediaId:target.id, ...(resolution && {resolution}),
             ...(pending && {reason}),

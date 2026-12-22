@@ -2,6 +2,8 @@ const Catalog = require('./companionCatalog')
 const Companion = require('./companion')
 const Entity = require('../models/catalogEntity')
 const Item = require('../models/mediaListItem')
+const {Page} = require('../models/pageArchive')
+const pages = require('./pageArchive')
 const {ApiError, invalid} = require('../utils/companionInput')
 const {canonicalEntityRef} = require('../utils/entityRef')
 const {catalogTitleLimit, publicAliases, publicText, titleKey} = require('../utils/readingTitle')
@@ -64,7 +66,7 @@ async function saveWebsiteWork({owner, row, filter, ref, additionalRefs = [], ev
     const rich = Boolean(snapshot.description || snapshot.creators?.length || snapshot.coverImage?.large)
     for (let attempt = 0; ; attempt++) {
         try {
-            return await Companion.saveWebsiteTracking(owner, async session => {
+            const result = await Companion.saveWebsiteTracking(owner, async session => {
                 const media = await Catalog.ensureSharedWork({title, aliases, kind:ref.domain,
                     externalRefs:[ref, ...additionalRefs]}, session,
                 {snapshot, workState:rich ? 'identified' : 'details-under-review'})
@@ -87,37 +89,113 @@ async function saveWebsiteWork({owner, row, filter, ref, additionalRefs = [], ev
                 await item.save({session})
                 return {item, media, created:!current}
             })
+            // No remote requests in the tracking transaction. Reuse the page
+            // just viewed or let the bounded repair queue fetch its exact ID.
+            await pages.onSave(ref,result.binding.mediaId,snapshot).catch(()=>{})
+            return result
         } catch (error) {
             if (error.code !== 'concurrent_change' || attempt >= 2) throw error
         }
     }
 }
 
-async function websiteSnapshot(ref) {
-    const [media] = await Catalog.exact(null, {externalRefs:[ref]}, null, true)
-    if (!media?.snapshot) return null
-    return projectSnapshot(media, await Catalog.serialize(media, null), ref)
+async function websiteSnapshot(ref,{full=false,refresh=false}={}) {
+    const matches = await Catalog.exact(null, {externalRefs:[ref]}, null, true)
+    const [media] = matches
+    if (matches.length!==1 || media.provisionalOwner) return null
+    const base = projectSnapshot(media,await Catalog.serialize(media,null),ref)
+    let page = await Page.findById(ref.key).lean()
+    if (refresh || full && !page?.savedAt && (!page?.nextAttempt || +page.nextAttempt<=Date.now())) {
+        try { page=await pages.repair(ref,base.workId,{refresh,base}) }
+        catch {
+            if (!page?.savedAt) await pages.queue(ref,base.workId).catch(()=>{})
+            if (refresh) throw new ApiError(503,'refresh_unavailable','Refresh unavailable. The last saved page is still available.')
+        }
+    }
+    return applyOverrides(media,pages.project(base,page))
+}
+
+function applyOverrides(media,detail) {
+    if (media.overrides?.title) detail.title={...detail.title,english:media.overrides.title,userPreferred:media.overrides.title}
+    if (media.overrides?.description) detail.description=media.overrides.description
+    return detail
 }
 
 function projectSnapshot(media, identity, ref) {
-    const {description, format, coverImage, genres, tags, creators, progressTotal, progressUnit} = media.snapshot
+    const {description, format, coverImage, genres, tags, creators, progressTotal, progressUnit} = media.snapshot??{}
     return {...identity, id:ref.externalId, workId:identity.id, mediaType:identity.kind, source:ref.provider, entityRef:ref,
         workState:media.workState, title:{english:identity.title, userPreferred:identity.title},
-        description, format, coverImage:coverImage ?? {large:''}, genres:genres ?? [], tags:tags?.map(name => ({name})),
-        creators, progressTotal, progressUnit,
+        description:description??media.publication?.editionDetails?.description,
+        format, coverImage:coverImage ?? {large:''}, genres:genres ?? [], tags:tags?.map(name => typeof name==='string'?{name}:name),
+        creators:creators??media.publication?.editionDetails?.creatorCredits, progressTotal, progressUnit,
         synonyms:identity.aliases.map(alias => alias.title)}
 }
 
-async function searchWebsiteSnapshots(domain, term) {
-    const keys = Catalog.catalogTitleKeys(domain,term)
-    const docs = await Entity.find({kind:domain,provisionalOwner:null,mergedInto:null,snapshot:{$exists:true},
-        titleKeys:{$in:[...new Set([...keys,titleKey(term)])]}}).sort('_id').limit(21).maxTimeMS(1500).lean()
+function terms(value) {
+    return String(value??'').split(',').map(s=>s.trim()).filter(s=>s&&s.length<=100).slice(0,20)
+}
+
+async function searchWebsiteSnapshots(domain,term,options={}) {
+    const query = {kind:domain,provisionalOwner:null,mergedInto:null}
+    const pattern = term.replace(/[.*+?^$()|[\]{}\\]/g,'\\$&')
+    const limit = Math.min(20,Math.max(1,Number.parseInt(options.limit)||20))
+    const page = Math.min(1000,Math.max(1,Number.parseInt(options.page)||1))
+    const include = terms(options.genre),exclude = terms(options.exclude)
+    const match = {}
+    if (term) {
+        match.$or=['title','overrides.title','aliases.title','cached.detail.title.english','cached.detail.title.romaji',
+            'cached.detail.title.native','cached.detail.synonyms'].map(field=>({[field]:{$regex:pattern,$options:'i'}}))
+        match.$or.push({titleKeys:titleKey(term)})
+    }
+    if (include.length || exclude.length) match.genres={...(include.length&&{$all:include}),...(exclude.length&&{$nin:exclude})}
+    if (/^\d{4}$/.test(options.year)) match.year=Number(options.year)
+    const order=String(options.sort??'').toLowerCase()
+    const sort = /score|rating|vote_average/.test(order)?{'cached.detail.averageScore':-1}:
+        /popularity|trending/.test(order)?{'cached.detail.popularity':-1}:
+            /date|year|recent/.test(order)?{year:-1}:{}
+    // Start with actual public catalog references, never private library items.
+    // Filter and page before loading cast lists or serializing shared identities.
+    const hits = await require('../models/companion').Reference.aggregate([
+        {$match:{owner:null,provider:supported[domain],domain}},
+        {$lookup:{from:Entity.collection.name,localField:'mediaId',foreignField:'_id',as:'work'}},
+        {$unwind:'$work'},{$replaceWith:{$mergeObjects:['$work',{refKey:'$key'}]}},{$match:query},
+        {$lookup:{from:Page.collection.name,localField:'refKey',foreignField:'_id',as:'pages'}},
+        {$set:{cached:{$first:'$pages'}}},
+        {$match:{$or:[{snapshot:{$exists:true}},{'cached.savedAt':{$type:'date'}}]}},
+        {$set:{genres:{$setUnion:[{$ifNull:['$snapshot.genres',[]]},{$ifNull:['$cached.detail.genres',[]]}]},
+            year:{$ifNull:['$cached.detail.startDate.year','$snapshot.startDate.year']}}},
+        {$match:match},{$sort:{...sort,_id:1}},{$skip:(page-1)*limit},{$limit:limit},
+        {$project:{_id:1,refKey:1}},
+    ]).option({maxTimeMS:3500})
+    if (!hits.length) return []
+    const [docs,pagesByKey]=await Promise.all([
+        Entity.find({...query,_id:{$in:hits.map(row=>row._id)}}).lean(),
+        Page.find({_id:{$in:hits.map(row=>row.refKey)}}).lean(),
+    ])
     const catalog = await Catalog.describeAll(docs,null)
-    return docs.flatMap(media => {
-        const publicWork = catalog.get(String(media._id))
-        const ref = publicWork.externalRefs.find(ref => ref.provider === supported[domain] && ref.domain === domain)
-        return ref ? [projectSnapshot(media,publicWork,canonicalEntityRef(ref))] : []
+    return hits.flatMap(({_id,refKey})=>{
+        const media=docs.find(row=>String(row._id)===String(_id))
+        const work=catalog.get(String(_id))
+        const ref=work?.externalRefs.map(canonicalEntityRef).find(ref=>ref.key===refKey)
+        if (!media || !ref) return []
+        const base=projectSnapshot(media,work,ref)
+        return [applyOverrides(media,pages.project(base,pagesByKey.find(row=>row._id===refKey)))]
     })
 }
 
-module.exports = {supported, websiteRef, saveWebsiteWork, websiteSnapshot, searchWebsiteSnapshots}
+async function workSnapshot(media,work,{full=false,refresh=false}={}) {
+    const ref=work.externalRefs.find(row=>row.provider===supported[row.domain]) ??
+        work.externalRefs.find(row=>require('./readingPage').supported(row.provider))
+    if (!ref) return media.snapshot??{}
+    const canonical=canonicalEntityRef(ref)
+    if (full || refresh) {
+        const detail=await websiteSnapshot(canonical,{full,refresh})
+        if (detail?.workId===work.id && detail.archive) return {...media.snapshot,...detail}
+    }
+    const page=await Page.findOne({_id:canonical.key,mediaId:media._id}).lean()
+    if (!page?.detail) return media.snapshot??{}
+    const detail=applyOverrides(media,pages.project(projectSnapshot(media,work,canonical),page))
+    return {...media.snapshot,...detail}
+}
+
+module.exports = {supported, websiteRef, saveWebsiteWork, websiteSnapshot, searchWebsiteSnapshots,workSnapshot}

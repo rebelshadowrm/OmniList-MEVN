@@ -237,7 +237,9 @@ function connectorIdentity(item) {
         })
         let description
         try { if (item.synopsis) description = publicText(item.synopsis, 4000) } catch { /* Optional source metadata. */ }
+        const page=require('./readingPage')
         return {title:publicText(item.title, catalogTitleLimit),kind:item.kind,
+            ...(page.supported(item.provider) && item.pageDetail && {providerPage:page.detail(item)}),
             aliases:(item.aliases??[]).flatMap(alias=>{
                 try { return [{title:publicText(alias.title??alias, catalogTitleLimit),language:'und'}] } catch { return [] }
             }),externalRefs:[catalogRef({provider:item.provider,domain:item.kind,externalId:item.externalId})],

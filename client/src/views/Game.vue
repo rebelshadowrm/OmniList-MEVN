@@ -6,6 +6,8 @@
     <template v-if="game">
       <p v-if="game.workState === 'details-under-review'" role="status">Details under review</p>
       <header class="game-heading"><div><h1>{{ game.title.userPreferred }}</h1><p>{{ game.classifications.join(' · ') || 'Unclassified game' }} · OmniList {{ game.id }}</p></div><button :disabled="loading || busy" @click="load">Reload</button></header>
+      <img v-if="game.adult === 'non-adult' && game.coverImage?.large?.startsWith('/api/catalog/artwork/')"
+           class="game-cover" :src="game.coverImage.large" :alt="game.title.userPreferred">
       <p class="game-description">{{ game.description || 'No description has been fetched yet.' }}</p>
       <p>OmniList rating: {{ game.communityRating.count ? `${game.communityRating.average.toFixed(1)} / 10 (${game.communityRating.count} ratings)` : 'Not rated yet' }}</p>
       <section class="game-panel">
@@ -16,6 +18,7 @@
             <template v-if="source.metadata.currentVersion"><dt>Current version</dt><dd>{{ source.metadata.currentVersion }} <span v-if="source.source === 'F95'">· {{ compareVersion(source) }}</span></dd></template>
             <template v-if="source.metadata.status"><dt>Status</dt><dd>{{ source.metadata.status }}</dd></template>
             <template v-if="source.metadata.developer"><dt>Developer</dt><dd>{{ source.metadata.developer }}</dd></template>
+            <template v-if="source.metadata.tags?.length"><dt>Tags</dt><dd>{{ source.metadata.tags.join(' · ') }}</dd></template>
             <template v-if="source.metadata.rating?.average != null"><dt>{{ source.source }} rating</dt><dd>{{ source.metadata.rating.average }} / {{ source.metadata.rating.scale }} ({{ source.metadata.rating.count }} votes)</dd></template>
             <template v-if="source.metadata.sourceUpdatedAt"><dt>Source update</dt><dd>{{ date(source.metadata.sourceUpdatedAt) }} (indexer observed)</dd></template>
             <template v-if="source.lastSuccessAt"><dt>Last successful check</dt><dd>{{ date(source.lastSuccessAt) }}{{ source.stale ? ' · May be out of date' : '' }}</dd></template>

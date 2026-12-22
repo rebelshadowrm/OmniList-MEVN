@@ -55,7 +55,7 @@ test('My List resolves imported identities for the owner without exposing privat
         }
     }))
 
-test('only full AniList pages enrich saved facts and a failed or mismatched lookup keeps the snapshot', async t => {
+test('only full AniList pages enrich saved facts and subsequent reads reuse durable detail', async t => withSite(async () => {
     const catalog = require('../services/companionCatalog')
     const work = {id:'1234567890abcdef12345678', kind:'MANGA', title:'Saved', aliases:[{title:'Alias'}]}
     const snapshot = {description:'Saved description', progressTotal:12, genres:['Drama'], format:'MANGA'}
@@ -102,8 +102,8 @@ test('only full AniList pages enrich saved facts and a failed or mismatched look
     assert.equal(full.description, snapshot.description)
     assert.equal(full.progressTotal, 12)
     assert.equal(full.volumes, 3)
-    assert.deepEqual(await read('?detail=full'), saved)
-    assert.deepEqual(await read('?detail=full'), saved)
-    assert.deepEqual(await read(), saved)
-    assert.equal(lookups, 3)
-})
+    assert.equal(saved.staff,undefined)
+    assert.deepEqual(await read('?detail=full'), full)
+    assert.deepEqual(await read(), full)
+    assert.equal(lookups, 1)
+}))

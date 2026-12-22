@@ -4,6 +4,9 @@
   </p>
   <p v-else-if="!data.id" role="status">Loading title…</p>
   <MediaComponent v-else
+      @refresh-page="refreshPage"
+      :refreshing="refreshing"
+      :refresh-notice="refreshNotice"
       @update-favorite="updateFavorite"
       @add-to-list="addToList"
       @set-added="setAdded"
@@ -24,6 +27,7 @@ import useUser from "../../composables/user"
 import ThreadService from "../../services/ThreadService"
 import UserService from "../../services/UserService"
 import CatalogService from "../../services/CatalogService"
+import { axiosAuth } from "../../axiosInterceptor"
 import {mediaConfig} from "../../config/mediaTypes.js"
 
 export default {
@@ -42,6 +46,8 @@ export default {
     return {
       data: {},
       failed: false,
+      refreshing: false,
+      refreshNotice: '',
       infoArr: [],
       added: false,
       favorite: false,
@@ -88,11 +94,13 @@ export default {
       this.listItem = {}
     },
     async loadMedia() {
+      this.refreshNotice = ''
+      this.refreshing = false
       const requestId = this.requestId + 1
       this.resetState(requestId)
       try {
         const mediaId = `${this.id}`
-        const data = await CatalogService.detail(this.media.catalogPath, mediaId, this.media.source === 'ANILIST')
+        const data = await CatalogService.detail(this.media.catalogPath, mediaId, true)
 
         if (requestId !== this.requestId) {
           return
@@ -107,6 +115,23 @@ export default {
         await this.setFavorite(entityId, requestId)
       } catch {
         if (requestId === this.requestId) this.failed = true
+      }
+    },
+    async refreshPage() {
+      if (this.refreshing || !this.added || !this.data?.workId) return
+      const requestId = this.requestId
+      this.refreshing = true
+      this.refreshNotice = ''
+      try {
+        const path = '/api/catalog/' + this.media.catalogPath + '/' + encodeURIComponent(this.id) + '/refresh'
+        const {data} = await axiosAuth.post(path)
+        if (this.requestId !== requestId || data.workId !== this.data.workId) return
+        this.dataSetup(data)
+        this.refreshNotice = data.archive?.artworkPending ? 'Details saved. Some artwork will retry.' : 'Page details saved.'
+      } catch {
+        if (this.requestId === requestId) this.refreshNotice = 'Refresh unavailable. Showing the last saved details.'
+      } finally {
+        if (this.requestId === requestId) this.refreshing = false
       }
     },
     async setFavorite(mediaId, requestId = this.requestId) {

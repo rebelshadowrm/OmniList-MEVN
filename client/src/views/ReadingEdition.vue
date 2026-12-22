@@ -4,11 +4,21 @@
     <p v-else-if="error" role="status">{{ error }}</p>
     <template v-else-if="edition">
       <h1>{{ edition.title }}</h1>
+      <img v-if="edition.snapshot?.bannerImage?.startsWith('/api/catalog/artwork/')" class="work-banner"
+           :src="edition.snapshot.bannerImage" alt="">
+      <img v-if="edition.snapshot?.coverImage?.large?.startsWith('/api/catalog/artwork/')" class="work-cover"
+           :src="edition.snapshot.coverImage.large" :alt="edition.title">
       <p>{{ kinds[edition.kind] }}</p>
       <p v-if="edition.workState === 'details-under-review'" role="status">Details under review</p>
       <p v-if="description">{{ description }}</p>
       <p v-if="credits.length">{{ credits.map(credit => credit.role ? `${credit.name} (${credit.role})` : credit.name).join(', ') }}</p>
       <p v-if="edition.snapshot?.genres?.length">{{ edition.snapshot.genres.join(', ') }}</p>
+      <p v-if="edition.snapshot?.status">{{ edition.snapshot.status }}</p>
+      <p v-if="edition.snapshot?.averageScore != null">Score {{ edition.snapshot.averageScore }} / 100</p>
+      <p v-if="edition.snapshot?.chapters">{{ edition.snapshot.chapters }} chapters</p>
+      <button v-if="signedIn && binding && canRefresh" type="button" :disabled="refreshing"
+              @click="refreshDetail">{{ refreshing ? 'Refreshing…' : 'Refresh page details' }}</button>
+      <small v-if="refreshNote" role="status">{{ refreshNote }}</small>
       <template v-if="edition.externalRefs.length">
         <h2>Sources</h2>
         <ul>
@@ -89,6 +99,9 @@ const props = defineProps({id:{type:String,required:true}})
 const kinds = {ANIME:'Anime',MANGA:'Manga',MANHWA:'Manhwa',MANHUA:'Manhua',WEBCOMIC:'Webcomic',BOOK:'Book',
   TV:'TV',MOVIE:'Movie',GAME:'Game',VN:'Visual novel',AVN:'Adult visual novel'}
 const edition = ref(null), error = ref(''), loading = ref(true)
+const refreshing = ref(false), refreshNote = ref('')
+const canRefresh = computed(() => edition.value?.externalRefs?.some(row =>
+  ['KITSU','MANGAUPDATES','ANILIST','TMDB','OPENLIBRARY'].includes(row.provider)))
 const signedIn = computed(() => useUser().getUser().value.user?._id)
 const readingKind = computed(() => ['MANGA','MANHWA','MANHUA','WEBCOMIC'].includes(edition.value?.kind))
 const router = useRouter()
@@ -105,6 +118,21 @@ function resetPlaces() {
   showPlaces.value = false
   places.value = []
   next.value = null
+}
+async function refreshDetail() {
+  const token = visit, owner = signedIn.value, id = edition.value?.id
+  if (!owner || !binding.value || refreshing.value || !id) return
+  refreshing.value = true
+  try {
+    const {data} = await axiosAuth.post('/api/catalog/works/' + id + '/refresh')
+    if (!current(token,owner) || data.id !== id || id !== edition.value?.id) return
+    edition.value.snapshot = data.snapshot
+    refreshNote.value = 'Page details saved.'
+  } catch {
+    if (current(token,owner)) refreshNote.value = 'Refresh unavailable. Showing the last saved details.'
+  } finally {
+    refreshing.value = false
+  }
 }
 function acceptTracking(data, owner) {
   if (data.ownerId !== owner) throw new Error('Sign-in changed.')
@@ -265,10 +293,11 @@ watch(() => props.id, async (id, _, onCleanup) => {
   const request = new AbortController()
   onCleanup(() => request.abort())
   edition.value = null
+  refreshNote.value = ''
   error.value = ''
   loading.value = true
   try {
-    const reply = await fetch('/api/catalog/works/' + encodeURIComponent(id),{credentials:'omit',signal:request.signal})
+    const reply = await fetch('/api/catalog/works/' + encodeURIComponent(id) + '?detail=full',{credentials:'omit',signal:request.signal})
     if (reply.status === 404) error.value = 'Reading edition not found.'
     else if (!reply.ok) throw new Error('Catalog unavailable')
     else {
@@ -285,6 +314,8 @@ watch(() => props.id, async (id, _, onCleanup) => {
 </script>
 
 <style scoped>
+.work-banner { max-height: 15rem; width: 100%; object-fit: cover; }
+.work-cover { max-width: min(100%, 14rem); max-height: 21rem; object-fit: contain; }
 .edition-choice { display: block; width: 100%; height: auto; white-space: normal; text-align: left; margin-block: .5rem; padding: .75rem; }
 .edition-choice small { display: block; }
 .places { padding-inline-start: 1.25rem; }

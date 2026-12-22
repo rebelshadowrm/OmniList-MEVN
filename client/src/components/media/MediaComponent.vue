@@ -7,7 +7,10 @@
     <div class="text">
       <h1 class="title">{{ mediaTitle }}</h1>
       <MediaAttribution :media="data" />
-      <div v-html="data?.description" class="description"></div>
+      <div class="description">{{ synopsis }}</div>
+      <button v-if="isLoggedIn && added && data?.workId" type="button" :disabled="refreshing"
+              @click="$emit('refresh-page')">{{ refreshing ? 'Refreshing…' : 'Refresh page details' }}</button>
+      <small v-if="refreshNotice" role="status">{{ refreshNotice }}</small>
     </div>
     <div class="card">
       <img class="card-img"
@@ -117,6 +120,8 @@ export default {
     MediaStaff
   },
   props: {
+    refreshing: Boolean,
+    refreshNotice: String,
     data: Object,
     info: Array,
     added: Boolean,
@@ -126,6 +131,7 @@ export default {
     listItem: Object
   },
   emits: [
+    'refresh-page',
     'update-favorite',
     'add-to-list',
     'set-added'
@@ -136,6 +142,11 @@ export default {
     }
   },
   computed: {
+    synopsis() {
+      return String(this.data?.description ?? '').replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<\/?(?:i|b|em|strong|p|a|span)(?:\s[^>]*)?>/gi, '')
+        .replaceAll('&amp;', '&').replaceAll('&quot;', '"').replaceAll('&#39;', "'")
+    },
     media() {
       return mediaConfig(this.data?.mediaType)
     },
@@ -323,6 +334,10 @@ export default {
   height: 35vh;
   object-fit: cover;
 
+}
+
+.description {
+  white-space: pre-line;
 }
 
 .text {

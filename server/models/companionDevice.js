@@ -3,6 +3,7 @@ const mongoose = require('mongoose')
 const schema = new mongoose.Schema({
     clientId: {type: String, required: true, enum: ['omnilist-browser', 'omnilist-desktop']},
     gameRefreshFence: {type:Number,select:false},
+    desktopInventory: {type:mongoose.Schema.Types.Mixed,select:false},
     owner: mongoose.Schema.Types.ObjectId,
     sessionVersion: Number,
     state: {type: String, required: true, enum: ['pending', 'approved', 'denied', 'active', 'revoked']},

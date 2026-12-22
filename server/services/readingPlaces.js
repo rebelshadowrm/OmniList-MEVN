@@ -6,6 +6,17 @@ const {chapterNumber} = require('../utils/readingPosition')
 
 const fields = 'trackingId sourceKey sourceRevision capture.resumeUrl capture.resumeChapter capture.chosenAt capture.progress.observedAt resolution reviewBatchId'
 
+function exactResume(item) {
+    const state = item.privateExactResume ?? {}
+    const sourceRevision = state.revision ?? 0
+    if (!state.resume) return {state:'unmatched',sourceRevision,resume:null}
+    const stale = state.stale || state.mediaId !== String(item.catalogEntityId ?? item.mediaIdentityId) ||
+        state.resume.chapter !== (item.companion?.resumeChapter ?? null) ||
+        state.completedChapter !== (item.companion?.completedChapter ?? null) ||
+        state.progress !== (item.progress >= 0 ? item.progress : null)
+    return stale ? {state:'stale',sourceRevision,resume:null} : {state:'exact',sourceRevision,resume:state.resume}
+}
+
 // A recent observation is not necessarily the owner's chosen place. In particular,
 // a manual correction may no longer have any corresponding URL at all.
 function currentPlace(item, sources) {
@@ -68,4 +79,4 @@ async function positions(owner, binding, after) {
             resumeChapter:resumeChapter ?? null,observedAt})),next:events.length>50?String(page.at(-1)._id):null}
 }
 
-module.exports = {overview,positions,currentPlace,fields}
+module.exports = {overview,positions,currentPlace,fields,exactResume}

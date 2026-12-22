@@ -1,10 +1,14 @@
 const express = require('express')
-const {searchMovies, movieDetail, movieGenres, searchTv, tvDetail, tvGenres} = require('../../utils/tmdbProvider')
-const {aniListDetail, aniListGenres, searchAniListMedia} = require('../../utils/anilistProvider')
-const {bookDetail, bookGenres, searchBooks} = require('../../utils/openLibraryProvider')
+const {searchMovies, movieGenres, searchTv, tvGenres} = require('../../utils/tmdbProvider')
+const {aniListGenres, searchAniListMedia} = require('../../utils/anilistProvider')
+const {bookGenres, searchBooks} = require('../../utils/openLibraryProvider')
+const authenticateToken = require('../../security/authenticateToken')
+const Item = require('../../models/mediaListItem')
+const {Page} = require('../../models/pageArchive')
+const pages = require('../../services/pageArchive')
 const {normalizeDomain} = require('../../utils/entityRef')
 const Catalog = require('../../services/companionCatalog')
-const {supported, websiteRef, websiteSnapshot, searchWebsiteSnapshots} = require('../../services/savedWork')
+const {supported, websiteRef, websiteSnapshot, searchWebsiteSnapshots, workSnapshot} = require('../../services/savedWork')
 
 const router = express.Router()
 
@@ -16,10 +20,13 @@ router.get('/:domain/search', async (req, res) => {
     try {
         const domain = domainFromRoute(req.params.domain)
         const term = typeof req.query.search === 'string' ? req.query.search.trim() : ''
-        if (supported[domain] && term && term.length <= 500 && Number(req.query.page ?? 1) === 1 &&
-            !req.query.genre && !req.query.exclude && !req.query.year) {
-            const local = await searchWebsiteSnapshots(domain,term)
-            if (local.length) return res.json(local.slice(0,Math.min(20,Math.max(1,Number(req.query.limit) || 20))))
+        if (supported[domain] && req.query.discovery!=='1') {
+            if (term.length>500) return res.status(400).json({message:'Search text is too long'})
+            const local = await searchWebsiteSnapshots(domain,term,req.query)
+            if (local.length) return res.json(local)
+            if (req.query.genre || req.query.exclude || req.query.year || Number(req.query.page)>1) {
+                if (await Page.exists({domain,savedAt:{$ne:null}})) return res.json([])
+            }
         }
 
         if (domain === 'ANIME' || domain === 'MANGA') {
@@ -82,6 +89,11 @@ router.get('/:domain/genres', async (req, res) => {
             return res.send(aniListGenres().map(name => ({name})))
         }
 
+        if (domain==='MOVIE' || domain==='TV') {
+            const genres=await Page.distinct('detail.genres',{domain})
+            if (genres.length) return res.json(genres.filter(name=>typeof name==='string').sort().map(name=>({name})))
+        }
+
         if (domain === 'MOVIE') {
             return res.send(await movieGenres())
         }
@@ -121,68 +133,51 @@ router.get('/works/:id', async (req, res) => {
     const media = await Catalog.byId(null, req.params.id, null)
     if (!media || (['GAME','VN','AVN'].includes(media.kind ?? 'GAME') && media.adult !== 'non-adult')) return res.sendStatus(404)
     const work = await Catalog.serialize(media, null)
-    res.json({...work, workState:media.workState ?? 'identified', snapshot:media.snapshot ?? {},
+    res.json({...work, workState:media.workState ?? 'identified', snapshot:await workSnapshot(media,work,{full:req.query.detail==='full'}),
         ...(String(media._id) !== req.params.id && {redirectedFrom:req.params.id})})
 })
 
-// Only a full media page opts into enrichment. Sync, lists, and saved work
-// lookups retain their provider-independent reads.
-async function fullAniListPage(snapshot, domain, externalId) {
-    let detail
+router.get('/artwork/:hash',require('../../services/pageArtwork').serve)
+
+router.post('/works/:id/refresh',authenticateToken,async (req,res)=>{
+    const id=req.params.id
+    if (!/^[a-f0-9]{24}$/i.test(id) || !await Item.exists({user:req.user.user._id,
+        $or:[{catalogEntityId:id},{mediaIdentityId:id}]})) return res.sendStatus(404)
+    const media=await Catalog.byId(null,id,null)
+    if (!media || String(media._id)!==id || ['GAME','VN','AVN'].includes(media.kind??'GAME')) return res.sendStatus(404)
     try {
-        detail = await aniListDetail(domain, externalId)
-    } catch {
-        return snapshot
+        const snapshot=await workSnapshot(media,await Catalog.serialize(media,null),{refresh:true})
+        if (!snapshot.archive) return res.sendStatus(409)
+        res.json({id,snapshot})
+    } catch (error) {
+        res.status(error.status??502).json({code:error.code,message:'Saved details are still available.'})
     }
-    if (detail?.entityRef?.key !== snapshot.entityRef.key) return snapshot
-    return {
-        ...snapshot, ...detail,
-        workId: snapshot.workId, workState: snapshot.workState,
-        title: {...snapshot.title, ...detail.title,
-            english:detail.title?.english || detail.title?.romaji || snapshot.title.english,
-            userPreferred:detail.title?.userPreferred || snapshot.title.userPreferred},
-        coverImage: detail.coverImage?.large ? detail.coverImage : snapshot.coverImage,
-        description: detail.description || snapshot.description,
-        format: detail.format === domain && snapshot.format ? snapshot.format : detail.format,
-        genres: detail.genres?.length ? detail.genres : snapshot.genres,
-        tags: detail.tags?.length ? detail.tags : snapshot.tags,
-        progressTotal: detail.progressTotal || snapshot.progressTotal,
-        synonyms: [...new Set([...(detail.synonyms ?? []), ...(snapshot.synonyms ?? [])])],
-    }
-}
+})
 
-router.get('/:domain/:externalId', async (req, res) => {
+router.post('/:domain/:externalId/refresh',authenticateToken,async (req,res)=>{
     try {
-        const domain = domainFromRoute(req.params.domain)
-        const externalId = `${req.params.externalId}`
-        if (supported[domain]) {
-            const ref = websiteRef(domain, supported[domain], externalId)
-            const snapshot = await websiteSnapshot(ref)
-            if (snapshot && req.query.detail === 'full' && ref.provider === 'ANILIST') {
-                return res.send(await fullAniListPage(snapshot, domain, externalId))
-            }
-            if (snapshot) return res.send(snapshot)
-        }
+        const domain=domainFromRoute(req.params.domain)
+        const ref=websiteRef(domain,supported[domain],req.params.externalId)
+        const saved=await websiteSnapshot(ref)
+        if (!saved || !await Item.exists({user:req.user.user._id,
+            $or:[{catalogEntityId:saved.workId},{mediaIdentityId:saved.workId}]})) return res.sendStatus(404)
+        res.json(await websiteSnapshot(ref,{refresh:true}))
+    } catch (error) {
+        res.status(error.status??502).json({code:error.code,message:error.message})
+    }
+})
 
-        if (domain === 'ANIME' || domain === 'MANGA') {
-            return res.send(await aniListDetail(domain, externalId))
-        }
-
-        if (domain === 'MOVIE') {
-            return res.send(await movieDetail(externalId))
-        }
-
-        if (domain === 'TV') {
-            return res.send(await tvDetail(externalId))
-        }
-
-        if (domain === 'BOOK') {
-            return res.send(await bookDetail(externalId))
-        }
-
-        return res.status(400).send({message: `Unsupported catalog domain: ${domain}`})
-    } catch (err) {
-        return res.status(err.status ?? 502).send({code:err.code, message:err.message})
+router.get('/:domain/:externalId', async (req,res)=>{
+    try {
+        const domain=domainFromRoute(req.params.domain)
+        if (!supported[domain]) return res.status(400).json({message:'Unsupported catalog domain'})
+        const ref=websiteRef(domain,supported[domain],req.params.externalId)
+        const saved=await websiteSnapshot(ref,{full:req.query.detail==='full'})
+        if (saved) return res.json(saved)
+        // Unsaved discovery is the only routine path through a live connector.
+        res.json(await pages.lookup(ref))
+    } catch (error) {
+        res.status(error.status??502).json({code:error.code,message:error.message})
     }
 })
 

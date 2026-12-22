@@ -5,6 +5,7 @@ const Catalog = require('./companionCatalog')
 const Enrichment = require('./readingEnrichment')
 const ReadingResolution = require('./readingResolution')
 const {saveObservations} = require('./readingObservations')
+const {exactResume} = require('./readingPlaces')
 const Entity = require('../models/catalogEntity')
 const Source = require('../models/entitySource')
 const Item = require('../models/mediaListItem')
@@ -12,6 +13,7 @@ const Device = require('../models/companionDevice')
 const MaintainerReview = require('../models/readingMaintainerReview')
 const {Account, Change, Receipt, Collection, GameHistory, GameSourceClaim, ReadingObservation, ReadingRecovery} = require('../models/companion')
 const {materializeSource, fetchSource, enabledGameProviders, readGameEvidence} = require('./gameCatalog')
+const {gameArtwork} = require('./pageArtwork')
 const {sourceIdentity} = require('../utils/gameInput')
 const {canonicalEntityRef} = require('../utils/entityRef')
 const {defaults} = require('../utils/listTransferFormats')
@@ -146,7 +148,8 @@ async function workTracking(owner, workId, write, {game = false, keepExisting = 
         if ((binding?.trackingRevision ?? 0) !== write.baseRevision) throw conflict(binding?.trackingId)
         if (item && !item.catalogEntityId) await Item.updateOne({_id:item._id,user:owner},
             {$set:{catalogEntityId:media.id,mediaIdentityId:media.id}},{session})
-        const next = await editTracking(context, write, current, media, {publicTracking:true})
+        const entry = game && !current ? {...write,patch:{visibility:'private',...write.patch}} : write
+        const next = await editTracking(context, entry, current, media, {publicTracking:true})
         item = await Item.findOne({_id:next.id, user:owner}).select(selected).session(session).lean()
         return saveTrackingBinding(context, item, entity)
     })
@@ -394,7 +397,7 @@ async function gameDiscovery(rows) {
         if (!ref || previews.has(ref.key)) continue
         const retained = await readGameEvidence(ref.provider,ref.externalId)
         if (retained) {
-            previews.set(ref.key,{resolution:'identified',result:retained})
+            previews.set(ref.key,{resolution:'identified',result:await gameArtwork(retained)})
             continue
         }
         if (!row.allowPublicPlaceholder) continue
@@ -404,7 +407,7 @@ async function gameDiscovery(rows) {
         }
         remaining--
         try {
-            const result = await fetchSource(sourceIdentity(ref.provider,ref.externalId))
+            const result = await gameArtwork(await fetchSource(sourceIdentity(ref.provider,ref.externalId)))
             previews.set(ref.key,{resolution:'identified',result})
         } catch (error) {
             const prohibited = error.status === 401 || error.code === 'auth_required'
@@ -491,7 +494,9 @@ async function importCanonicalGames(owner, key, {rows,existing}) {
                 }
             } else {
                 if (current && current.value.media.id !== media.id) await Catalog.fenceSharedWork(current.value.media.id,session)
-                trackingId = (await editTracking(context,row,current,media,{publicTracking:true})).id
+                // Work pages are shared. New enrollment defaults to a private personal row.
+                const entry = current ? row : {...row,patch:{visibility:'private',...row.patch}}
+                trackingId = (await editTracking(context,entry,current,media,{publicTracking:true})).id
             }
             if (!skip) await saveGameHistory(owner,trackingId,row.history,session)
             await saveGameSourceClaims(owner,trackingId,row.media.externalRefs,session)
@@ -988,14 +993,7 @@ async function readExactResume(owner, id, device) {
     const item = await Item.findOne({_id:id, user:owner, mediaType:{$in:readingKinds}}).select('+privateExactResume +companion +mediaIdentityId').lean()
     if (!await Device.exists(browserFilter(owner,device))) throw browserDenied()
     if (!item) throw missing()
-    const state = item.privateExactResume ?? {}
-    const sourceRevision = state.revision ?? 0
-    if (!state.resume) return {state:'unmatched',sourceRevision,resume:null}
-    const stale = state.stale || state.mediaId !== String(item.catalogEntityId ?? item.mediaIdentityId) ||
-        state.resume.chapter !== (item.companion?.resumeChapter ?? null) ||
-        state.completedChapter !== (item.companion?.completedChapter ?? null) ||
-        state.progress !== (item.progress >= 0 ? item.progress : null)
-    return stale ? {state:'stale',sourceRevision,resume:null} : {state:'exact',sourceRevision,resume:state.resume}
+    return exactResume(item)
 }
 
 async function saveExactResume(owner, key, operation, device) {

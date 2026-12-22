@@ -75,7 +75,8 @@ async function readSource(owner, batchId, sourceKey) {
     const full = batch.savedWorkRevision && row.outcome?.state === 'review' ?
         await Candidate.find({owner,batchId,sourceKey}).select('choiceId selection.item.identity').lean() : []
     const nextAction = batch.savedWorkRevision && action(row,Date.now())
-    return {capture:row.capture, outcome:{...(row.outcome ?? {state:'queued', ...(batch.savedWorkRevision && {resolution:'not-searched'})}),
+    return {capture:row.capture, ...(batch.savedWorkRevision && row.selectedChoice && {selectedChoice:row.selectedChoice}),
+        outcome:{...(row.outcome ?? {state:'queued', ...(batch.savedWorkRevision && {resolution:'not-searched'})}),
         ...(nextAction && {nextAction})},
         ...(row.retryAt && {retryAt:row.retryAt}),
         ...(full.length && {connectorChoices:full.flatMap(({choiceId,selection}) => selection?.item?.identity ?
@@ -113,7 +114,8 @@ async function checkpoint(batch, token, index, {outcome, choices, retryAt, selec
         [path+'outcome.evidenceRevision']:row.outcome.evidenceRevision,
         [path+'outcome.saved.trackingRevision']:row.outcome.saved.trackingRevision,
         [path+'outcome.saved.mediaRevision']:row.outcome.saved.mediaRevision,
-        [path+'choices.choiceId']:selectedChoice,
+        ...(selectedChoice === 'keep-separate' ? {[path+'outcome.choicesComplete']:true} :
+            {[path+'choices.choiceId']:selectedChoice}),
         [path+'selectedChoice']:{$exists:false},
         [path+'retryAt']:{$exists:false},
     } : {'lease.token':token, 'lease.until':{$gt:new Date()}}
@@ -209,10 +211,11 @@ function createReadingBatchService({decide, persist}) {
             if (websiteWorkId && (!batch.savedWorkRevision || originalMediaId !== websiteWorkId)) throw missing()
             if (row.selectedChoice === choiceId) return row.outcome
             const keep = choiceId === 'keep-private'
+            const separate = choiceId === 'keep-separate' && batch.savedWorkRevision === 1
             const pointer = row.choices?.find(choice => choice.choiceId === choiceId)
             const selection = pointer?.source ? pointer : pointer &&
                 (await Candidate.findOne({owner,batchId,sourceKey,choiceId}).select('selection').lean())?.selection
-            if (row.outcome?.state !== 'review' || (!keep && !selection)) throw invalidChoice()
+            if (row.outcome?.state !== 'review' || (!keep && !separate && !selection)) throw invalidChoice()
             if (batch.savedWorkRevision && (keep || !row.outcome.choicesComplete ||
                 revisions?.mediaRevision !== row.outcome.saved.mediaRevision ||
                 (!websiteWorkId && revisions?.trackingRevision !== row.outcome.saved.trackingRevision) ||
@@ -222,7 +225,7 @@ function createReadingBatchService({decide, persist}) {
             const previous = websiteWorkId ? {...row.outcome, saved:{...row.outcome.saved,
                 trackingRevision:revisions.trackingRevision}} : row.outcome
             return await persist({owner, device, batchId, capture:row.capture, previous,savedWorkRevision:batch.savedWorkRevision,
-                decision:keep ? {state:'keep'} : {state:'select', selection}, save:async (result, session) => {
+                decision:keep ? {state:'keep'} : separate ? {state:'separate'} : {state:'select', selection}, save:async (result, session) => {
                     await checkpoint(batch, token, index, {...result, selectedChoice:choiceId}, session)
                 }})
         } finally {

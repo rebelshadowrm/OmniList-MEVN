@@ -94,9 +94,12 @@ async function start() {
             require('./models/gameRefreshJob'), require('./models/gameSourceSuggestion'),
             require('./models/user/user'), require('./models/tokens'), require('./models/passwordResetToken'),
             ...Object.values(require('./models/discovery')),
+            ...Object.values(require('./models/pageArchive')),
         ]
         await Promise.all(models.map(model => model.init()))
         await companion.initialize(connection)
+        const stopArchive = companion.available() && process.env.OMNILIST_SAVED_WORK_V1_ENABLED === '1'
+            ? require('./services/pageArchive').startRepair() : null
         const stopRefresh = companion.available() && process.env.OMNILIST_COMPANION_GAME_REFRESH_ENABLED === '1'
             ? require('./services/gameRefresh').startRefreshWorker() : null
 
@@ -104,7 +107,7 @@ async function start() {
 
         async function shutdown(signal) {
             console.log(`${signal} received. Closing server...`)
-            const draining = stopRefresh?.()
+            const draining = Promise.all([stopRefresh?.(),stopArchive?.()])
             server.close(async () => {
                 await draining
                 await database.disconnect()

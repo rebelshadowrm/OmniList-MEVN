@@ -268,6 +268,10 @@ async function fenceSharedWork(id, session) {
 
 // A caller may use this only with a record resolved by a server connector.
 async function ensureProviderReading(input,session,intake) {
+    const store=async media=>{
+        await require('./readingPage').store(media._id,input.providerPage,session)
+        return media
+    }
     // Reuse only a never-edited intake page when this connector identity is new.
     // Attaching its unique provider references and changing the page are transactional.
     if (intake && !((await exact(null,input,session,true)).length) &&
@@ -279,10 +283,10 @@ async function ensureProviderReading(input,session,intake) {
                 $inc:{identityRevision:1}}, {new:true,session}).lean()
         if (media) {
             await attach(media,input.externalRefs,session)
-            return media
+            return store(media)
         }
     }
-    return ensureSharedWork(input, session, {workState:'identified'})
+    return store(await ensureSharedWork(input, session, {workState:'identified'}))
 }
 
 async function ensureSharedWork(input, session, details = {}) {

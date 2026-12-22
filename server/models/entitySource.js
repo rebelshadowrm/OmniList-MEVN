@@ -8,6 +8,8 @@ const schema = new mongoose.Schema({
     linkedBy: mongoose.Schema.Types.ObjectId,
     linkedAt: {type: Date, default: Date.now},
     metadata: {type: mongoose.Schema.Types.Mixed, default: {}},
+    imageSource: {type:String,select:false},
+    artworkRetryAt: {type:Date,select:false},
     fetchedVia: String,
     schemaVersion: Number,
     changeToken: String,

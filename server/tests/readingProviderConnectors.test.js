@@ -35,7 +35,11 @@ test('search transmits only explicitly selected public title and preserves comic
       assert.ok(!Object.keys(r.headers).some(key=>/authorization|cookie/i.test(key)))}
 })
 test('explicit detail follows matching public ID and linked creator relationships only',async()=>{
-    const linked={...comic,relationships:{staff:{data:[{type:'mangaStaff',id:'1'}]}}}
+    const linked={...comic,attributes:{...comic.attributes,chapterCount:37,averageRating:'82.5',
+        posterImage:{large:'https://media.kitsu.io/manga/54597/large.png'},
+        coverImage:{original:'https://media.kitsu.io/manga/54597/banner.png'},
+        synopsis:'A long story. '.repeat(80).trim(),startDate:'2023-02-03'},
+        relationships:{staff:{data:[{type:'mangaStaff',id:'1'}]}}}
     const api=createReadingProviderLookup({fetcher:async(url)=>{
         if(url.startsWith('https://kitsu.io')) {
             assert.match(url,/\/manga\/54597\?include=staff\.person$/)
@@ -47,6 +51,13 @@ test('explicit detail follows matching public ID and linked creator relationship
     }})
     const ki=await api.readReadingProviderRecord({provider:'KITSU',externalId:'54597'})
     assert.deepEqual(ki.candidate.creators,[{name:'Creator One',role:'Story & Art'}])
+    const page=require('../services/readingPage').detail(ki.candidate)
+    assert.equal(page.description,linked.attributes.synopsis)
+    assert.equal(page.coverImage.large,linked.attributes.posterImage.large)
+    assert.equal(page.bannerImage,linked.attributes.coverImage.original)
+    assert.equal(page.averageScore,82.5)
+    assert.equal(page.chapters,37)
+    assert.equal(page.startDate.year,2023)
     const mangaupdates=await api.readReadingProviderRecord({provider:'MANGAUPDATES',externalId:'12345678901'})
     assert.equal(mangaupdates.candidate.attribution.url,'https://api.mangaupdates.com/v1/series/12345678901')
     const wrong=createReadingProviderLookup({fetcher:async()=>json({data:novel})})

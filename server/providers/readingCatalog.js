@@ -273,6 +273,7 @@ function createReadingProviderLookup({fetcher = fetch, clock = Date.now} = {}) {
         return run(provider, 'record|' + id, recordRequest(provider, id), (payload, now) => {
             const candidate = provider === 'KITSU' ? normalizeKitsu(payload?.data, payload?.included, now) : normalizeMangaUpdates(payload, now)
             if (!candidate || candidate.externalId !== id) throw new Error('Unexpected provider record identity')
+            candidate.pageDetail=require('../services/readingPage').recordDetail(provider,payload)
             return {provider, state: 'candidate', candidate}
         }, true)
     }

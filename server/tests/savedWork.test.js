@@ -174,6 +174,7 @@ test('ordinary adds and file imports keep shared work pages and personal trackin
         const game = enrolled.results[0].outcome.saved
         assert.equal(savedWork.gameSourceClaims.revision,1)
         assert.equal(game.tracking.status,'caught-up')
+        assert.equal(game.tracking.visibility,'private')
         assert.equal(enrolled.results[0].outcome.resolution,'identified')
         assert.deepEqual(enrolled.results[0].acceptedEventKeys,[firstEvent.eventKey])
         assert.equal(game.tracking.installedVersion.value,'1.0')
@@ -328,6 +329,7 @@ test('ordinary adds and file imports keep shared work pages and personal trackin
         const selectedOffer = {savedWorkRevision:1,rows:[{media:{externalRefs:[ref]},baseRevision:0,patch:{status:'planning'}}]}
         const selectedGame = (await request(importPath,restored,selectedOffer)).results[0].outcome.saved
         assert.equal(selectedGame.workState,'identified')
+        assert.equal(selectedGame.tracking.visibility,'private')
         assert.equal((await request('/catalog/games/' + selectedGame.mediaId)).description,'Snapshot from the first lookup.')
         assert.equal((await request(gameLookup,restoredOther,explicitLookup)).items[0].candidates[0].omniListId,selectedGame.mediaId)
         assert.deepEqual(vndbQueries,[['search','=','Synthetic VNDB Title']])
@@ -336,7 +338,8 @@ test('ordinary adds and file imports keep shared work pages and personal trackin
             const plan = await audit(client.db(localTarget(uri)))
             assert.equal(plan.thinRows,0)
             assert.equal(plan.orphanedBindings,0)
-            assert.equal(plan.privateRows,1)
+            // The private reading import and three new private game enrollments.
+            assert.equal(plan.privateRows,4)
             assert.equal(plan.rows,plan.attached)
         } finally { await client.close() }
     } finally {

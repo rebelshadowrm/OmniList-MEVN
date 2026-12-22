@@ -772,6 +772,11 @@ test('Website reading batches stage and resume across processes, resolve, and ke
 
         const darren = await register('batch-darren')
         const dDevice = await issue(darren.id)
+        const shelf = path + '/library'
+        assert.equal((await send(shelf,darren.website)).status,403)
+        assert.equal((await send(shelf,await issue(darren.id,'omnilist-desktop'))).status,403)
+        assert.equal((await send(shelf+'?after=wrong',dDevice)).status,400)
+        assert.deepEqual(await ok(shelf,dDevice),{ownerId:darren.id,rows:[],next:null})
         const stagedReview = await send(path,dDevice,{savedWorkRevision:1,captures:[capture('Two Editions','v1-reader-review')]})
         assert.equal(stagedReview.status,202)
         const afterReview = await processBatch(stagedReview.body,dDevice)
@@ -784,6 +789,30 @@ test('Website reading batches stage and resume across processes, resolve, and ke
             mediaRevision:publicReview.saved.mediaRevision,trackingRevision:publicReview.saved.trackingRevision,
             baseEvidenceRevision:publicReview.evidenceRevision}
         const decidePath = path + '/' + stagedReview.body.batchId + '/review'
+        const fromAnotherBrowser = await issue(darren.id)
+        const pendingShelf = await ok(shelf,fromAnotherBrowser)
+        const decisionPage = shelf+'?decisions=1'
+        const decisions = await ok(decisionPage,fromAnotherBrowser)
+        assert.equal(decisions.rows.length,1)
+        assert.equal(decisions.rows[0].batchId,stagedReview.body.batchId)
+        assert.equal(decisions.rows[0].capture.sourceKey,publicReview.sourceKey)
+        assert.equal(decisions.rows[0].outcome.choices.length,2)
+        assert.equal(decisions.rows[0].outcome.saved.workState,'details-under-review')
+        assert.equal(decisions.rows[0].outcome.saved.tracking,undefined)
+        const savedRevision = 'rows.0.outcome.saved.mediaRevision'
+        await Batch.updateOne({_id:stagedReview.body.batchId},{$set:{[savedRevision]:choose.mediaRevision+1}})
+        const unavailable = await ok(decisionPage,dDevice)
+        assert.equal(unavailable.unavailable,1)
+        assert.deepEqual(unavailable.rows,[])
+        await Batch.updateOne({_id:stagedReview.body.batchId},{$set:{[savedRevision]:choose.mediaRevision}})
+        assert.deepEqual((await ok(decisionPage+'&after='+publicReview.sourceKey,dDevice)).rows,[])
+        assert.equal((await ok(decisionPage,cDevice)).rows.some(row=>row.batchId===stagedReview.body.batchId),false)
+        assert.equal(pendingShelf.rows.length,1)
+        assert.equal(pendingShelf.rows[0].identified,false)
+        assert.equal(pendingShelf.rows[0].sources[0].batchId,stagedReview.body.batchId)
+        assert.equal(pendingShelf.rows[0].sources[0].sourceKey,publicReview.sourceKey)
+        assert.equal(pendingShelf.rows[0].sources[0].chapter,'12.5')
+        assert.equal((await ok(shelf,cDevice)).rows.some(row=>row.trackingId===publicReview.trackingId),false)
         assert.equal((await send(decidePath,dDevice,{...choose,trackingRevision:choose.trackingRevision + 1})).status,409)
         const busy = {token:randomUUID(),until:new Date(Date.now()+30000)}
         await Batch.updateOne({_id:stagedReview.body.batchId},{$set:{lease:busy}})
@@ -794,6 +823,40 @@ test('Website reading batches stage and resume across processes, resolve, and ke
         assert.equal(chosen.mediaId,editionB)
         assert.equal(chosen.trackingId,publicReview.trackingId)
         assert.deepEqual(await ok(decidePath,dDevice,choose),chosen)
+        const afterChoice = await ok(shelf,fromAnotherBrowser)
+        assert.deepEqual((await ok(decisionPage,dDevice)).rows,[])
+        assert.equal(afterChoice.rows.length,1)
+        assert.equal(afterChoice.rows[0].mediaId,editionB)
+        assert.equal(afterChoice.rows[0].identified,true)
+        assert.equal(afterChoice.rows[0].sources[0].resolution,'identified')
+        assert.equal(afterChoice.rows[0].sources[0].batchId,undefined)
+        assert.equal(afterChoice.rows[0].sources[0].url,capture('Two Editions').source.resumeUrl)
+        assert.deepEqual((await ok(shelf+'?after='+publicReview.trackingId,dDevice)).rows,[])
+        {
+            const separate = await register('batch-separate')
+            const token = await issue(separate.id)
+            const item = capture('Two Editions','unrelated-work')
+            const stageSeparate = async()=>processBatch((await send(path,token,{savedWorkRevision:1,captures:[item]})).body,token)
+            const staged = await stageSeparate()
+            const [original] = staged.outcomes
+            const keep = {sourceKey:item.sourceKey,choiceId:'keep-separate',mediaRevision:original.saved.mediaRevision,
+                trackingRevision:original.saved.trackingRevision,baseEvidenceRevision:original.evidenceRevision}
+            const review = path+'/'+staged.batchId+'/review'
+            assert.equal((await send(review,dDevice,keep)).status,404)
+            assert.equal((await send(review,token,{...keep,baseEvidenceRevision:keep.baseEvidenceRevision+1})).status,409)
+            const kept = await ok(review,token,keep)
+            assert.equal(kept.resolution,'separate')
+            assert.equal(kept.mediaId,original.mediaId)
+            assert.equal(kept.trackingId,original.trackingId)
+            assert.deepEqual((await ok(decisionPage,token)).rows,[])
+            assert.deepEqual(await ok(review,token,keep),kept)
+            assert.equal((await stageSeparate()).outcomes[0].resolution,'separate')
+            const retained = await ok(shelf,token)
+            assert.equal(retained.rows.length,1)
+            assert.equal(retained.rows[0].sources[0].resolution,'separate')
+            assert.equal(retained.rows[0].sources[0].batchId,undefined)
+            assert.equal(retained.rows[0].sources[0].url,item.source.resumeUrl)
+        }
 
         {
             // A maintainer can fill in a genuine miss without reassigning the reader.

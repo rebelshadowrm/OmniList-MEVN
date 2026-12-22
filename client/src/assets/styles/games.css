@@ -1,5 +1,6 @@
 .game-page { width: min(100% - 2rem, 72rem); margin: 2rem auto; display: flex; flex-direction: column; gap: 1.5rem; }
 .game-page h1 { font-size: 2rem; }
+.game-page .game-cover { width: min(100%, 42rem); max-height: 24rem; object-fit: contain; object-position: left center; }
 .game-page h2 { font-size: 1.3rem; }
 .game-page a { color: var(--clr-primary-400); }
 .game-heading, .game-heading nav, .game-toolbar { display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; }

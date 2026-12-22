@@ -6,6 +6,7 @@ const {decide, persist} = require('../../services/readingBatchCatalog')
 const {ApiError, id, invalid, key, revision, shape} = require('../../utils/companionInput')
 const {request, sourceKey} = require('../../utils/readingBatchInput')
 const {requireRevision} = require('../../services/savedWorkCapabilities')
+const {browserReadingPage,browserDecisions} = require('../../services/browserReading')
 
 const router = express.Router()
 const batches = createReadingBatchService({decide, persist})
@@ -30,6 +31,16 @@ router.post('/', async (req, res) => {
     const receipt = await batches.stage(owner(req), key(req.get('Idempotency-Key')), input)
     res.location(req.baseUrl + '/' + receipt.batchId).status(202).json(receipt)
 })
+router.get('/library', async (req, res) => {
+    requireRevision()
+    if (req.query.decisions !== undefined) {
+        if (req.query.decisions !== '1') invalid('reading decisions')
+        const after = req.query.after === undefined ? undefined : sourceKey(req.query.after)
+        return res.json(await browserDecisions(owner(req), after))
+    }
+    const after = req.query.after === undefined ? undefined : id(req.query.after, 'reading library cursor')
+    res.json(await browserReadingPage(owner(req), after))
+})
 router.get('/:batchId', async (req, res) => {
     const {offset = '0'} = req.query
     if (typeof offset !== 'string' || !/^\d{1,4}$/.test(offset)) invalid('batch offset')
@@ -43,12 +54,14 @@ router.get('/:batchId/sources/:sourceKey', async (req, res) => {
     res.json(await batches.readSource(owner(req), id(req.params.batchId), sourceKey(req.params.sourceKey)))
 })
 router.post('/:batchId/review', async (req, res) => {
-    const body = shape(req.body, ['sourceKey','choiceId','mediaRevision','trackingRevision','baseEvidenceRevision'], 'reading batch review')
+    const body = shape(req.body, ['sourceKey','choiceId','mediaRevision','trackingRevision','baseEvidenceRevision','mediaId'], 'reading batch review')
     const revisions = body.baseEvidenceRevision === undefined ? undefined : {
         mediaRevision:revision(body.mediaRevision), trackingRevision:revision(body.trackingRevision),
         baseEvidenceRevision:revision(body.baseEvidenceRevision),
     }
-    res.json(await batches.review(owner(req), device(req), id(req.params.batchId), sourceKey(body.sourceKey), key(body.choiceId), revisions))
+    const reviewedWork = body.mediaId === undefined ? undefined : id(body.mediaId)
+    if (reviewedWork) requireRevision()
+    res.json(await batches.review(owner(req), device(req), id(req.params.batchId), sourceKey(body.sourceKey), key(body.choiceId), revisions, reviewedWork))
 })
 router.use((req, res) => res.status(404).json({code:'not_found', message:'Reading batch endpoint not found'}))
 router.use((error, req, res, next) => {

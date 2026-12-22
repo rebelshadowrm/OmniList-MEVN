@@ -27,15 +27,18 @@ async function withSite(run) {
             await ended
         }
     }
-    async function restart(providers = 'KITSU,MANGAUPDATES', recovered = false, indexer) {
+    async function restart(providers = 'KITSU,MANGAUPDATES', recovered = false, indexer, archiveMode) {
         if(indexer)assert.match(indexer,/^http:\/\/127\.0\.0\.1:\d+$/)
         await stop()
         child = fork(require.resolve('../../index'),[],{
             cwd,silent:true,execArgv:['--require',require.resolve('./companionLoopback.cjs'),
-                '--require',require.resolve('./recoveryProviders.cjs')],
+                '--require',require.resolve('./recoveryProviders.cjs'),
+                ...(archiveMode?['--require',require.resolve('./pageProviders.cjs')]:[])],
             env:{PATH:process.env.PATH,SystemRoot:process.env.SystemRoot,TEMP:process.env.TEMP,
                 MONGODB_URI:uri,HOST:'127.0.0.1',PORT:'0',OMNILIST_SITE_ORIGIN:'http://127.0.0.1',
                 ACCESS_TOKEN_SECRET:secret,REFRESH_TOKEN_SECRET:randomUUID(),
+                ...(archiveMode && {OMNI_PAGE_FIXTURE:archiveMode,TMDB_API_KEY:'fixture'}),
+                ...(archiveMode==='repair' && {OMNILIST_SAVED_WORK_V1_ENABLED:'1'}),
                 ...(indexer && {F95_PROVIDER:'self-hosted',F95_INDEXER_URL:indexer,OMNILIST_GAME_ENROLLMENT_PROVIDERS:'F95'}),
                 OMNILIST_READING_BATCH_PROVIDERS:providers,...(recovered && {FIXTURE_RECOVERED:'1'})},
         })
@@ -80,7 +83,7 @@ async function withSite(run) {
         assert.match(uri,/^mongodb:\/\/127\.0\.0\.1:\d+\/omnilist_recovery_disposable/)
         await mongoose.connect(uri)
         await restart()
-        await run({account,restart,send,calls,uri,loseStageResponse})
+        await run({account,restart,send,calls,uri,loseStageResponse,getOrigin:()=>origin})
     } finally {
         await stop()
         await mongoose.disconnect()

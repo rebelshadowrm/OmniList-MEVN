@@ -10,6 +10,8 @@ const {requestJson} = require('../providers/http')
 const {budgeted} = require('../providers/budget')
 const Catalog = require('./companionCatalog')
 const {enqueueRefresh} = require('./gameRefreshQueue')
+const {gameArtwork,own} = require('./pageArtwork')
+const {mergeGood} = require('./pageArchive')
 
 const searchCacheSchema = new mongoose.Schema({_id: String, result: mongoose.Schema.Types.Mixed, expiresAt: Date}, {collection: 'gameSearchCache'})
 searchCacheSchema.index({expiresAt: 1}, {expireAfterSeconds: 0})
@@ -57,9 +59,12 @@ async function searchVndb(search, page = 1) {
     return data
 }
 
-function snapshotPatch(result) {
+function snapshotPatch(result,previous) {
     const now = new Date()
-    return {metadata: result.metadata, fetchedVia: result.fetchedVia, schemaVersion: result.schemaVersion,
+    const metadata = mergeGood(previous,result.metadata)
+    if (own.test(metadata.image)) metadata.imageUnavailable=false
+    return {metadata, ...(result.imageSource && {imageSource:result.imageSource}),
+        fetchedVia: result.fetchedVia, schemaVersion: result.schemaVersion,
         changeToken: result.changeToken, upstreamCachedAt: result.upstreamCachedAt,
         lastAttemptAt: now, lastSuccessAt: now, freshUntil: new Date(+now + 6 * 60 * 60_000), error: null}
 }
@@ -96,7 +101,7 @@ async function importGame(provider, input, user, {title} = {}) {
     let result, resolution = 'not-searched'
     if (identity.source !== 'F95' || (process.env.F95_PROVIDER && process.env.F95_PROVIDER !== 'disabled')) {
         try {
-            result = await fetchSource(identity)
+            result = await gameArtwork(await fetchSource(identity))
             resolution = 'identified'
         } catch (error) {
             resolution = error.status === 401 ? 'authentication-required' : error.status === 404 ? 'no-match' : 'retryable'
@@ -135,9 +140,24 @@ function summarize(game, sources = []) {
         }))}
 }
 
+async function repairGameImage(source) {
+    if (!source.metadata?.image || own.test(source.metadata.image)) return
+    const locked = await Source.updateOne({_id:source._id,'metadata.image':source.metadata.image,
+        $or:[{artworkRetryAt:null},{artworkRetryAt:{$lte:new Date()}}]},
+    {$set:{artworkRetryAt:new Date(Date.now()+3600000)}})
+    if (!locked.modifiedCount) return
+    const next=await gameArtwork({metadata:source.metadata})
+    if (!own.test(next.metadata.image)) return
+    const updated=await Source.updateOne({_id:source._id,'metadata.image':source.metadata.image},
+        {$set:{'metadata.image':next.metadata.image,'metadata.imageUnavailable':false,imageSource:next.imageSource},
+            $unset:{artworkRetryAt:1}})
+    if (updated.modifiedCount) source.metadata=next.metadata
+}
+
 async function gameDetail(id, {refresh = false} = {}) {
     const game = await requireGame(id)
     const sources = await Source.find({entityId: game._id}).lean()
+    await Promise.all(sources.map(row=>repairGameImage(row).catch(()=>{})))
     if (refresh) await Promise.all(sources.map(source => enqueueRefresh(source)))
     const ratings = await ListItem.aggregate([
         {$match: {catalogEntityId: game._id, rating: {$gte: 1, $lte: 10}, companionPrivate: {$ne: true}}},

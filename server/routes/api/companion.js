@@ -14,6 +14,8 @@ const {sourceKey:readingSourceKey, observation:readingObservation} = require('..
 const {enrollmentRow} = require('../../utils/gameEnrollmentInput')
 const {requireRevision} = require('../../services/savedWorkCapabilities')
 const service = require('../../services/companion')
+const desktopInventory = require('../../services/desktopInventory')
+const gameCleanup = require('../../services/gameCleanup')
 const {listInterests,saveInterests} = require('../../services/gameInterests')
 const privateReading = require('../../services/privateReading')
 const privateGames = require('../../services/privateGames')
@@ -88,6 +90,24 @@ function requireReadingBrowser(req) {
     if (session?.clientId !== 'omnilist-browser') throw new ApiError(403, 'insufficient_scope', 'An active OmniList Browser session is required')
     return {id: session._id, sessionVersion: req.user.sessionVersion}
 }
+
+router.put('/desktop-inventory', wrap(async (req,res) => {
+    requireRevision()
+    if (req.companionSession?.clientId !== 'omnilist-desktop') {
+        throw new ApiError(403,'insufficient_scope','An active Desktop session is required')
+    }
+    res.json(await desktopInventory.publish(owner(req),req.companionSession._id,req.user.sessionVersion,req.body))
+}))
+router.get('/desktop-inventory', wrap(async (req,res) => {
+    requireRevision()
+    const device = requireReadingBrowser(req)
+    res.json(await desktopInventory.read(owner(req),device.sessionVersion))
+}))
+router.post('/game-cleanup-evidence', wrap(async (req,res) => {
+    requireRevision()
+    requireReadingBrowser(req)
+    res.json(await gameCleanup.read(owner(req),req.body))
+}))
 
 router.post('/reading-inventory/resolve', wrap(async (req,res) => {
     const device=requireLocalEnrichment(req)
