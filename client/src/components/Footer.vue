@@ -1,6 +1,6 @@
 <template>
   <footer>
-    <p>OmniList &copy; 2022</p>
+    <p>OmniList &copy; {{ copyrightYear }}</p>
     <ThemePresetToggle
         v-if="!isLoggedIn"
         class="footer-theme"
@@ -21,6 +21,7 @@ export default {
   },
   data() {
     return {
+      copyrightYear: new Date().getFullYear(),
       loggedInState: null,
     }
   },

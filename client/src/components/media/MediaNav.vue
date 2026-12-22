@@ -1,8 +1,8 @@
 <template>
   <div class="media-nav">
     <button @click="selected('overview')" :class="active === 'overview' ? 'active' : ''">Overview</button>
-    <button @click="selected('characters')" :class="active === 'characters' ? 'active' : ''">Characters</button>
-    <button @click="selected('staff')" :class="active === 'staff' ? 'active' : ''">Staff</button>
+    <button @click="selected('characters')" :class="active === 'characters' ? 'active' : ''">{{ screenCredits ? 'Cast' : 'Characters' }}</button>
+    <button @click="selected('staff')" :class="active === 'staff' ? 'active' : ''">{{ screenCredits ? 'Crew' : 'Staff' }}</button>
     <button @click="selected('reviews')" :class="active === 'reviews' ? 'active' : ''">Reviews</button>
     <button @click="selected('discussions')" :class="active === 'discussions' ? 'active' : ''">Discussions</button>
   </div>
@@ -11,6 +11,7 @@
 <script>
 export default {
   name: "MediaPageNav",
+  props: {screenCredits: Boolean},
   data() {
     return {
       active: 'overview',

@@ -1,7 +1,7 @@
 <template>
   <Header />
   <div class="app-banner">
-    <HomePreferenceBanner />
+    <HomePreferenceBanner v-if="!['PrivateGames','PrivateReading','PersonalReview'].includes($route.name)" />
   </div>
   <main>
     <router-view/>

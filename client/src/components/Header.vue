@@ -15,6 +15,8 @@
       <router-link to="/movies">Movies</router-link>
       <router-link to="/books">Books</router-link>
       <router-link to="/tv">TV</router-link>
+      <router-link to="/games">Games / VNs</router-link>
+      <router-link v-if="isLoggedIn" to="/discovery/games">My library</router-link>
       <router-link v-if="isLoggedIn" to="/discussions">Discussions</router-link>
       <router-link v-if="isLoggedIn" to="/reviews">Reviews</router-link>
     </div>
@@ -46,6 +48,8 @@
           role="menu"
           @toggle="syncPopoverState">
         <router-link role="menuitem" :to="profilePath" @click="closeProfileMenu">Profile</router-link>
+        <router-link role="menuitem" to="/library" @click="closeProfileMenu">All tracked titles</router-link>
+        <router-link role="menuitem" to="/discovery" @click="closeProfileMenu">Discovery</router-link>
         <router-link role="menuitem" to="/inbox" @click="closeProfileMenu">Inbox</router-link>
         <router-link role="menuitem" to="/settings" @click="closeProfileMenu">Settings</router-link>
         <button role="menuitem" type="button" class="menu-action" @click="logout">Logout</button>
@@ -155,14 +159,18 @@ nav {
 .nav-items {
   grid-area: nav;
   display: flex;
-  flex-direction: row;
-  gap: 1em;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: .2rem 1em;
   justify-self: center;
-  align-self: end;
+  align-self: center;
 }
 .nav-items a {
   position: relative;
   display: inline-block;
+  white-space: nowrap;
   color: var(--clr-text);
   font-size: var(--txt-med);
   font-weight: 300;
@@ -218,6 +226,10 @@ nav {
 .username {
   place-self: end;
   font-weight: 500;
+  max-width: 22ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .profile-menu {
   grid-area: user;
@@ -325,9 +337,6 @@ span.l {
 
   .username {
     max-width: 9ch;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 }
 </style>

@@ -1,0 +1,17 @@
+{
+  "format": "omnilist.avn-local-import.v1",
+  "source": {"kind": "omnilist-desktop"},
+  "items": [
+    {
+      "title": "Harbor Lights",
+      "omniListId": "665000000000000000000001",
+      "lookup": {"provider": "VNDB", "externalId": "v932401"},
+      "externalRefs": [
+        {"provider": "VNDB", "domain": "GAME", "externalId": "v932401"},
+        {"provider": "F95", "domain": "GAME", "externalId": "932401"}
+      ],
+      "personalTier": "A",
+      "score": 85
+    }
+  ]
+}

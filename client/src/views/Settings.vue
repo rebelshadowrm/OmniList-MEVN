@@ -29,11 +29,16 @@
           :value="homePreferences"
           :message="homePreferenceMessage"
           @save="saveHomePreferences"/>
+      <div v-if="currentUser?._id" class="settings-section list-transfer-section">
+        <p><RouterLink to="/library">My library</RouterLink> · <RouterLink to="/link">Connected apps</RouterLink></p>
+        <SettingsListTransferPanel />
+      </div>
     </div>
   </section>
 </template>
 
 <script>
+import SettingsListTransferPanel from '../components/settings/SettingsListTransferPanel.vue'
 import ColorPicker from "../components/theme/ColorPicker.vue"
 import HomePreferencePanel from "../components/home/HomePreferencePanel.vue"
 import SettingsAccountPanel from "../components/settings/SettingsAccountPanel.vue"
@@ -52,6 +57,7 @@ export default {
   name: "Settings",
   components: {
     ColorPicker,
+    SettingsListTransferPanel,
     HomePreferencePanel,
     SettingsAccountPanel,
     SettingsProfilePanel,
@@ -230,6 +236,7 @@ export default {
 }
 
 .settings-header {
+  grid-area: auto;
   display: flex;
   flex-wrap: wrap;
   align-items: end;
@@ -255,6 +262,8 @@ export default {
 }
 
 .settings-section {
+  min-width: 0;
+  overflow-wrap: anywhere;
   border: 1px solid var(--clr-border);
   border-radius: var(--radius-sm);
   padding: 1rem;
@@ -270,7 +279,8 @@ export default {
   grid-row: 1 / span 2;
 }
 
-.home-section {
+.home-section,
+.list-transfer-section {
   grid-column: 1 / -1;
 }
 

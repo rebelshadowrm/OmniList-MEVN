@@ -1,30 +1,24 @@
 <template>
-<div class="profile-nav">
-  <button @click="selected('overview')" :class="active === 'overview' ? 'active' : ''">Overview</button>
-  <button @click="selected('mediaList')" :class="active === 'mediaList' ? 'active' : ''">List</button>
-  <button @click="selected('favorites')" :class="active === 'favorites' ? 'active' : ''">Favorites</button>
-  <button @click="selected('socials')" :class="active === 'socials' ? 'active' : ''">Socials</button>
-  <button @click="selected('reviews')" :class="active === 'reviews' ? 'active' : ''">Reviews</button>
-  <button @click="selected('discussions')" :class="active === 'discussions' ? 'active' : ''">Discussions</button>
-</div>
+  <nav :class="{'profile-nav': !wrap}" :aria-label="label">
+    <template v-for="[value, text] in sections" :key="value">
+      <button type="button" :class="{active: active === value}" :aria-pressed="active === value"
+              @click="$emit('active', value)">{{ text }}</button><wbr v-if="wrap">
+    </template>
+  </nav>
 </template>
 
 <script>
 export default {
   name: "ProfileNav",
-  data() {
-    return {
-      active: 'overview',
-    }
-  },
-  created() {
-    this.$emit('active', this.active)
-  },
-  methods: {
-    selected(string) {
-      this.active = string
-      this.$emit('active', string)
-    }
+  emits: ['active'],
+  props: {
+    active: String,
+    wrap: Boolean,
+    label: {type: String, default: 'Profile'},
+    sections: {type: Array, default: () => [
+      ['overview', 'Overview'], ['mediaList', 'List'], ['favorites', 'Favorites'],
+      ['socials', 'Socials'], ['reviews', 'Reviews'], ['discussions', 'Discussions'],
+    ]},
   }
 }
 </script>

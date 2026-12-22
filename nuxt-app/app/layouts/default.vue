@@ -2,7 +2,7 @@
   <ClientOnly>
     <SharedHeader />
     <div class="app-banner">
-      <HomePreferenceBanner />
+      <HomePreferenceBanner v-if="!['PrivateGames','PrivateReading','PersonalReview'].includes(String($route.name))" />
     </div>
   </ClientOnly>
   <main>

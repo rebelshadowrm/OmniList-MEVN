@@ -1,0 +1,145 @@
+{
+  "reviewedOn": "2026-12-03",
+  "rows": [
+    {
+      "edition": "WEBTOON Originals",
+      "creditEvidence": {
+        "url": "https://www.webtoons.com/en/super-hero/unordinary/list?title_no=679",
+        "credits": [
+          {
+            "name": "uru-chan",
+            "role": "creator"
+          }
+        ]
+      },
+      "media": {
+        "kind": "WEBCOMIC",
+        "title": "unOrdinary",
+        "shared": true,
+        "externalRefs": [
+          {
+            "provider": "WEBTOON",
+            "domain": "WEBCOMIC",
+            "externalId": "679"
+          }
+        ],
+        "publication": {
+          "officialSources": [
+            {
+              "label": "WEBTOON",
+              "url": "https://www.webtoons.com/en/super-hero/unordinary/list?title_no=679"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "edition": "WEBTOON Originals",
+      "creditEvidence": {
+        "url": "https://www.webtoons.com/en/romance/the-mafia-nanny/list?title_no=5879",
+        "credits": [
+          {
+            "name": "Violet Matter",
+            "role": "writer"
+          },
+          {
+            "name": "sh00",
+            "role": "artist"
+          },
+          {
+            "name": "WmW",
+            "role": "creator"
+          }
+        ]
+      },
+      "media": {
+        "kind": "WEBCOMIC",
+        "title": "The Mafia Nanny",
+        "shared": true,
+        "externalRefs": [
+          {
+            "provider": "WEBTOON",
+            "domain": "WEBCOMIC",
+            "externalId": "5879"
+          }
+        ],
+        "publication": {
+          "officialSources": [
+            {
+              "label": "WEBTOON",
+              "url": "https://www.webtoons.com/en/romance/the-mafia-nanny/list?title_no=5879"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "edition": "WEBTOON Originals",
+      "creditEvidence": {
+        "url": "https://www.webtoons.com/en/romance/lore-olympus/list?title_no=1320",
+        "credits": [
+          {
+            "name": "Rachel Smythe",
+            "role": "creator"
+          }
+        ]
+      },
+      "media": {
+        "kind": "WEBCOMIC",
+        "title": "Lore Olympus",
+        "shared": true,
+        "externalRefs": [
+          {
+            "provider": "WEBTOON",
+            "domain": "WEBCOMIC",
+            "externalId": "1320"
+          }
+        ],
+        "publication": {
+          "officialSources": [
+            {
+              "label": "WEBTOON",
+              "url": "https://www.webtoons.com/en/romance/lore-olympus/list?title_no=1320"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "edition": "Tapas comic, not the novel or anime",
+      "creditEvidence": {
+        "url": "https://tapas.io/series/tbate-comic/info",
+        "credits": [
+          {
+            "name": "TurtleMe",
+            "role": "story and adaptation"
+          },
+          {
+            "name": "MGK-Story",
+            "role": "season 7 art production"
+          }
+        ]
+      },
+      "media": {
+        "kind": "WEBCOMIC",
+        "title": "The Beginning After the End",
+        "shared": true,
+        "externalRefs": [
+          {
+            "provider": "TAPAS",
+            "domain": "WEBCOMIC",
+            "externalId": "tbate-comic"
+          }
+        ],
+        "publication": {
+          "officialSources": [
+            {
+              "label": "Tapas",
+              "url": "https://tapas.io/series/tbate-comic/info"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

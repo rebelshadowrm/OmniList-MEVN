@@ -33,6 +33,7 @@
       <BrowseItem v-for="item in data" :key="item.id"
                   :description="item.description"
                   :id="item.id"
+                  :work-id="item.workId"
                   :img="item.coverImage.large"
                   :score="item.averageScore"
                   :title="item.title?.english ?? item.title?.romaji"
@@ -502,7 +503,7 @@ export default {
           progress: values.progress ?? 0,
         }
         const res = await MediaListService.createMediaListItem(payload)
-        if (res?.status === 201 && res.data) {
+        if ([200, 201].includes(res?.status) && res.data) {
           this.setLibraryItem(res.data)
         }
       } catch (err) {

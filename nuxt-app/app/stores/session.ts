@@ -3,12 +3,11 @@ import type { AppUser, SessionResponse } from '~/types/api'
 
 type SessionStatus = 'idle' | 'loading' | 'ready' | 'error'
 
-let pendingSession: Promise<AppUser | null> | null = null
+const pendingSessions = new WeakMap<object, Promise<AppUser | null>>()
 
 export const useSessionStore = defineStore('session', {
   state: () => ({
     user: null as AppUser | null,
-    accessToken: null as string | null,
     status: 'idle' as SessionStatus,
     error: '',
   }),
@@ -21,14 +20,13 @@ export const useSessionStore = defineStore('session', {
         return this.user
       }
 
-      if (pendingSession && !force) {
-        return pendingSession
-      }
+      const pending = pendingSessions.get(this)
+      if (pending && !force) return pending
 
       this.status = 'loading'
       this.error = ''
 
-      pendingSession = (async () => {
+      const pendingSession = (async () => {
         try {
           const requestFetch = import.meta.server ? useRequestFetch() : $fetch
           const session = await requestFetch<SessionResponse>('/api/auth/session', {
@@ -36,20 +34,19 @@ export const useSessionStore = defineStore('session', {
           })
 
           this.user = session?.user ?? null
-          this.accessToken = session?.accessToken ?? null
           this.status = 'ready'
           return this.user
         } catch (error) {
           this.user = null
-          this.accessToken = null
           this.status = 'error'
           this.error = error instanceof Error ? error.message : 'Session bootstrap failed.'
           return null
         } finally {
-          pendingSession = null
+          pendingSessions.delete(this)
         }
       })()
 
+      pendingSessions.set(this, pendingSession)
       return pendingSession
     },
     async login(payload: { email: string; password: string }): Promise<{ ok: boolean; message: string }> {
@@ -61,6 +58,7 @@ export const useSessionStore = defineStore('session', {
           method: 'POST',
           body: payload,
           credentials: 'include',
+          headers: {'X-OmniList-Session': 'cookie'},
         })
 
         await this.initialize(true)
@@ -80,7 +78,6 @@ export const useSessionStore = defineStore('session', {
         })
       } finally {
         this.user = null
-        this.accessToken = null
         this.status = 'ready'
         this.error = ''
       }

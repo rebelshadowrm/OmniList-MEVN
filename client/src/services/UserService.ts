@@ -1,5 +1,6 @@
 import type { AxiosResponse } from 'axios'
 import { axiosAuth as axios } from '../axiosInterceptor'
+import { includeAdultGames } from '../utils/gameVisibility'
 import type {
   AppUser,
   AuthCredentials,
@@ -43,7 +44,7 @@ class UserService {
 
   static async getUserByUsername(username: string): Promise<UserResponse | null> {
     try {
-      return await axios.get<AppUser>(`${url}user/username/${username}`)
+      return await axios.get<AppUser>(`${url}user/username/${username}`, {params: {includeAdult: includeAdultGames()}})
     } catch (err: unknown) {
       return (err as { response?: UserResponse }).response ?? null
     }
@@ -59,7 +60,9 @@ class UserService {
 
   static async loginUser(data: AuthCredentials): Promise<GenericResponse | null> {
     try {
-      return await axios.post<Record<string, unknown> | string>(`${url}login`, data)
+      return await axios.post<Record<string, unknown> | string>(`${url}login`, data, {
+        headers: {'X-OmniList-Session': 'cookie'},
+      })
     } catch (err: unknown) {
       return (err as { response?: GenericResponse }).response ?? null
     }

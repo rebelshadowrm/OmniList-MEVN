@@ -24,6 +24,7 @@ async function communityRatingsForEntityRefs(entityRefs = []) {
         {
             $match: {
                 'entityRef.key': {$in: keys},
+                companionPrivate: {$ne: true},
                 rating: {$gte: 1},
             },
         },

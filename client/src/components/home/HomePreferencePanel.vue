@@ -5,7 +5,7 @@
         <h2>Home Preferences</h2>
         <p>Choose what the home dashboard should emphasize.</p>
       </div>
-      <button class="save-btn" type="button" @click="save">
+      <button class="settings-action" type="button" @click="save">
         <i class="fas fa-save"></i>
         Save
       </button>
@@ -213,19 +213,6 @@ small {
   font-weight: 800;
 }
 
-.save-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: .45rem;
-  border: 1px solid var(--clr-border);
-  border-radius: var(--radius-sm);
-  padding: .35rem .75rem;
-  color: var(--clr-btn);
-  background: var(--clr-btn-bg);
-  font-weight: 700;
-  cursor: pointer;
-}
 
 .message {
   color: var(--clr-primary-200);

@@ -7,11 +7,14 @@
           :img-alt="imgAlt"
           :background-image="bgImg"
       />
-      <ProfileNav @active="activeSection"/>
+      <p v-if="ownerId && sessionOwner === ownerId"><RouterLink to="/settings#list-transfer">Import and export lists</RouterLink></p>
+      <ProfileNav :active="section" :wrap="compact" v-bind="signedIn ? {} : {sections: [['mediaList', 'List']]}"
+                  @active="activeSection"/>
     </header>
     <div class="content">
       <ProfileOverview v-if="section === 'overview'"/>
-      <ProfileMediaList v-if="section === 'mediaList'"/>
+      <ProfileMediaList v-if="section === 'mediaList'" :rows="mediaList" :owner-id="ownerId"
+                        :loading="loading" :failed="failed" :compact="compact"/>
       <ProfileFavorites v-if="section === 'favorites'"/>
       <ProfileSocials v-if="section === 'socials'"/>
       <ProfileReviews v-if="section === 'reviews'"/>
@@ -21,7 +24,7 @@
 </template>
 
 <script>
-import UserService from "../services/UserService"
+import {axiosAuth} from "../axiosInterceptor"
 import ProfileHeader from "../components/profile/ProfileHeader.vue"
 import ProfileNav from "../components/profile/ProfileNav.vue"
 import ProfileOverview from "../components/profile/ProfileOverview.vue";
@@ -31,6 +34,8 @@ import ProfileDiscussions from "../components/profile/ProfileDiscussions.vue";
 import ProfileSocials from "../components/profile/ProfileSocials.vue";
 import ProfileReviews from "../components/profile/ProfileReviews.vue";
 import useTheme from "../composables/theme";
+import useUser from "../composables/user";
+import {includeAdultGames} from "../utils/gameVisibility";
 import {imageOrFallback} from "../utils/fallbackImages";
 
 export default {
@@ -50,40 +55,77 @@ export default {
   },
   data() {
     return {
-      user: {},
       mediaList: [],
-      email: '',
+      ownerId: null,
+      loading: true,
+      failed: false,
+      loadVersion: 0,
       name: '',
-      first: '',
-      last: '',
       img: '',
       imgAlt: '',
       bgImg: '',
-      section: '',
+      activeTab: 'overview',
+      viewport: null,
+      compact: false,
     }
   },
-  async created() {
-    await this.loadProfile(this.$route.params.username ?? this.username)
+  computed: {
+    sessionOwner() { return useUser().getUser().value.user?._id },
+    signedIn() { return useUser().getIsLoggedIn().value },
+    section() {
+      return !this.signedIn || this.$route.query.section === 'list' ? 'mediaList' : this.activeTab
+    },
   },
-  async beforeRouteUpdate(to, from, next) {
-    await this.loadProfile(to.params.username ?? this.username)
-    next()
+  watch: {
+    sessionOwner() { this.loadProfile(this.username) },
+    username: {
+      immediate: true,
+      handler(username) { this.loadProfile(username) },
+    },
+  },
+  mounted() {
+    this.viewport = window.matchMedia('(max-width: 42rem)')
+    this.updateViewport(this.viewport)
+    this.viewport.addEventListener('change', this.updateViewport)
+  },
+  beforeUnmount() {
+    this.viewport?.removeEventListener('change', this.updateViewport)
   },
   methods: {
+    updateViewport(media) { this.compact = media.matches },
     activeSection(section) {
-      this.section = section
+      this.activeTab = section === 'mediaList' ? 'overview' : section
+      if (section === 'mediaList' && this.$route.query.section !== 'list') {
+        this.$router.replace({query: {section: 'list'}})
+      } else if (section !== 'mediaList' && this.$route.query.section === 'list') {
+        this.$router.replace({query: {}})
+      }
     },
     async loadProfile(username) {
       if (!username) return
 
-      const res = await UserService.getUserByUsername(username)
-      await this.updateProfile(res?.data)
+      const version = ++this.loadVersion
+      this.loading = true
+      this.failed = false
+      this.mediaList = []
+      this.ownerId = null
+      try {
+        const {data} = await axiosAuth.get('/api/profile/' + encodeURIComponent(username),
+          {params: {includeAdult: this.signedIn && includeAdultGames()}})
+        if (version !== this.loadVersion) return
+        this.mediaList = data.rows
+        this.ownerId = data.isOwner ? data.profile._id : null
+        this.updateProfile(data.profile)
+      } catch {
+        if (version !== this.loadVersion) return
+        this.failed = true
+        this.updateProfile(null)
+      } finally {
+        if (version === this.loadVersion) this.loading = false
+      }
     },
-    async updateProfile(user) {
-      this.email = user?.email
-      this.name = user?.userName === '' ? user?.email : user?.userName ?? 'Not Found'
-      this.first = user?.firstName
-      this.last = user?.lastName
+    updateProfile(user) {
+      this.name = user?.userName || 'Not Found'
       this.img = imageOrFallback(user?.img, 'avatar', this.name)
       this.imgAlt = user?.imgAlt ?? 'profile image'
       this.bgImg = imageOrFallback(user?.bgImg, 'banner', this.name)
@@ -105,5 +147,8 @@ export default {
 .content {
   margin-inline: auto;
   padding: 1.5rem 2rem;
+}
+@media (max-width: 42rem) {
+  .content { padding: 1rem .75rem; }
 }
 </style>

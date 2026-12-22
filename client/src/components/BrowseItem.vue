@@ -68,6 +68,7 @@ export default {
   emits: ['genre-clicked', 'genre-isolated', 'quick-add', 'list-entry-change', 'remove-from-list'],
   props: {
     id: [Number, String],
+    workId: String,
     title: String,
     description: String,
     img: String,
@@ -117,7 +118,7 @@ export default {
   },
   computed: {
     detailPath() {
-      return `/${this.mediaPath}/${this.id}`
+      return this.workId ? `/works/${this.workId}` : `/${this.mediaPath}/${this.id}`
     },
     scoreLabel() {
       return Number.isFinite(this.score) ? this.score : 'N/A'

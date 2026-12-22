@@ -8,7 +8,7 @@
               :aria-pressed="isActive(preset)"
               @click="selectPreset(preset)">
         <span class="swatches" aria-hidden="true">
-          <span :style="{background: preset.colors.primaryColor}"></span>
+          <span :style="{background: swatchColor(preset)}"></span>
         </span>
         <span>{{ preset.name }}</span>
       </button>
@@ -48,9 +48,15 @@ export default {
       setTheme(preset.colors)
       applyTheme(preset.colors)
     },
+    swatchColor(preset) {
+      const {hue, chroma} = preset.colors.colorControls.primaryColor
+      return 'oklch(' + preset.swatchLightness + '% ' + chroma + ' ' + hue + ')'
+    },
     isActive(preset) {
       const theme = this.themeState?.value ?? this.themeState
-      return theme?.primaryColor === preset.colors.primaryColor
+      const current = theme?.colorControls?.primaryColor
+      const {hue, chroma} = preset.colors.colorControls.primaryColor
+      return current?.hue === hue && current.chroma === chroma
           && theme?.paletteMode === preset.colors.paletteMode
     },
   },

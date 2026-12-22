@@ -4,16 +4,16 @@
     <span v-if="errorMsg.length > 0" class="error">{{errorMsg}}</span>
     <div class="input">
       <label for="email">email</label>
-      <input id="email" v-model="email" type="text">
+      <input id="email" v-model.trim="email" type="email" autocomplete="username" required>
     </div>
     <div class="input">
       <label for="password">password</label>
-      <input id="password" v-model="password" type="password">
+      <input id="password" v-model="password" type="password" autocomplete="current-password" required>
     </div>
     <input type="submit" value="login">
     <button class="secondary" type="button" @click="forgotPassword">Forgot password</button>
     <div class="toggle">
-      <p>Don't have an account?</p><button @click="hasAccount">Register</button>
+      <p>Don't have an account?</p><button type="button" @click="hasAccount">Register</button>
     </div>
   </form>
 </template>
@@ -35,6 +35,7 @@ export default {
   },
   methods: {
     async login() {
+      this.errorMsg = ''
       try {
         const {setUser} = useUsers()
         if (this.email.trim() !== '' && this.password.trim() !== '') {
@@ -44,12 +45,11 @@ export default {
           }
           const res = await UserService.loginUser(data)
           if (res.status === 200) {
-            const {accessToken, refreshToken, user: authUser} = res?.data
+            const {accessToken, user: authUser} = res?.data
             if(authUser?.status === 'SUSPENDED') {
               return this.errorMsg = "This account has been suspended"
             }
             TokenService.setAccessToken(accessToken)
-            TokenService.setRefreshToken(refreshToken)
             const response = await UserService.getUser(authUser?._id)
             if(response.status === 200) {
               const user = response.data
@@ -59,13 +59,13 @@ export default {
               this.password = ''
             }
           } else {
-            this.errorMsg = "Invalid login"
+            this.errorMsg = res ? 'Invalid email or password.' : 'Could not reach the server. Try again later.'
           }
         } else {
-          this.errorMsg = "Email and Password and required fields"
+          this.errorMsg = 'Enter your email and password.'
         }
-      } catch(err) {
-        console.log(err)
+      } catch {
+        this.errorMsg = 'Could not complete sign-in. Try again.'
       }
     },
     async forgotPassword() {

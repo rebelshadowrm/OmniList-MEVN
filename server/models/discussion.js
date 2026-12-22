@@ -26,6 +26,7 @@ const entityRefSchema = new mongoose.Schema({
 })
 
 const discussionSchema = new mongoose.Schema({
+    catalogEntityId: {type: mongoose.Schema.Types.ObjectId, index: true},
     user: {
         type: mongoose.SchemaTypes.ObjectId,
         required: true,

@@ -3,6 +3,8 @@ const {searchMovies, movieDetail, movieGenres, searchTv, tvDetail, tvGenres} = r
 const {aniListDetail, aniListGenres, searchAniListMedia} = require('../../utils/anilistProvider')
 const {bookDetail, bookGenres, searchBooks} = require('../../utils/openLibraryProvider')
 const {normalizeDomain} = require('../../utils/entityRef')
+const Catalog = require('../../services/companionCatalog')
+const {supported, websiteRef, websiteSnapshot, searchWebsiteSnapshots} = require('../../services/savedWork')
 
 const router = express.Router()
 
@@ -13,6 +15,12 @@ function domainFromRoute(value) {
 router.get('/:domain/search', async (req, res) => {
     try {
         const domain = domainFromRoute(req.params.domain)
+        const term = typeof req.query.search === 'string' ? req.query.search.trim() : ''
+        if (supported[domain] && term && term.length <= 500 && Number(req.query.page ?? 1) === 1 &&
+            !req.query.genre && !req.query.exclude && !req.query.year) {
+            const local = await searchWebsiteSnapshots(domain,term)
+            if (local.length) return res.json(local.slice(0,Math.min(20,Math.max(1,Number(req.query.limit) || 20))))
+        }
 
         if (domain === 'ANIME' || domain === 'MANGA') {
             const data = await searchAniListMedia(domain, {
@@ -108,10 +116,24 @@ router.get('/:domain/:externalId/updates', async (req, res) => {
     }
 })
 
+router.get('/works/:id', async (req, res) => {
+    if (!/^[a-f0-9]{24}$/i.test(req.params.id)) return res.sendStatus(404)
+    const media = await Catalog.byId(null, req.params.id, null)
+    if (!media || (['GAME','VN','AVN'].includes(media.kind ?? 'GAME') && media.adult !== 'non-adult')) return res.sendStatus(404)
+    const work = await Catalog.serialize(media, null)
+    res.json({...work, workState:media.workState ?? 'identified', snapshot:media.snapshot ?? {},
+        ...(String(media._id) !== req.params.id && {redirectedFrom:req.params.id})})
+})
+
 router.get('/:domain/:externalId', async (req, res) => {
     try {
         const domain = domainFromRoute(req.params.domain)
         const externalId = `${req.params.externalId}`
+        if (supported[domain]) {
+            const ref = websiteRef(domain, supported[domain], externalId)
+            const snapshot = await websiteSnapshot(ref)
+            if (snapshot) return res.send(snapshot)
+        }
 
         if (domain === 'ANIME' || domain === 'MANGA') {
             return res.send(await aniListDetail(domain, externalId))
@@ -131,7 +153,7 @@ router.get('/:domain/:externalId', async (req, res) => {
 
         return res.status(400).send({message: `Unsupported catalog domain: ${domain}`})
     } catch (err) {
-        return res.status(502).send({message: err.message})
+        return res.status(err.status ?? 502).send({code:err.code, message:err.message})
     }
 })
 

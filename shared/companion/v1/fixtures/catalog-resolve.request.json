@@ -1,0 +1,38 @@
+{
+  "items": [
+    {
+      "key": "game:f95:932401",
+      "provider": "F95",
+      "providerId": "932401"
+    },
+    {
+      "key": "game:itch:fixture-studio/harbor-light",
+      "provider": "ITCHIO",
+      "providerId": "fixture-studio/harbor-light"
+    },
+    {
+      "key": "desktop-vndb",
+      "provider": "vndb",
+      "providerId": "v932401"
+    },
+    {
+      "key": "desktop-itch",
+      "provider": "itch",
+      "providerId": "fixture-studio/harbor-light"
+    },
+    {
+      "key": "plural-title",
+      "title": "HARBOR LIGHT!",
+      "developer": "Fixture Studio"
+    },
+    {
+      "key": "translated-alias",
+      "title": "灯りの港",
+      "developer": "Fixture Studio"
+    },
+    {
+      "key": "unlisted",
+      "title": "Synthetic title absent from the catalog"
+    }
+  ]
+}

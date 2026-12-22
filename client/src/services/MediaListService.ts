@@ -1,6 +1,7 @@
 import type { AxiosResponse } from 'axios'
 import { axiosAuth as axios } from '../axiosInterceptor'
 import { mediaConfig } from '../config/mediaTypes'
+import { includeAdultGames } from '../utils/gameVisibility'
 import type { LibraryEntry, TimestampedRecord } from '../types/contracts'
 
 const url = '/api/media-list/'
@@ -22,9 +23,10 @@ class MediaListService {
           params: {
             mediaType: mediaConfig(mediaType).type,
             source: mediaConfig(mediaType).source,
+            includeAdult: includeAdultGames(),
           },
         }
-      : {}
+      : {params: {includeAdult: includeAdultGames()}}
     const res = await axios.get<LibraryEntryRecord[]>(`${url}${id}`, options)
     const data = res.data ?? []
 
@@ -36,6 +38,10 @@ class MediaListService {
     mediaType: string,
     mediaId: string
   ): Promise<LibraryEntryRecord | null> {
+    if (mediaType === 'GAME') {
+      const res = await axios.get<LibraryEntryRecord>(`/api/library/games/${mediaId}`)
+      return res.data ? normalizeEntryDates(res.data) : null
+    }
     const config = mediaConfig(mediaType)
     const res = await axios.get<LibraryEntryRecord>(`${url}${userId}/${config.type}/${mediaId}`, {
       params: {
@@ -63,6 +69,7 @@ class MediaListService {
     data: Record<string, unknown>
   ): Promise<AxiosResponse<unknown> | null> {
     try {
+      if (mediaType === 'GAME') return await axios.put(`/api/library/games/${mediaId}`, data)
       const config = mediaConfig(mediaType)
 
       return await axios.put(`${url}${userId}/${config.type}/${mediaId}`, JSON.stringify(data), {

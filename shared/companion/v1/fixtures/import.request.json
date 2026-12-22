@@ -1,0 +1,53 @@
+{
+  "existing": "conflict",
+  "rows": [
+    {
+      "media": {
+        "kind": "MANHWA",
+        "title": "The Moon Garden",
+        "aliases": [
+          {
+            "title": "달의 정원",
+            "language": "ko"
+          },
+          {
+            "title": "Le jardin de lune",
+            "language": "fr"
+          }
+        ],
+        "localKey": "browser:moon-garden"
+      },
+      "baseRevision": 0,
+      "patch": {
+        "status": "reading",
+        "rating": 8.5,
+        "completedChapter": "23.5",
+        "resumeChapter": "24: Bonus",
+        "following": true,
+        "monitoring": {
+          "releases": true,
+          "versions": false
+        },
+        "readingSources": [
+          {
+            "label": "Personal reader",
+            "url": "https://reader.example.test/moon-garden?view=resume"
+          }
+        ]
+      }
+    },
+    {
+      "media": {
+        "id": "5f0000000000000000000002"
+      },
+      "baseRevision": 0,
+      "patch": {
+        "status": "playing",
+        "lastPlayedVersion": {
+          "value": "1.2.0",
+          "platform": "Windows"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,73 @@
+// Companion interests reuse private discovery records. This endpoint does not
+// enroll a game, publish a title, follow a source, or fetch provider metadata.
+const {Observation} = require('../models/discovery')
+const {readCards,mergeDetails,providerDetails,project,storeCard}=require('./privateGameCards')
+const Source = require('../models/entitySource')
+const {Receipt} = require('../models/companion')
+const {transaction,fenceReadingDevice} = require('./companion')
+const {parseDiscovery,hash} = require('../utils/discoveryInput')
+const {requestedDetails} = require('../utils/privateLibraryInput')
+const {ApiError,invalid} = require('../utils/companionInput')
+
+function parseInterest(content) {
+    if (content?.format !== 'omnilist.game-discovery' || !Array.isArray(content.records) ||
+        content.records.length > 100) invalid('game discovery')
+    let parsed
+    try { parsed = parseDiscovery(content) } catch { invalid('game discovery') }
+    if (!parsed.length || parsed.length > 100 || parsed.some(row => row.error || row.identity?.source !== 'F95')) {
+        invalid('F95 discovery records')
+    }
+    return parsed
+}
+
+function listInterests(owner,after) {
+    return transaction(owner,({session})=>readCards(owner,session,{after}))
+}
+
+async function saveInterests(owner,device,key,content,details) {
+    const parsed = parseInterest(content)
+    const extra=requestedDetails(details,new Set(parsed.map(p=>p.identity.externalId)))
+    const digest = hash({mode:'save-game-interests',parsed,...(extra.size&&{details:[...extra]})})
+    return transaction(owner,async ({session}) => {
+        await fenceReadingDevice(owner,device,session)
+        const prior = await Receipt.findOne({owner,key}).session(session).lean()
+        if (prior) {
+            if (prior.digest !== digest) throw new ApiError(409,'idempotency_conflict','This key was used for another request.')
+            return prior.response
+        }
+        const keys = [...new Set(parsed.map(row => row.key))]
+        const sources = await Source.find({source:'F95',externalId:{$in:parsed.map(row => row.identity.externalId)},
+            lastSuccessAt:{$ne:null},'metadata.title':{$type:'string',$ne:''}}).select('entityId externalId metadata lastSuccessAt').session(session).lean()
+        const known = new Map(sources.map(row => [row.externalId,row]))
+        for (const row of parsed) {
+            const threadId = row.identity.externalId
+            const entityId = known.get(threadId)?.entityId
+            const filter = {user:owner,key:row.key}
+            const initial = {origin:'browser',provider:'F95',providerId:threadId,threadId,title:row.title,
+                kind:'discovered',state:'watchlist',decision:entityId ? 'source' : 'unresolved',
+                ...(entityId && {entityId}),personal:row.evidence.record}
+            await Observation.updateOne(filter,{$setOnInsert:initial},{upsert:true,session,runValidators:true})
+            await Observation.updateOne({...filter,'provenance.digest':{$ne:row.evidence.digest}},
+                {$push:{provenance:{...row.evidence,importedAt:new Date()}}},{session})
+        }
+        // An earlier explicit ignore, rejection or installation survives another import.
+        await Observation.updateMany({user:owner,key:{$in:keys},state:'discovered',decision:{$ne:'rejected'}},
+            {$set:{state:'watchlist'},$inc:{revision:1}},{session})
+        const query=()=>Observation.find({user:owner,key:{$in:keys}}).select('+card').sort('_id').session(session).lean()
+        let records=await query()
+        for(const record of records){
+            const supplied=extra.get(record.threadId)
+            const snapshot=providerDetails(known.get(record.threadId))
+            if(!supplied&&!snapshot.title)continue
+            const card=record.card??{}
+            const capture=mergeDetails(mergeDetails(card.capture,snapshot),supplied)
+            await storeCard(owner,session,record,{...card,capture})
+        }
+        if(extra.size||known.size)records=await query()
+        const response = {ownerId:String(owner),rows:await project(owner,records,session)}
+        await Receipt.create([{owner,key,digest,response}],{session})
+        return response
+    })
+}
+
+module.exports = {listInterests,saveInterests}

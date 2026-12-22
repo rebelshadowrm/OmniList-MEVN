@@ -43,5 +43,16 @@ export function buildLibraryEntryPayload({ userId, mediaType, catalogItem = {} }
     image: catalogItem?.coverImage?.large ?? catalogItem?.image ?? '',
     format: catalogItem?.format,
     genres: catalogItem?.genres,
+    catalogEvidence: {
+      aliases: [...new Set([...(typeof catalogItem?.title === 'object' && catalogItem.title ? Object.values(catalogItem.title) : []),
+        ...(Array.isArray(catalogItem?.synonyms) ? catalogItem.synonyms : [])]
+        .filter(value => typeof value === 'string' && value && value !== mediaTitle(catalogItem)))],
+      synopsis: catalogItem?.description,
+      tags: Array.isArray(catalogItem?.tags) ? catalogItem.tags.map(tag => tag?.name ?? tag) : undefined,
+      creators: Array.isArray(catalogItem?.staff?.edges) ? catalogItem.staff.edges.map(edge => ({
+        name: edge?.node?.name?.full ?? edge?.node?.name?.userPreferred,
+        role: edge?.role,
+      })) : undefined,
+    },
   }
 }

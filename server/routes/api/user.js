@@ -1,10 +1,11 @@
+const {publicUserResult} = require('../../utils/gameVisibility')
 const express = require('express')
-const mongodb = require('mongodb')
 const dotenv = require("dotenv")
 dotenv.config()
 const UserModel = require('../../models/user/user')
 const authenticateToken = require('../../security/authenticateToken')
 const {normalizeFavoriteMedia, sameFavoriteMedia} = require('../../utils/catalogEntities')
+const {numericProfileTheme, authorFields, moderationFields, moderationAccount, ownerAccount, publicProfile} = require('../../utils/accountResponses')
 
 const router = express.Router()
 
@@ -26,44 +27,55 @@ function daysRemaining(ms) {
     return Math.ceil(ms / (24 * 60 * 60 * 1000))
 }
 
-// Get Users
+const validId = value => typeof value === 'string' && /^[a-f0-9]{24}$/i.test(value)
+const isModerator = role => role === 'ADMIN' || role === 'MOD'
+const publicFields = authorFields + ' bgImg userProfile userPreferences'
+
+router.use((req, res, next) => { res.set('Cache-Control', 'private, no-store'); next() })
+
 router.get('/', authenticateToken, async (req, res) => {
-    res.send(await UserModel.find())
+    const id = req.user?.user?._id
+    const actor = validId(id) && await UserModel.findById(id).select('role status').lean()
+    if (!isModerator(actor?.role) || actor.status === 'SUSPENDED') return res.sendStatus(403)
+    const admin = actor.role === 'ADMIN'
+    const accounts = await UserModel.find().select(moderationFields + (admin ? ' email' : '')).lean()
+    res.send(accounts.map(account => moderationAccount(account, admin)))
 })
 
-// Get User by ID
 router.get('/:id', authenticateToken, async (req, res) => {
-    if(req?.params?.id !== undefined) {
-        const user = await UserModel.findOne().where('_id').equals(req?.params?.id)
-        if(user) {
-            res.status(200).send(user)
-        } else {
-            res.sendStatus(400)
-        }
-    } else {
-        res.sendStatus(400)
-    }
-
+    const {id} = req.params
+    if (!validId(id)) return res.sendStatus(400)
+    const owner = id === req.user?.user?._id
+    const query = UserModel.findById(id)
+    const user = await (owner ? query : query.select(publicFields))
+    if (!user) return res.sendStatus(400)
+    res.send(owner ? ownerAccount(user) : await publicUserResult(req, publicProfile(user)))
 })
 
-// Get User by Username
 router.get('/username/:username', authenticateToken, async (req, res) => {
-    const user = await UserModel.findOne({ userName: req.params.username })
-    if(user) {
-        res.status(200).send(user)
-    } else {
-        res.sendStatus(400)
-    }
+    const user = await UserModel.findOne({userName: req.params.username}).select(publicFields)
+    if (!user) return res.sendStatus(400)
+    res.send(await publicUserResult(req, publicProfile(user)))
 })
 
 // Update User
 router.put('/:id', authenticateToken, async (req, res) => {
-    if(req?.params?.id) {
-        const user = await UserModel.findById(req?.params?.id)
+    const target = req.params.id
+    if (validId(target)) {
+        const id = req.user?.user?._id
+        if (!validId(id)) return res.sendStatus(403)
+        const actor = await UserModel.findById(id).select('role status').lean()
+        if (!actor || actor.status === 'SUSPENDED') return res.sendStatus(403)
+        const owner = id === target
+        const role = actor.role
+        const canModerate = (isModerator(role) && req.body?.status !== undefined)
+            || (role === 'ADMIN' && req.body?.role !== undefined)
+        if (!owner && !canModerate) return res.sendStatus(403)
+        const user = await UserModel.findById(target)
         if(user) {
             let profileTheme
             let dashboardHome
-            if(req?.user?.user?._id === req?.params?.id) {
+            if(owner) {
                 if(req?.body?.userName) {
                     const nextUserName = normalizeUsername(req?.body?.userName)
                     if (!nextUserName || nextUserName.length < 3 || nextUserName.length > 30) {
@@ -104,8 +116,10 @@ router.put('/:id', authenticateToken, async (req, res) => {
                 if (Object.prototype.hasOwnProperty.call(req.body, 'dateOfBirth')) {
                     user.dateOfBirth = req.body.dateOfBirth ? new Date(req.body.dateOfBirth) : undefined
                 }
-                profileTheme = req?.body?.userPreferences?.themes?.profileTheme
-                if (profileTheme !== undefined) {
+                const submittedTheme = req.body?.userPreferences?.themes?.profileTheme
+                if (submittedTheme !== undefined) {
+                    profileTheme = numericProfileTheme(submittedTheme)
+                    if (!profileTheme) return res.status(400).json({message: 'Invalid theme hue or chroma. Reopen Settings and try again.'})
                     user.set('userPreferences.themes.profileTheme', profileTheme)
                     user.markModified('userPreferences')
                 }
@@ -116,7 +130,13 @@ router.put('/:id', authenticateToken, async (req, res) => {
                 }
                 user.userProfile.bio = req?.body?.bio ?? user.userProfile.bio
                 if(req?.body?.addFavorite) {
-                    const add = normalizeFavoriteMedia(req?.body?.addFavorite)
+                    let favorite = req.body.addFavorite
+                    const game = await require('../../services/gameCatalog').resolveGamePayload(favorite)
+                    if (game) {
+                        const detail = await require('../../services/gameCatalog').gameDetail(game._id, {refresh: false})
+                        favorite = {id: detail.id, catalogEntityId: detail.id, mediaType: 'GAME', source: 'OMNILIST', entityRef: detail.entityRef, title: detail.title, coverImage: {large: ''}}
+                    }
+                    const add = normalizeFavoriteMedia(favorite)
                     user.userProfile.favorites.mediaFavorites = user.userProfile.favorites.mediaFavorites ?? []
                     user.userProfile.favorites.animeFavorites = user.userProfile.favorites.animeFavorites ?? []
                     const mediaFavorites = user?.userProfile?.favorites?.mediaFavorites ?? []
@@ -162,10 +182,10 @@ router.put('/:id', authenticateToken, async (req, res) => {
             }
 
             // Admin / Mod changes
-            if(req?.user?.user?.role === 'ADMIN') {
+            if(role === 'ADMIN') {
                 user.role = req?.body?.role ?? user.role
             }
-            if(req?.user?.user?.role === 'ADMIN' || req?.user?.user?.role === 'MOD') {
+            if(isModerator(role)) {
                 user.status = req?.body?.status ?? user.status
             }
 
@@ -185,12 +205,12 @@ router.put('/:id', authenticateToken, async (req, res) => {
             }
 
             const updatedUser = await UserModel.findById(user._id)
-            return res.status(200).send(updatedUser ?? user)
+            return res.status(200).send(owner ? ownerAccount(updatedUser ?? user) : moderationAccount(updatedUser ?? user, role === 'ADMIN'))
         } else {
             return res.sendStatus(400)
         }
     }
-
+    return res.sendStatus(400)
 })
 
 module.exports = router

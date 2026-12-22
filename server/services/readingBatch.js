@@ -1,0 +1,235 @@
+const {createHash, randomUUID} = require('node:crypto')
+const Batch = require('../models/readingBatch')
+const Candidate = Batch.Candidate
+const {ApiError} = require('../utils/companionInput')
+
+const leaseMs = 120_000
+const providerEligibleRows = 3
+const localScanLimit = 30
+const chunkBudgetMs = 10_000
+const pageSize = 50
+const retryable = new Set(['reading_resolution_changed', 'concurrent_change'])
+const missing = () => new ApiError(404, 'not_found', 'Reading batch or source not found')
+const invalidChoice = () => new ApiError(409, 'reading_choice_changed', 'Read the current choices before reviewing this source.')
+
+function action(row, now) {
+    const {outcome, retryAt} = row
+    if (!outcome) return 'process'
+    if (outcome.state === 'review') return outcome.choicesComplete ? 'choose-edition' :
+        outcome.reason === 'duplicate-tracking' ? 'reconcile-tracking' : 'review-evidence'
+    if (outcome.state !== 'deferred') return undefined
+    if (outcome.reason === 'providers-disabled') return 'configure-providers'
+    if (outcome.reason === 'authentication_required') return 'authenticate-provider'
+    if (outcome.reason === 'blocked') return 'check-provider-access'
+    return +retryAt > now ? 'wait-until-retry' : 'process'
+}
+
+function receipt(batch, offset = 0, now = Date.now()) {
+    const counts = {queued:0, deferred:0, linked:0, tentative:0, review:0}
+    let retryAt = Infinity
+    const outcomes = batch.rows.map(row => {
+        const outcome = row.outcome ?? {state:'queued', ...(batch.savedWorkRevision && {resolution:'not-searched'})}
+        counts[outcome.state]++
+        if (row.retryAt) retryAt = Math.min(retryAt, +row.retryAt)
+        const nextAction = batch.savedWorkRevision && action(row, now)
+        return {sourceKey:row.capture.sourceKey, ...outcome, ...(nextAction && {nextAction}), ...(row.retryAt && {retryAt:row.retryAt})}
+    })
+    const remaining = counts.queued + counts.deferred
+    const state = !remaining ? 'complete' : +batch.lease?.until > now ? 'processing'
+        : counts.queued === batch.rows.length ? 'staged' : 'pending'
+    const next = offset + pageSize
+    return {batchId:String(batch._id), state, total:batch.rows.length, remaining, counts,
+        ...(batch.savedWorkRevision && remaining && {requiresClient:true}),
+        outcomes:outcomes.slice(offset, next), ...(next < outcomes.length && {nextOffset:next}),
+        ...(!counts.queued && retryAt > now && Number.isFinite(retryAt) && {retryAt:new Date(retryAt)})}
+}
+
+async function status(owner, batchId, offset) {
+    const batch = await Batch.findOne({_id:batchId, owner})
+        .select('lease savedWorkRevision rows.capture.sourceKey rows.outcome rows.retryAt').lean()
+    if (!batch) throw missing()
+    return receipt(batch, offset)
+}
+
+async function stage(owner, key, input) {
+    const digest = createHash('sha256').update(JSON.stringify(input)).digest('hex')
+    const selector = {owner, key}
+    try {
+        const now = new Date()
+        await Batch.updateOne(selector, {$setOnInsert:{digest, allowProviders:input.allowProviders, savedWorkRevision:input.savedWorkRevision, createdAt:now, updatedAt:now,
+            rows:input.captures.map(capture => ({capture}))}}, {upsert:true, timestamps:false, writeConcern:{w:'majority'}})
+    } catch (error) {
+        if (error.code !== 11000) throw error
+    }
+    const batch = await Batch.findOne(selector).select('digest lease savedWorkRevision rows.capture.sourceKey rows.outcome rows.retryAt').lean()
+    if (batch.digest !== digest) throw new ApiError(409, 'idempotency_conflict', 'Idempotency key was used for a different reading batch.')
+    return receipt(batch)
+}
+
+async function readSource(owner, batchId, sourceKey) {
+    const filter = {'capture.sourceKey':sourceKey}
+    const batch = await Batch.findOne({_id:batchId, owner, rows:{$elemMatch:filter}},
+        {rows:{$elemMatch:filter},savedWorkRevision:1}).lean()
+    const row = batch?.rows[0]
+    if (!row) throw missing()
+    const full = batch.savedWorkRevision && row.outcome?.state === 'review' ?
+        await Candidate.find({owner,batchId,sourceKey}).select('choiceId selection.item.identity').lean() : []
+    const nextAction = batch.savedWorkRevision && action(row,Date.now())
+    return {capture:row.capture, outcome:{...(row.outcome ?? {state:'queued', ...(batch.savedWorkRevision && {resolution:'not-searched'})}),
+        ...(nextAction && {nextAction})},
+        ...(row.retryAt && {retryAt:row.retryAt}),
+        ...(full.length && {connectorChoices:full.flatMap(({choiceId,selection}) => selection?.item?.identity ?
+            [{choiceId,identity:selection.item.identity}] : [])})}
+}
+
+async function claim(owner, batchId, token, extra = {}) {
+    const now = new Date()
+    return Batch.findOneAndUpdate({_id:batchId, owner, ...extra,
+        $or:[{'lease.until':{$exists:false}}, {'lease.until':{$lte:now}}]},
+    {$set:{lease:{token, until:new Date(+now + leaseMs)}}}, {new:true, writeConcern:{w:'majority'}}).lean()
+}
+
+function release(batch, token) {
+    return Batch.updateOne({_id:batch._id, 'lease.token':token}, {$unset:{lease:1}})
+}
+
+async function checkpoint(batch, token, index, {outcome, choices, retryAt, selectedChoice}, session) {
+    const path = 'rows.' + index + '.'
+    const update = {$set:{[path + 'outcome']:outcome}, $unset:{}, $inc:{[path + 'attempts']:1}}
+    if (selectedChoice) update.$set[path + 'reviewedMediaId'] = batch.rows[index].outcome.mediaId
+    const pointers = choices?.map(({choiceId}) => ({choiceId}))
+    for (const [field, value] of Object.entries({choices:pointers, retryAt, selectedChoice})) {
+        if (value === undefined) update.$unset[path + field] = 1
+        else update.$set[path + field] = value
+    }
+    // The worker skips a finished review row. A verified choice can commit
+    // atomically with its binding without taking the worker's batch lease.
+    const review = selectedChoice && batch.savedWorkRevision === 1 && session
+    const row = batch.rows[index]
+    const guard = review ? {
+        savedWorkRevision:1,
+        [path+'capture.sourceKey']:row.capture.sourceKey,
+        [path+'outcome.state']:'review',
+        [path+'outcome.evidenceRevision']:row.outcome.evidenceRevision,
+        [path+'outcome.saved.trackingRevision']:row.outcome.saved.trackingRevision,
+        [path+'outcome.saved.mediaRevision']:row.outcome.saved.mediaRevision,
+        [path+'choices.choiceId']:selectedChoice,
+        [path+'selectedChoice']:{$exists:false},
+        [path+'retryAt']:{$exists:false},
+    } : {'lease.token':token, 'lease.until':{$gt:new Date()}}
+    const result = await Batch.updateOne({_id:batch._id, owner:batch.owner, ...guard},
+        update, session ? {session} : {writeConcern:{w:'majority'}})
+    if (!result.matchedCount && review) throw invalidChoice()
+    if (!result.matchedCount) throw new ApiError(409, 'reading_batch_lease_lost', 'Resume the batch to continue processing.')
+    if (choices?.length) {
+        const filter = {owner:batch.owner,batchId:batch._id,sourceKey:batch.rows[index].capture.sourceKey}
+        await Candidate.deleteMany(filter,{session})
+        await Candidate.insertMany(choices.map(selection => ({...filter,choiceId:selection.choiceId,selection})),{session})
+    }
+}
+
+function retry(decision) {
+    const seconds = Number.isFinite(decision.retryAfter) ? Math.max(1, decision.retryAfter) : 30
+    return {outcome:{state:'deferred', reason:decision.reason ?? 'provider-unavailable'},
+        retryAt:new Date(Date.now() + seconds * 1000)}
+}
+
+function createReadingBatchService({decide, persist}) {
+    async function process(owner, device, batchId) {
+        const token = randomUUID()
+        const now = new Date()
+        const batch = await claim(owner, batchId, token, {rows:{$elemMatch:{$or:[
+            {outcome:{$exists:false}}, {retryAt:{$lte:now}},
+        ]}}})
+        if (!batch) return status(owner, batchId)
+        try {
+            const deadline = Date.now() + chunkBudgetMs
+            let examined = 0
+            for (const [index, row] of batch.rows.entries()) {
+                if (row.outcome && !(+row.retryAt <= +now)) continue
+                if (examined >= localScanLimit || (examined && Date.now() >= deadline)) break
+                // Keep the original provider-eligible prefix. Later rows may
+                // advance only when the Website can resolve them without search.
+                const localOnly = examined >= providerEligibleRows
+                examined++
+                // A 120 s lease already covers a 10 s chunk. Both lookup and final
+                // checkpoints test the token and expiration before committing.
+                if (Date.now() + chunkBudgetMs >= +batch.lease.until) break
+                const save = (result, session) => checkpoint(batch, token, index, result, session)
+                const {capture} = row
+                try {
+                    const decision = await decide(owner, capture, batch.allowProviders, {localOnly, lookup:row.lookup,
+                        checkpoint:async lookup => {
+                            const update = await Batch.updateOne({_id:batch._id,'lease.token':token,'lease.until':{$gt:new Date()}},
+                                {$set:{['rows.' + index + '.lookup']:lookup}}, {writeConcern:{w:'majority'}})
+                            if (!update.matchedCount) throw new ApiError(409,'reading_batch_lease_lost','Resume the batch.')
+                        }})
+                    if (decision.state === 'needs-provider') continue
+                    if (decision.state === 'deferred' && !batch.savedWorkRevision) await save(retry(decision))
+                    else if (decision.state === 'deferred' && row.outcome?.state === 'deferred' &&
+                        row.outcome.saved && decision.reason === row.outcome.reason && decision.provider === row.outcome.lookupProvider) {
+                        // The observations and binding already committed. Retain the
+                        // original revisions so a later retry cannot absorb owner edits.
+                        await save({outcome:row.outcome,retryAt:retry(decision).retryAt})
+                    }
+                    else await persist({owner, device, batchId, capture, decision, save,savedWorkRevision:batch.savedWorkRevision,
+                        deferredBinding:row.outcome?.state === 'deferred' ? row.outcome.saved : undefined,
+                        evidenceRevision:(row.attempts ?? 0) + 1,
+                        ...(decision.state === 'deferred' && {retryAt:retry(decision).retryAt})})
+                } catch (error) {
+                    if (!retryable.has(error.code)) throw error
+                    const pending = retry({reason:'concurrent-change', retryAfter:1})
+                    if (batch.savedWorkRevision) {
+                        pending.outcome.resolution = 'retryable'
+                        if (row.outcome?.saved) pending.outcome.saved = row.outcome.saved
+                    }
+                    await save(pending)
+                }
+            }
+        } finally {
+            await release(batch, token)
+        }
+        return status(owner, batchId)
+    }
+
+    async function review(owner, device, batchId, sourceKey, choiceId, revisions, websiteWorkId) {
+        const token = randomUUID()
+        const revised = await Batch.findOne({_id:batchId, owner, savedWorkRevision:1})
+            .select('owner savedWorkRevision rows.capture rows.outcome rows.choices rows.selectedChoice rows.reviewedMediaId').lean()
+        const batch = revised ?? await claim(owner, batchId, token)
+        if (!batch) {
+            await readSource(owner, batchId, sourceKey)
+            throw new ApiError(409, 'reading_batch_busy', 'The batch is in use. Retry the review.')
+        }
+        try {
+            const index = batch.rows.findIndex(row => row.capture.sourceKey === sourceKey)
+            const row = batch.rows[index]
+            if (!row) throw missing()
+            const originalMediaId = row.reviewedMediaId ?? row.outcome?.mediaId
+            if (websiteWorkId && (!batch.savedWorkRevision || originalMediaId !== websiteWorkId)) throw missing()
+            if (row.selectedChoice === choiceId) return row.outcome
+            const keep = choiceId === 'keep-private'
+            const pointer = row.choices?.find(choice => choice.choiceId === choiceId)
+            const selection = pointer?.source ? pointer : pointer &&
+                (await Candidate.findOne({owner,batchId,sourceKey,choiceId}).select('selection').lean())?.selection
+            if (row.outcome?.state !== 'review' || (!keep && !selection)) throw invalidChoice()
+            if (batch.savedWorkRevision && (keep || !row.outcome.choicesComplete ||
+                revisions?.mediaRevision !== row.outcome.saved.mediaRevision ||
+                (!websiteWorkId && revisions?.trackingRevision !== row.outcome.saved.trackingRevision) ||
+                revisions?.baseEvidenceRevision !== row.outcome.evidenceRevision)) throw invalidChoice()
+            // The Website reads the current binding alongside the original choices.
+            // Compare that revision inside the transaction, including after progress edits.
+            const previous = websiteWorkId ? {...row.outcome, saved:{...row.outcome.saved,
+                trackingRevision:revisions.trackingRevision}} : row.outcome
+            return await persist({owner, device, batchId, capture:row.capture, previous,savedWorkRevision:batch.savedWorkRevision,
+                decision:keep ? {state:'keep'} : {state:'select', selection}, save:async (result, session) => {
+                    await checkpoint(batch, token, index, {...result, selectedChoice:choiceId}, session)
+                }})
+        } finally {
+            if (!revised) await release(batch, token)
+        }
+    }
+    return {stage, status, readSource, process, review}
+}
+
+module.exports = {createReadingBatchService}

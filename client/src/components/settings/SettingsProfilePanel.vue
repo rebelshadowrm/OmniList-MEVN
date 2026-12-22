@@ -2,7 +2,7 @@
   <section>
     <div class="section-heading">
       <h2>Profile</h2>
-      <button class="save-btn" @click="$emit('save')">
+      <button class="settings-action" type="button" @click="$emit('save')">
         <i class="fas fa-save"></i>
         Save
       </button>
@@ -165,19 +165,6 @@ textarea {
   min-height: 7rem;
 }
 
-.save-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: .45rem;
-  border: 1px solid var(--clr-border);
-  border-radius: var(--radius-sm);
-  padding: .35rem .75rem;
-  color: var(--clr-btn);
-  background: var(--clr-btn-bg);
-  font-weight: 700;
-  cursor: pointer;
-}
 
 .image-row {
   display: grid;

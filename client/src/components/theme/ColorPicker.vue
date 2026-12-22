@@ -2,7 +2,7 @@
   <section class="theme-settings">
     <div class="section-heading">
       <h2>Theme</h2>
-      <button class="save-btn" type="button" @click="saveTheme">
+      <button class="settings-action" type="button" @click="saveTheme">
         <i class="fas fa-save"></i>
         Save
       </button>
@@ -36,7 +36,7 @@
       <select
           id="palette-mode"
           v-model="paletteMode"
-          @change="applyBasicColor">
+          @change="applyColors">
         <option
             v-for="option in paletteOptions"
             :key="option.key"
@@ -135,23 +135,13 @@
 </template>
 
 <script>
+import {DEFAULT_THEME} from "../../config/homePreferences"
 import useTheme from "../../composables/theme.js"
 import useUser from "../../composables/user"
 import UserService from "../../services/UserService";
 
-const DEFAULTS = {
-  mode: 'basic',
-  paletteMode: 'original',
-  primaryColor: '#009e90',
-  secondaryColor: '',
-  accentColor: ''
-}
-
 const BASIC_CHROMA = .13
-const THEME_LIGHTNESS = 62
-const DEFAULT_PRIMARY_HUE = 185
-const DEFAULT_SECONDARY_HUE = 275
-const DEFAULT_ACCENT_HUE = 95
+const DEFAULT_COLOR = DEFAULT_THEME.colorControls.primaryColor
 
 const COLOR_OPTIONS = [
   {key: 'primaryColor', label: 'Primary', css: 'primary'},
@@ -180,14 +170,14 @@ export default {
       mode: 'basic',
       paletteMode: 'original',
       activeColor: 'primaryColor',
-      basicHue: DEFAULT_PRIMARY_HUE,
+      basicHue: DEFAULT_COLOR.hue,
       colorOptions: COLOR_OPTIONS,
       paletteOptions: PALETTE_OPTIONS,
-      colors: {...DEFAULTS},
+      enabledColors: ['primaryColor'],
       controls: {
-        primaryColor: {hue: DEFAULT_PRIMARY_HUE, chroma: BASIC_CHROMA},
-        secondaryColor: {hue: DEFAULT_SECONDARY_HUE, chroma: BASIC_CHROMA},
-        accentColor: {hue: DEFAULT_ACCENT_HUE, chroma: BASIC_CHROMA},
+        primaryColor: {...DEFAULT_COLOR},
+        secondaryColor: {...DEFAULT_COLOR},
+        accentColor: {...DEFAULT_COLOR},
       },
       userState: null,
       message: ''
@@ -209,7 +199,7 @@ export default {
     basicPreviewStyle() {
       return {
         '--preview-hue': `${this.basicHue}deg`,
-        '--preview-chroma': BASIC_CHROMA,
+        '--preview-chroma': this.controls.primaryColor.chroma,
       }
     },
   },
@@ -235,105 +225,51 @@ export default {
       return null
     },
     loadColors() {
-      const {getLocalColors, HexToOKLCH} = useTheme()
+      const {getLocalColors, normalizeTheme} = useTheme()
       const userState = this.userState?.value ?? this.userState
       const user = this.user ?? userState?.user
-      const userColors = user?.userPreferences?.themes?.profileTheme
-      const localColors = getLocalColors()
-      this.paletteMode = userColors?.paletteMode ?? localColors?.paletteMode ?? DEFAULTS.paletteMode
-      this.colors = {
-        primaryColor: userColors?.primaryColor ?? localColors?.primaryColor ?? DEFAULTS.primaryColor,
-        secondaryColor: userColors?.secondaryColor ?? localColors?.secondaryColor ?? DEFAULTS.secondaryColor,
-        accentColor: userColors?.accentColor ?? localColors?.accentColor ?? DEFAULTS.accentColor,
+      const theme = normalizeTheme(user?.userPreferences?.themes?.profileTheme, getLocalColors())
+      this.paletteMode = theme.paletteMode
+      this.mode = theme.mode
+      this.enabledColors = Object.keys(theme.colorControls)
+      for (const {key} of this.colorOptions) {
+        this.controls[key] = {...(theme.colorControls[key] ?? DEFAULT_COLOR)}
       }
-
-      this.colorOptions.forEach(({key}) => {
-        const color = this.colors[key] || DEFAULTS[key] || DEFAULTS.primaryColor
-        const oklch = HexToOKLCH(color)
-        this.controls[key] = {
-          hue: oklch.hue,
-          chroma: oklch.chroma,
-        }
-      })
       this.basicHue = this.controls.primaryColor.hue
-      this.mode = (userColors?.mode ?? localColors?.mode) === 'advanced' ? 'advanced' : 'basic'
-      if (this.mode === 'basic') {
-        this.applyBasicColor()
-      } else {
-        this.applyAllColors()
-      }
+      this.applyColors()
     },
     setMode(mode) {
+      if (this.mode === mode) return
       this.mode = mode
       if (mode === 'basic') {
+        this.basicHue = this.controls.primaryColor.hue
         this.applyBasicColor()
       } else {
-        this.applyAllColors()
+        this.applyColors()
       }
       this.message = ''
+    },
+    themeValues() {
+      const colorControls = {}
+      for (const {key} of this.colorOptions) {
+        if (this.enabledColors.includes(key)) colorControls[key] = {...this.controls[key]}
+      }
+      return {mode: this.mode, paletteMode: this.paletteMode, colorControls}
+    },
+    applyColors() {
+      useTheme().applyTheme(this.themeValues())
     },
     applyBasicColor() {
-      const {setTheme, setPrimaryColor, setAutoPalette, OKLCHToHex, unsetThemeColor} = useTheme()
-      const color = {
-        hue: this.basicHue,
-        chroma: BASIC_CHROMA,
-      }
-      const primaryColor = OKLCHToHex(THEME_LIGHTNESS, color.chroma, color.hue)
-
-      this.colors = {
-        primaryColor,
-        secondaryColor: '',
-        accentColor: '',
-      }
-      this.controls.primaryColor = color
-
-      unsetThemeColor('secondaryColor')
-      unsetThemeColor('accentColor')
-      setAutoPalette(this.paletteMode)
-      setPrimaryColor(color)
-      setTheme({
-        mode: this.mode,
-        paletteMode: this.paletteMode,
-        ...this.colors,
-      })
-    },
-    applyColor(key) {
-      const {setTheme, setPrimaryColor, setSecondaryColor, setAccentColor, unsetThemeColor} = useTheme()
-      const value = this.colors[key]
-      const color = this.controls[key]
-
-      if (!value && key !== 'primaryColor') {
-        unsetThemeColor(key)
-        setTheme({
-          mode: this.mode,
-          paletteMode: this.paletteMode,
-          [key]: '',
-        })
-        return
-      }
-
-      if (key === 'primaryColor') setPrimaryColor(color)
-      if (key === 'secondaryColor') setSecondaryColor(color)
-      if (key === 'accentColor') setAccentColor(color)
-      setTheme({
-        mode: this.mode,
-        paletteMode: this.paletteMode,
-        [key]: value,
-      })
-    },
-    applyAllColors() {
-      this.colorOptions.forEach(({key}) => this.applyColor(key))
+      this.controls.primaryColor = {hue: this.basicHue, chroma: BASIC_CHROMA}
+      this.enabledColors = ['primaryColor']
+      this.applyColors()
     },
     applyActiveColor() {
-      const {OKLCHToHex} = useTheme()
-      this.colors[this.activeColor] = OKLCHToHex(
-          THEME_LIGHTNESS,
-          this.activeControls.chroma,
-          this.activeControls.hue
-      )
-      this.applyColor(this.activeColor)
+      if (this.isUnset(this.activeColor)) this.enabledColors.push(this.activeColor)
+      this.applyColors()
       this.message = ''
     },
+
     swatchStyle(key) {
       if (this.isUnset(key)) return {}
 
@@ -344,24 +280,18 @@ export default {
       }
     },
     isUnset(key) {
-      return key !== 'primaryColor' && !this.colors[key]
+      return !this.enabledColors.includes(key)
     },
     resetActive() {
-      const {HexToOKLCH} = useTheme()
-      this.colors[this.activeColor] = DEFAULTS[this.activeColor] || DEFAULTS.primaryColor
-      const oklch = HexToOKLCH(this.colors[this.activeColor] || DEFAULTS.primaryColor)
-      this.controls[this.activeColor] = {
-        hue: oklch.hue,
-        chroma: oklch.chroma,
-      }
-      this.applyColor(this.activeColor)
-      this.message = ''
+      this.controls[this.activeColor] = {...DEFAULT_COLOR}
+      this.applyActiveColor()
     },
     unsetActive() {
-      this.colors[this.activeColor] = ''
-      this.applyColor(this.activeColor)
+      this.enabledColors = this.enabledColors.filter(key => key !== this.activeColor)
+      this.applyColors()
       this.message = ''
     },
+
     async saveTheme() {
       this.message = 'Saving theme...'
       const user = await this.resolveUser()
@@ -373,13 +303,7 @@ export default {
       const data = {
         userPreferences: {
           themes: {
-            profileTheme: {
-              mode: this.mode,
-              paletteMode: this.paletteMode,
-              primaryColor: this.colors.primaryColor || DEFAULTS.primaryColor,
-              secondaryColor: this.mode === 'basic' ? '' : this.colors.secondaryColor,
-              accentColor: this.mode === 'basic' ? '' : this.colors.accentColor
-            }
+            profileTheme: this.themeValues()
           }
         }
       }
@@ -565,7 +489,7 @@ select {
   gap: .75rem;
 }
 
-button {
+button:not(.settings-action) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -575,21 +499,13 @@ button {
   cursor: pointer;
 }
 
-.save-btn {
-  padding: .35rem .75rem;
-  color: var(--clr-btn);
-  background: var(--clr-btn-bg);
-  font-weight: 700;
-}
-
 .ghost-btn {
   padding: .35rem .65rem;
   color: var(--clr-text);
   background: transparent;
 }
 
-.ghost-btn:hover,
-.save-btn:hover {
+.ghost-btn:hover {
   background-color: var(--clr-secondary-800-5);
 }
 

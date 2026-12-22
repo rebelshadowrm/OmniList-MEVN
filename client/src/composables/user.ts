@@ -38,18 +38,16 @@ function decodeTokenPayload(token: string | null): DecodedAccessToken | null {
 }
 
 function setupUserTheme(user: AppUser | null): void {
-  const { setTheme, applyTheme } = useTheme()
+  const { getLocalColors, applyTheme } = useTheme()
   const colors = (user?.userPreferences?.themes?.profileTheme ?? null) as ThemeColors | null
-  setTheme(colors)
-  applyTheme(colors)
+  applyTheme(colors, getLocalColors())
 }
 
 function setupLocalTheme(): void {
-  const { getLocalColors, setTheme, applyTheme } = useTheme()
+  const { getLocalColors, applyTheme } = useTheme()
   const colors = getLocalColors()
   if (!colors) return
 
-  setTheme(colors)
   applyTheme(colors)
 }
 

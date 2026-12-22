@@ -35,7 +35,16 @@ function anilistRequest({query, variables = {}}) {
                     const json = body ? JSON.parse(body) : {}
 
                     if (response.statusCode < 200 || response.statusCode >= 300 || json.errors?.length) {
-                        reject(new Error(json.errors?.map(error => error.message).join(', ') ?? response.statusMessage))
+                        const error = new Error(json.errors?.map(item => item.message).join(', ') ?? response.statusMessage)
+                        if (response.statusCode === 404 || json.errors?.some(item => item.status === 404)) {
+                            error.status = 404
+                            error.message = 'AniList entry not found.'
+                        }
+                        if (response.statusCode === 429) {
+                            error.status = 429
+                            error.message = 'AniList is rate limiting requests. Try again later.'
+                        }
+                        reject(error)
                         return
                     }
 
@@ -47,6 +56,7 @@ function anilistRequest({query, variables = {}}) {
         })
 
         req.on('error', reject)
+        req.setTimeout?.(15000, () => req.destroy(new Error('AniList request timed out.')))
         req.write(JSON.stringify({query, variables}))
         req.end()
     })
@@ -105,6 +115,7 @@ function normalizeSummary(media, mediaType) {
         bannerImage: media?.bannerImage ?? '',
         description: media?.description ?? '',
         genres: media?.genres ?? [],
+        requiresAgeGate: media.isAdult === true || (media.genres ?? []).includes('Hentai'),
         averageScore: media?.averageScore ?? null,
         popularity: media?.popularity ?? null,
         progressTotal: mediaType === 'MANGA' ? (media?.chapters ?? media?.volumes ?? 0) : (media?.episodes ?? 0),
@@ -136,8 +147,15 @@ function normalizeDetail(media, mediaType) {
         tags: media?.tags ?? [],
         externalLinks: media?.externalLinks ?? [],
         studios: media?.studios ?? {edges: []},
-        characters: media?.characters ?? {edges: []},
-        staff: media?.staff ?? {edges: []},
+        characters: {edges: (media.characters?.edges ?? []).filter(edge => edge?.node?.id).map(edge => ({
+            ...edge,
+            node: {...edge.node, profilePath: `/character/anilist/${edge.node.id}`},
+            voiceActors: (edge.voiceActors ?? []).filter(person => person?.id)
+                .map(person => ({...person, profilePath: `/person/anilist/${person.id}`})),
+        }))},
+        staff: {edges: (media.staff?.edges ?? []).filter(edge => edge?.node?.id).map(edge => ({
+            ...edge, node: {...edge.node, profilePath: `/person/anilist/${edge.node.id}`},
+        }))},
     }
 }
 
@@ -197,6 +215,12 @@ async function aniListDetail(mediaType, id) {
             characters {
               edges {
                 role
+                voiceActors {
+                  id
+                  languageV2
+                  name { userPreferred }
+                  image { medium }
+                }
                 node {
                   id
                   name {
@@ -301,6 +325,8 @@ function aniListGenres() {
 }
 
 module.exports = {
+    anilistRequest,
+    normalizeSummary,
     aniListDetail,
     aniListGenres,
     searchAniListMedia,

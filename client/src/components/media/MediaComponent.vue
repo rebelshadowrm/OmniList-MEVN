@@ -6,6 +6,7 @@
          @error="setFallbackImage($event, 'banner', mediaTitle)">
     <div class="text">
       <h1 class="title">{{ data?.title?.english ?? data?.title?.romaji }}</h1>
+      <MediaAttribution :media="data" />
       <div v-html="data?.description" class="description"></div>
     </div>
     <div class="card">
@@ -54,15 +55,17 @@
         <i class="fas fa-heart"></i>
       </div>
     </div>
-    <MediaPageNav @active="activeSection" class="nav"/>
+    <MediaPageNav :screen-credits="['MOVIE', 'TV'].includes(media.type)" @active="activeSection" class="nav"/>
     <div class="content">
       <MediaAside class="aside"
                   :infos="info"
       />
       <div class="main">
         <MediaCharacters v-if="section === 'overview' || section === 'characters'"
+                         :heading="['MOVIE', 'TV'].includes(media.type) ? 'Cast' : 'Characters'"
                          :section="section" :characters="data?.characters?.edges"/>
         <MediaStaff v-if="section === 'overview' || section === 'staff'"
+                    :heading="['MOVIE', 'TV'].includes(media.type) ? 'Crew' : 'Staff'"
                     :section="section" :staff="data?.staff?.edges"/>
         <MediaReviews v-if="section === 'overview' || section === 'reviews'"
                       :section="section"
@@ -93,6 +96,7 @@ import MediaAside from "./MediaAside.vue";
 import MediaCharacters from "./MediaCharacters.vue";
 import MediaReviews from "./MediaReviews.vue";
 import MediaStaff from "./MediaStaff.vue"
+import MediaAttribution from './MediaAttribution.vue'
 import MediaDiscussions from "./MediaDiscussions.vue";
 import useUser from "../../composables/user"
 import MediaListService from "../../services/MediaListService";
@@ -104,6 +108,7 @@ import {buildLibraryEntryPayload} from "../../utils/libraryPayload";
 export default {
   name: "MediaComponent",
   components: {
+    MediaAttribution,
     MediaDiscussions,
     MediaReviews,
     MediaCharacters,

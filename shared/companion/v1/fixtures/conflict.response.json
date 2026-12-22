@@ -1,0 +1,8 @@
+{
+  "code": "revision_conflict",
+  "message": "Resource has changed. Sync before retrying.",
+  "details": {
+    "resourceId": "5f0000000000000000000003",
+    "row": 0
+  }
+}

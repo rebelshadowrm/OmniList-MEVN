@@ -61,35 +61,30 @@ export const HOME_STYLE_PRESETS = [
   },
 ]
 
+export const DEFAULT_THEME = {
+  mode: 'basic',
+  paletteMode: 'original',
+  colorControls: {primaryColor: {hue: 184, chroma: .111}},
+}
+
 export const THEME_PRESETS = [
-  {
-    name: 'Default',
-    colors: {
-      mode: 'basic',
-      paletteMode: 'original',
-      primaryColor: '#009e90',
-      secondaryColor: '',
-      accentColor: '',
-    },
-  },
+  {name: 'Default', swatchLightness: 62.8, colors: DEFAULT_THEME},
   {
     name: 'Necrotic',
+    swatchLightness: 80.9,
     colors: {
       mode: 'basic',
       paletteMode: 'true',
-      primaryColor: '#a1ccb8',
-      secondaryColor: '',
-      accentColor: '',
+      colorControls: {primaryColor: {hue: 165, chroma: .053}},
     },
   },
   {
     name: 'Lumen',
+    swatchLightness: 75.4,
     colors: {
       mode: 'basic',
       paletteMode: 'triadic',
-      primaryColor: '#d6a82f',
-      secondaryColor: '',
-      accentColor: '',
+      colorControls: {primaryColor: {hue: 86, chroma: .14}},
     },
   },
 ]

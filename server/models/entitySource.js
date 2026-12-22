@@ -1,0 +1,21 @@
+const mongoose = require('mongoose')
+const schema = new mongoose.Schema({
+    entityId: {type: mongoose.Schema.Types.ObjectId, required: true, index: true},
+    source: {type: String, required: true, enum: ['VNDB', 'F95', 'STEAM', 'ITCHIO']},
+    externalId: {type: String, required: true},
+    url: {type: String, required: true},
+    relation: String,
+    linkedBy: mongoose.Schema.Types.ObjectId,
+    linkedAt: {type: Date, default: Date.now},
+    metadata: {type: mongoose.Schema.Types.Mixed, default: {}},
+    fetchedVia: String,
+    schemaVersion: Number,
+    changeToken: String,
+    lastAttemptAt: Date,
+    lastSuccessAt: Date,
+    freshUntil: Date,
+    upstreamCachedAt: Date,
+    error: {code: String, message: String, at: Date},
+}, {timestamps: true, collection: 'entitySources'})
+schema.index({source: 1, externalId: 1}, {unique: true})
+module.exports = mongoose.model('EntitySource', schema)

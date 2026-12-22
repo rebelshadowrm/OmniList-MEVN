@@ -164,7 +164,7 @@ export default {
     async addToList(data) {
       try {
         const res = await MediaListService.createMediaListItem(data)
-        if(res.status === 201) {
+        if(res.status === 201 || res.status === 200) {
           this.listItem = res.data
           this.added = true
         }

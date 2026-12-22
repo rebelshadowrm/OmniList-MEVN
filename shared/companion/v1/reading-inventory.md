@@ -1,0 +1,17 @@
+# Reading inventory
+
+The Browser can import reviewed source observations into the signed-in account. Authorized catalog editors still use the existing identity mutation. The local Browser pilot can also ask the Website to resolve public titles and use that decision when saving. A Browser import without a resolved edition stays on an owner-only provisional title.
+
+`POST /api/companion/v1/reading-inventory/resolve` requires an active Browser device and the loopback reading pilot. Send `sourceKey`, a public `title`, up to four public `aliases`, optional comic `kind` and up to eight public `creators`. `mixedScope` can flag conflicting edition metadata. `allowProviders` permits a connector lookup on a shared catalog miss. The Website sends one public series title per connector query. Reader URLs, source patterns, account identifiers and progress stay out of that query.
+
+The Website returns `single`, `review`, `private` or `miss`. A single match includes a short-lived `resolution` bound to the account, Browser device and source key. Confirming the inventory save rechecks the shared catalog and either reuses its page or creates a minimal attributed page using only the server connector record. Conflicts and misses can be saved privately. Resolve previews never write a public page.
+
+`POST /api/companion/v1/reading-inventory` requires an active OmniList Browser bearer, an `Idempotency-Key` header, and an explicitly reviewed `{ "confirmed": true, "rows": [...] }` body. The maximum is 50 distinct source rows per request. A row contains `sourceKey` (64 lowercase hexadecimal characters), `title`, HTTPS `origin`, `series`, optional `pattern`, optional `mediaId` or `resolution`, optional `resumeChapter`, and one or more `observations`. An observation contains the original `url`, optional host-only `alternateUrl`, optional `chapter`, `episodeId` and `displayChapter`, and an `availability` value. The availability values are `exact-verified`, `replacement-review`, `definite-missing`, `inaccessible` and `unchecked`. A matching sitemap may support `replacement-review`. It does not establish chapter availability.
+
+The URL, source fields and progress observations are account recovery data. They are excluded from the public edition, ordinary sync and ordinary export. The receipt contains only identifiers, revisions and skip results. Repeating an identical source capture under a new request key returns the same tracking ID with `skipped: true`. A changed capture requires review. An existing list entry retains its status, rating and progress. A new entry starts at Plan to Read. It can carry a reviewed resume chapter from the submitted observations. The import never infers a completed chapter.
+
+`GET /api/companion/v1/reading-inventory/:trackingId` returns `{ "rows": [...] }` for the current Browser device and owner. Share or show those URLs only inside the owner’s signed-in Browser workflow, and label unchecked alternatives before navigation. A missing or foreign tracking ID gives no private data.
+
+The ordinary Website reading page is `/reading/:mediaId`. It displays the public catalog record and attributed edition references. It does not use the recovery endpoint.
+
+When later evidence verifies a private title’s edition, use the existing revision-checked tracking mutation to link its tracking ID to the canonical media ID. The recovery observations stay attached to that tracking ID. If the account already tracks the target, the mutation reports a duplicate for explicit review.

@@ -4,7 +4,7 @@
     <template #head>
       <tr>
         <OmniTh class="table-username-head" sortKey="userName" defaultSort="desc">Username</OmniTh>
-        <OmniTh class="table-email-head" sortKey="email">Email</OmniTh>
+        <OmniTh v-if="currentUser?.user?.role === 'ADMIN'" class="table-email-head" sortKey="email">Email</OmniTh>
         <OmniTh class="table-updated-head" :customSort="dateSort">Updated</OmniTh>
         <OmniTh class="table-role-head" sortKey="role">Role</OmniTh>
         <OmniTh class="table-status-head" sortKey="status">Status</OmniTh>
@@ -17,7 +17,7 @@
             {{ row?.userName }}
           </router-link>
         </td>
-        <td class="table-email-row">{{ row?.email }}</td>
+        <td v-if="currentUser?.user?.role === 'ADMIN'" class="table-email-row">{{ row?.email }}</td>
         <td class="table-updated-row">{{ row?.updatedAt.toLocaleDateString() }}</td>
         <td class="table-role-row">
           <select @change="updateRole"

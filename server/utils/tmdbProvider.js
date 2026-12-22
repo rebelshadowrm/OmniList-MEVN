@@ -154,7 +154,12 @@ function tmdbRequest(path, params = {}) {
                     const json = body ? JSON.parse(body) : {}
 
                     if (response.statusCode < 200 || response.statusCode >= 300) {
-                        reject(new Error(json.status_message ?? response.statusMessage))
+                        const error = new Error(json.status_message ?? response.statusMessage)
+                        if (response.statusCode === 404) {
+                            error.status = 404
+                            error.message = 'TMDB entry not found.'
+                        }
+                        reject(error)
                         return
                     }
 
@@ -413,6 +418,7 @@ function normalizeTmdbSummary(item, mediaType, genres = new Map()) {
         id: item.id,
         mediaType,
         source: 'TMDB',
+        requiresAgeGate: item.adult === true,
         title: {
             english: config.title(item),
             romaji: config.originalTitle(item),
@@ -440,6 +446,7 @@ function normalizePerson(person, role) {
         role,
         node: {
             id: person.id,
+            profilePath: `/person/tmdb/${person.id}`,
             name: {
                 userPreferred: person.name,
             },
@@ -493,6 +500,7 @@ function normalizeTmdbDetail(item, mediaType) {
         id: item.id,
         mediaType,
         source: 'TMDB',
+        requiresAgeGate: item.adult === true,
         title: {
             english: config.title(item),
             romaji: config.originalTitle(item),
@@ -544,7 +552,12 @@ function normalizeTmdbDetail(item, mediaType) {
             })),
         },
         characters: {
-            edges: (credits.cast ?? []).slice(0, 30).map(person => normalizePerson(person, person.character)),
+            edges: (credits.cast ?? []).slice(0, 30).map(person => ({
+                ...normalizePerson(person, person.character),
+                creditId: person.credit_id,
+                characterPath: person.credit_id
+                    ? `/character/tmdb/${mediaType.toLowerCase()}/${item.id}/${person.credit_id}` : null,
+            })),
         },
         staff: {
             edges: (credits.crew ?? [])
@@ -681,6 +694,8 @@ async function tvDetail(id) {
 }
 
 module.exports = {
+    tmdbRequest,
+    normalizeTmdbSummary,
     searchMovies,
     movieGenres,
     movieDetail,

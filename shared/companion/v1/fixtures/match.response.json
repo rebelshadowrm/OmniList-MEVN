@@ -1,0 +1,37 @@
+{
+  "outcome": "candidates",
+  "matches": [
+    {
+      "id": "5f0000000000000000000001",
+      "kind": "MANHWA",
+      "title": "The Moon Garden",
+      "aliases": [
+        {
+          "title": "달의 정원",
+          "language": "ko"
+        },
+        {
+          "title": "Le jardin de lune",
+          "language": "fr"
+        }
+      ],
+      "externalRefs": [],
+      "provisional": true,
+      "revision": 2,
+      "classifications": [],
+      "publication": {
+        "status": "season_break",
+        "seasonBreaks": [
+          {
+            "startDate": "2026-08-01",
+            "endDate": null,
+            "afterChapter": "23.5"
+          }
+        ],
+        "hiatuses": [],
+        "officialSources": []
+      }
+    }
+  ],
+  "truncated": false
+}

@@ -1,0 +1,16 @@
+/* The private Website can open entirely offline. Preserve the controls on
+   older pages without loading a third-party script in the account session. */
+i:is(.fa,.fas,.far)::before { font: normal 1em/1 "Segoe UI Symbol", sans-serif; }
+.fa-arrow-right::before { content: "→"; }
+.fa-calendar-alt::before { content: "▦"; }
+.fa-chevron-down::before { content: "⌄"; }
+.fa-chevron-left::before { content: "‹"; }
+.fa-chevron-right::before { content: "›"; }
+.fa-edit::before { content: "✎"; }
+.fa-ellipsis-v::before { content: "⋮"; }
+.fa-heart::before { content: "♥"; }
+.fa-plus::before { content: "+"; }
+.fa-save::before { content: "✓"; }
+.fa-times::before { content: "×"; }
+.fa-trash-o::before { content: "🗑︎"; }
+.fa-undo::before { content: "↶"; }
