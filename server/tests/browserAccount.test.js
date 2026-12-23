@@ -199,6 +199,42 @@ test('the owner list retains private manual works and refuses sources rebound to
     assert.equal(await ReadingRecovery.countDocuments(),2)
 }))
 
+test('series-only imports keep owner edits, then accept only the first real chapter on that same source',()=>withSite(async ({send,account})=>{
+    const me=await account('series-reader')
+    const [existing]=await seedReading(me.owner,[{title:'Paper Lanterns',status:'reading',rating:8,progress:10}])
+    const stage=async (item,match)=>{
+        const request={...payload(item),...(match&&{expected:[expected(match)]})}
+        const receipt=await send(batches,me.browser,request,202,randomUUID())
+        return (await send(batches+'/'+receipt.batchId+'/process',me.browser,{})).outcomes[0]
+    }
+    const preview=async item=>(await send(batches+'/preview',me.browser,payload(item))).rows[0]
+    const series={sourceKey:hash('lanterns'),title:'Paper Lanterns',status:'planning',source:{series:'lanterns',resumeUrl:root}}
+    const start=await stage(series)
+    assert.equal(start.trackingId,existing.trackingId)
+    assert.equal(start.saved.tracking.resumeChapter??null,null)
+    assert.equal((await preview(series)).state,'held')
+    assert.equal((await preview({...capture(),source:{series:'another',resumeUrl:'https://mangak.io/another/chapter-12'}})).state,'held')
+    const ready=await preview(capture())
+    assert.equal(ready.state,'ready')
+    const chapter=await stage(capture(),ready)
+    assert.equal(chapter.trackingId,existing.trackingId)
+    assert.equal(chapter.saved.tracking.resumeChapter,'12')
+    assert.equal(chapter.saved.tracking.rating,8)
+    assert.equal(chapter.saved.tracking.progress,10)
+    assert.equal(chapter.saved.tracking.status,'reading')
+    const later=await stage(capture('18'),await preview(capture('18')))
+    assert.equal(later.saved.tracking.resumeChapter,'12')
+    const shelf=await send(library,me.browser)
+    assert.equal(shelf.rows.length,1)
+    assert.equal(shelf.rows[0].sources[0].url,root+'/chapter-12')
+    assert.ok(shelf.rows[0].sources[0].positions.some(p=>p.url===root+'/chapter-18'))
+    const tagged='https://mangak.io/titles/ABcd1234-paper-kite/Gx4hYz21-chapter-9'
+    assert.ok(positionMatches(tagged,'9',{series:'ABcd1234-paper-kite'}))
+    assert.ok(positionMatches(tagged,'Gx4hYz21-chapter-9',{series:'ABcd1234-paper-kite'}))
+    assert.ok(!positionMatches(tagged,'9',{series:'abcd1234-paper-kite'}))
+    assert.ok(!positionMatches(tagged.split('/Gx')[0],'9'))
+}))
+
 test('confident-only saves do not silently create intake pages when the catalog changes',async()=>withSite(async ({send,account})=>{
     const me=await account('match-reader')
     const title='Paper Lanterns'

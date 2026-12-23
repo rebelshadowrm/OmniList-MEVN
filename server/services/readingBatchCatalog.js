@@ -71,13 +71,23 @@ async function boundMedia(owner, trackingId) {
 
 function validPosition(capture, stored) {
     const {source,progress}=capture
-    if (!positionMatches(source.resumeUrl,progress.resumeChapter,source)) return false
+    if (!positionMatches(source.resumeUrl,progress?.resumeChapter,source)) return false
     if (!stored) return true
     const prior=stored.capture
     if (catalogUrl(prior.resumeUrl) || catalogUrl(prior.origin)) return false
     if (prior.resumeUrl===source.resumeUrl) return true
     const series=prior.series??readerRoute(readerUrl(prior.resumeUrl))?.series
     return Boolean(series && positionMatches(source.resumeUrl,progress.resumeChapter,{...prior,series}))
+}
+
+// Series-only saves have no position to replace. Permit a first chapter
+// only for the exact same reader and series, never a second edition.
+function firstChapter(capture,stored) {
+    const prior=stored?.capture
+    if (!prior||prior.resumeChapter!=null||prior.progress?.resumeChapter!=null||!validPosition(capture,stored)) return false
+    const page=readerRoute(readerUrl(prior.resumeUrl))
+    const chapter=readerRoute(readerUrl(capture.source.resumeUrl))
+    return Boolean(page&&!page.chapter&&chapter?.chapter&&page.landing===chapter.landing)
 }
 
 // A preview never consults external providers, creates an intake page or edits
@@ -88,7 +98,7 @@ async function previewMatches(owner,captures) {
     const [catalog,sources] = await Promise.all([
         Catalog.searchSharedComics(names,null,{includeAllChoices:true}),
         ReadingRecovery.find({owner,sourceKey:{$in:captures.map(c=>c.sourceKey)}})
-            .select('sourceKey trackingId mediaId resolution sourceRevision capture.resumeUrl capture.series capture.origin capture.pattern').lean(),
+            .select('sourceKey trackingId mediaId resolution sourceRevision capture.resumeUrl capture.series capture.origin capture.pattern capture.resumeChapter capture.progress.resumeChapter').lean(),
     ])
     const [matches,tracks] = await Promise.all([
         Promise.all(terms.map(t=>Resolution.shared(owner,t,null,catalog))),
@@ -115,6 +125,9 @@ async function previewMatches(owner,captures) {
         const hold=(reason,state='held')=>({sourceKey,state,reason})
         if (!validPosition(capture,stored)) return hold('invalid-position')
         if (stored?.resolution && stored.resolution!=='identified') {
+            if (['not-searched','no-match'].includes(stored.resolution)&&decision.state==='miss'&&firstChapter(capture,stored)) {
+                return hold('no-catalog-match','unmatched')
+            }
             return hold(stored.resolution,stored.resolution==='ambiguous'?'ambiguous':'held')
         }
         if (stored) {
@@ -374,7 +387,21 @@ async function persist({owner, device, batchId, capture, decision, previous, sav
 
         let trackingId = current && String(current.resourceId)
         let importedPosition = false
-        if (savedWorkRevision && !expected && alreadyLinked && !multiple && !stored.splitSource && !multiplePublisherScopes(capture.synopsis)) {
+        if (savedWorkRevision && current && !multiple && !previous && !stored.splitSource &&
+            current.value.media.id===media.id && current.value.resumeChapter==null &&
+            (expected && alreadyLinked || decision.state==='miss' && ['not-searched','no-match'].includes(stored.resolution)) &&
+            firstChapter(capture,stored) &&
+            !await Item.exists({_id:trackingId,user:owner,$or:[{'companion.resumeSourceKey':{$ne:null}},
+                {'privateExactResume.resume':{$ne:null}}]}).session(session)) {
+            const {resumeChapter}=capture.progress
+            const position=captureSource(capture)
+            privateCapture={...privateCapture,...position,progress:{...privateCapture.progress,...position.progress},
+                observations:[...position.observations,...(privateCapture.observations??[]).filter(v=>v.url!==position.resumeUrl)]}
+            await editTracking(context,{id:trackingId,baseRevision:current.sequence,patch:{resumeChapter}},current)
+            await Item.updateOne({_id:trackingId,user:owner},{$set:{'companion.resumeSourceKey':capture.sourceKey}},{session})
+            importedPosition=true
+        }
+        if (savedWorkRevision && !importedPosition && !expected && alreadyLinked && !multiple && !stored.splitSource && !multiplePublisherScopes(capture.synopsis)) {
             const later = laterObservation(stored, current, capture)
             if (later) {
                 const {resumeChapter,resumeUrl} = later
