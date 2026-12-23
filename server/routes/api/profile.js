@@ -67,15 +67,25 @@ router.get('/:username', async (req, res) => {
     const games = rows.filter(row => ['GAME','VN','AVN'].includes(row.mediaType))
     const publicGames = await visibleGameRecords(games, isOwner || (signedIn && req.query.includeAdult === 'true'))
     const allowedGames = new Set(publicGames)
+    const privateIds = isOwner ? games.filter(row => row.companionPrivate && !row.catalogEntityId && row.mediaIdentityId)
+        .map(row => row.mediaIdentityId) : []
+    const privateGames = privateIds.length ? await Entity.find({_id:{$in:privateIds},kind:'GAME',provisionalOwner:profile._id,
+        mergedInto:null,workState:'details-under-review',localKey:/^desktop-install:[a-f0-9]{64}$/}).select('_id').lean() : []
+    const installed = new Set(privateGames.map(work => String(work._id)))
     const gameIds = [...new Set(publicGames.map(row => row.catalogEntityId).filter(Boolean).map(String))]
     const [editions, sources] = gameIds.length ? await Promise.all([
-        Entity.find({_id:{$in:gameIds}, provisionalOwner:null, mergedInto:null}).select('kind classifications').lean(),
-        Source.find({entityId:{$in:gameIds}}).select('entityId metadata.genres metadata.tags').lean(),
+        Entity.find({_id:{$in:gameIds}, provisionalOwner:null, mergedInto:null}).select('kind classifications workState').lean(),
+        Source.find({entityId:{$in:gameIds}}).select('entityId metadata.genres metadata.tags metadata.title source lastSuccessAt').lean(),
     ]) : [[], []]
     const byId = new Map(editions.map(edition => [String(edition._id), edition]))
     const gameTags = new Map()
+    const verified = new Map()
     for (const source of sources) {
         const id = String(source.entityId)
+        if (source.lastSuccessAt && typeof source.metadata?.title === 'string' && source.metadata.title.trim()) {
+            if (!verified.has(id)) verified.set(id,new Set())
+            verified.get(id).add(source.source)
+        }
         const tags = ['genres', 'tags'].flatMap(key => Array.isArray(source.metadata?.[key]) ? source.metadata[key] : [])
         gameTags.set(id, [...(gameTags.get(id) ?? []), ...facets(tags)])
     }
@@ -83,8 +93,9 @@ router.get('/:username', async (req, res) => {
     const gameRows = new Set(games)
     const entries = rows.flatMap(row => {
         const game = byId.get(String(row.catalogEntityId))
-        if (gameRows.has(row) && (!allowedGames.has(row) || !game)) return []
-        const mediaType = game ? 'GAME' : row.entityRef?.domain ?? row.mediaType ?? 'ANIME'
+        const privateGame = isOwner && gameRows.has(row) && row.companionPrivate && installed.has(String(row.mediaIdentityId))
+        if (gameRows.has(row) && !privateGame && (!allowedGames.has(row) || !game)) return []
+        const mediaType = game || privateGame ? 'GAME' : row.entityRef?.domain ?? row.mediaType ?? 'ANIME'
         const id = String(game ? row.catalogEntityId : row.entityRef?.externalId ?? row.externalId ?? row.sourceId ?? row.mediaId ?? row.animeId ?? '')
         const externalId = /^[a-z\d_.-]{1,180}$/i.test(id) ? id : undefined
         const privateEntry = row.companionPrivate === true
@@ -98,6 +109,10 @@ router.get('/:username', async (req, res) => {
             (sharedKinds.get(String(row.mediaIdentityId)) === mediaType ? row.mediaIdentityId : null)
         return [{
             _id:row._id, title:row.title, mediaType, status:row.status, rating:row.rating,
+            ...(isOwner && (game || privateGame) && {gameLinks:{
+                privatePage:Boolean(privateGame), review:Boolean(privateGame || game?.workState === 'details-under-review'),
+                f95:verified.get(id)?.has('F95') ?? false, vndb:verified.get(id)?.has('VNDB') ?? false,
+            }}),
             ...((!privateEntry || (isOwner && game)) && {externalId}),
             ...((isOwner || !privateEntry) && aniListId && {aniListId:id}),
             ...(isOwner && reading.has(String(row._id)) && {reading:reading.get(String(row._id))}),

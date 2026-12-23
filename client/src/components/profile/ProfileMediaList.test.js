@@ -28,6 +28,20 @@ async function listPage(props, query = {}) {
   return renderToString(app)
 }
 
+test('game coverage counts and owner-only private detail links follow the source filter', async () => {
+  const rows = ['Needs details','F95 only','VNDB only','Both present'].map((title,i) => ({
+    _id:String(i+1).repeat(24),title,mediaType:'GAME',status:'planning',gameLinks:{
+      f95:Boolean(i&1),vndb:Boolean(i&2),review:i===0,privatePage:i===0,
+    },
+  }))
+  for (const [links, wanted] of [['neither',[0]],['review',[0]],['no-f95',[0,2]],['no-vndb',[0,1]],['both',[3]]]) {
+    const page = await listPage({ownerId:'owner',rows}, {medium:'game',links})
+    rows.forEach(({title},i) => expect(page.includes(title)).toBe(wanted.includes(i)))
+    expect(page.includes('/library#tracking-' + rows[0]._id)).toBe(wanted.includes(0))
+  }
+  expect(await listPage({rows}, {medium:'game'})).not.toContain('/library#tracking-')
+})
+
 async function render(ownerId, location = url) {
   return listPage({ownerId, compact:true, rows:[{
     _id:'tracking', workId:'edition', mediaType:'MANGA', title:'Synthetic Editions', status:'reading',

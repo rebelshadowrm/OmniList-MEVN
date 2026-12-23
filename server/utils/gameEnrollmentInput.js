@@ -18,14 +18,24 @@ function event(value) {
 
 function enrollmentRow(value) {
     const row = shape(value, ['media','trackingId','baseRevision','patch','history'], 'game enrollment row')
-    const {allowPublicPlaceholder, aliases, ...valueMedia} = shape(row.media,
-        ['id','kind','title','aliases','developer','externalRefs','localKey','allowPublicPlaceholder'], 'game identity')
+    const {allowPublicPlaceholder, allowPrivatePlaceholder, aliases, ...valueMedia} = shape(row.media,
+        ['id','kind','title','aliases','developer','externalRefs','localKey','allowPublicPlaceholder','allowPrivatePlaceholder'], 'game identity')
     const media = identity(valueMedia)
     if (media.kind && !gameKinds.includes(media.kind)) invalid('game media kind')
     if (media.title) media.title = publicText(media.title, 500)
     if (media.developer) media.developer = publicText(media.developer,160)
     if (aliases !== undefined) media.aliases = publicAliases(aliases, media.title).map(title => ({title, language:'und'}))
-    if (!media.id && !media.externalRefs?.length && !(media.localKey && allowPublicPlaceholder)) invalid('exact game identity or reviewed placeholder key')
+    if (allowPrivatePlaceholder !== undefined && allowPrivatePlaceholder !== true) invalid('private game page')
+    if (allowPrivatePlaceholder) {
+        const ref = media.externalRefs?.[0]
+        const create = !row.trackingId && row.baseRevision === 0 && media.title &&
+            /^desktop-install:[a-f0-9]{64}$/.test(media.localKey ?? '') && !media.externalRefs
+        const promote = row.trackingId && row.baseRevision > 0 && !media.localKey && !media.title &&
+            media.externalRefs?.length === 1 && ref.domain === 'GAME' && ['F95','VNDB'].includes(ref.provider)
+        if (allowPublicPlaceholder !== undefined || media.kind !== 'GAME' || media.id || media.aliases || media.developer ||
+            !create && !promote || promote && (Object.keys(row.patch ?? {}).length || row.history !== undefined)) invalid('private game page')
+    }
+    if (!media.id && !media.externalRefs?.length && !(media.localKey && (allowPublicPlaceholder || allowPrivatePlaceholder))) invalid('exact game identity or reviewed placeholder key')
     if (allowPublicPlaceholder !== undefined && typeof allowPublicPlaceholder !== 'boolean') invalid('public placeholder permission')
     if (allowPublicPlaceholder && (!media.kind || !media.title)) invalid('placeholder kind and title')
     const allowed = ['status','rating','progress','progressTotal','progressUnit','notes','following',
@@ -38,10 +48,12 @@ function enrollmentRow(value) {
     if (patch.progress > 100 || patch.progressTotal > 100) invalid('game progress')
     if (installedVersion !== undefined) patch.installedVersion = version(installedVersion)
     if (visibility !== undefined) patch.visibility = choice(visibility,['public','private'],'visibility')
+    if (allowPrivatePlaceholder && patch.visibility === 'public') invalid('private game visibility')
     if (row.history !== undefined && !Array.isArray(row.history)) invalid('game history')
     const history = (row.history ?? []).map(event)
     if (new Set(history.map(value => value.eventKey)).size !== history.length) invalid('distinct game history event keys')
     return {media, allowPublicPlaceholder:allowPublicPlaceholder === true, patch, history, baseRevision:revision(row.baseRevision),
+        ...(allowPrivatePlaceholder && {privatePage:true}),
         ...(row.trackingId !== undefined && {trackingId:id(row.trackingId,'tracking ID')})}
 }
 

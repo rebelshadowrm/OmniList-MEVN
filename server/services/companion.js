@@ -429,6 +429,10 @@ async function gameDiscovery(rows) {
 }
 
 async function enrollmentIdentity(owner, row, previews, session) {
+    if (row.privatePage && !row.trackingId) {
+        const entity = await Catalog.ensureInstalledGame(owner,row.media,session)
+        return {entity,resolution:entity.provisionalOwner ? 'incomplete' : 'identified'}
+    }
     const matches = await Catalog.exact(null,row.media,session,true)
     const [match] = matches
     const {media} = row
@@ -474,6 +478,7 @@ async function saveGameSourceClaims(owner, trackingId, refs, session) {
 }
 
 async function importCanonicalGames(owner, key, {rows,existing}) {
+    if (existing !== 'skip' && rows.some(row => row.privatePage)) invalid('installed game import mode')
     const previews = await Receipt.exists({owner,key}) ? new Map() : await gameDiscovery(rows)
     return mutate(owner,key,{rows,existing},'saved-work-game-import',async (context,tracking) => {
         const {session} = context
@@ -482,9 +487,27 @@ async function importCanonicalGames(owner, key, {rows,existing}) {
         for (const [index,row] of rows.entries()) {
             const decision = await enrollmentIdentity(owner,row,previews,session)
             const media = await Catalog.serialize(decision.entity,session)
+            const attach = row.privatePage && row.trackingId
+            if (attach) {
+                const previous = tracking.get(row.trackingId)
+                if (!previous || previous.sequence !== row.baseRevision) throw conflict(row.trackingId)
+                const before = previous.value.media
+                const [ref] = row.media.externalRefs
+                if (!before.provisional || before.kind !== 'GAME' || before.workState !== 'details-under-review' ||
+                    previous.value.visibility !== 'private' || decision.resolution !== 'identified' ||
+                    !await Source.exists({entityId:media.id,source:ref.provider,externalId:ref.externalId,
+                        lastSuccessAt:{$ne:null},'metadata.title':{$type:'string',$ne:''}}).session(session)) {
+                    throw new ApiError(409,'identity_review_required','Verify this provider and private game before linking.')
+                }
+                const moved = await Entity.updateOne({_id:before.id,provisionalOwner:owner,mergedInto:null,
+                    localKey:/^desktop-install:[a-f0-9]{64}$/,identityRevision:before.revision},
+                    {$set:{mergedInto:media.id},$inc:{identityRevision:1}},{session})
+                if (!moved.matchedCount) throw conflict(row.trackingId)
+                decision.placeholderId = before.id
+            }
             if (seen.has(media.id)) throw new ApiError(409,'duplicate_row','The game appears twice in this batch.',{row:index})
             seen.add(media.id)
-            await Catalog.fenceSharedWork(media.id,session)
+            if (!media.provisional) await Catalog.fenceSharedWork(media.id,session)
             const matches = [...tracking.values()].filter(change =>
                 change.value.media.id === media.id || change.value.media.id === decision.placeholderId)
             const [current] = matches
@@ -500,10 +523,10 @@ async function importCanonicalGames(owner, key, {rows,existing}) {
                     await editTracking(context,{baseRevision:current.sequence,patch:{}},current,media)
                 }
             } else {
-                if (current && current.value.media.id !== media.id) await Catalog.fenceSharedWork(current.value.media.id,session)
+                if (current && !attach && current.value.media.id !== media.id) await Catalog.fenceSharedWork(current.value.media.id,session)
                 // Work pages are shared. New enrollment defaults to a private personal row.
                 const entry = current ? row : {...row,patch:{visibility:'private',...row.patch}}
-                trackingId = (await editTracking(context,entry,current,media,{publicTracking:true})).id
+                trackingId = (await editTracking(context,entry,current,media,{publicTracking:!media.provisional})).id
             }
             if (!skip) await saveGameHistory(owner,trackingId,row.history,session)
             await saveGameSourceClaims(owner,trackingId,row.media.externalRefs,session)
@@ -1037,7 +1060,25 @@ async function saveExactResume(owner, key, operation, device) {
     return response.results[0]
 }
 
-async function sync(owner, after, limit, savedWorkRevision) {
+// Provider metadata can be verified or removed without an edit to the
+// user's tracking record. Refresh the coverage even on an empty last page.
+async function gameLinkCoverage({owner,session}) {
+    const ids = await Item.distinct('catalogEntityId',{user:owner,mediaType:{$in:gameKinds},
+        catalogEntityId:{$ne:null}}).session(session)
+    const rows = ids.length ? await Source.find({entityId:{$in:ids},source:{$in:['F95','VNDB']},
+        lastSuccessAt:{$ne:null},'metadata.title':{$type:'string',$regex:/\S/}})
+        .select('entityId source').session(session).lean() : []
+    const providers = new Map()
+    for (const row of rows) {
+        const id = String(row.entityId)
+        if (!providers.has(id)) providers.set(id,new Set())
+        providers.get(id).add(row.source)
+    }
+    return {revision:1,ownerId:String(owner),byMedia:Object.fromEntries(
+        [...providers].map(([id,links])=>[id,[...links].sort()]))}
+}
+
+async function sync(owner, after, limit, savedWorkRevision, gameLinks) {
     return transaction(owner, async context => {
         await reconcile(context)
         if (after > context.sequence) throw new ApiError(409, 'cursor_reset', 'Cursor is ahead of this account. Start a fresh sync.')
@@ -1049,7 +1090,8 @@ async function sync(owner, after, limit, savedWorkRevision) {
             if (change.value.status === 'caught-up') return {...change,value:{...change.value,status:'playing'}}
             return change
         })
-        return {changes, cursor: hasMore ? changes.at(-1).revision : context.sequence, hasMore}
+        return {changes, cursor: hasMore ? changes.at(-1).revision : context.sequence, hasMore,
+            ...(gameLinks && !hasMore && {gameLinks:await gameLinkCoverage(context)})}
     })
 }
 

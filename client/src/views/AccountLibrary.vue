@@ -8,13 +8,14 @@
     </nav>
     <p v-if="message" role="status">{{ message }}</p>
     <p v-if="error" role="alert">{{ error }}</p>
-    <form v-if="ready" @submit.prevent="add">
+    <form v-if="ready && !focused" @submit.prevent="add">
       <label for="account-game-title">Add a private game by title</label>
       <input id="account-game-title" v-model.trim="title" maxlength="200" required :disabled="busy">
       <button :disabled="busy">Add game</button>
     </form>
     <template v-if="ready && focused">
       <RouterLink to="/library">Show my full library</RouterLink>
+      <RouterLink v-if="profileLink" :to="profileLink + '&medium=game&links=review'">Games needing details</RouterLink>
       <p v-if="!visibleRows.length" role="status">This entry is unavailable on the signed-in account.</p>
     </template>
     <label v-else-if="rows.length">Find a title <input v-model.trim="query" type="search"></label>
@@ -27,8 +28,15 @@
       <li v-for="row in visibleRows" :key="row.id">
         <h2>
           <RouterLink v-if="detailPath(row.value.media)" :to="detailPath(row.value.media)">{{ row.value.media.title }}</RouterLink>
+          <RouterLink v-else-if="!focused && privateGame(row)" :to="'/library#tracking-' + row.id">{{ row.value.media.title }}</RouterLink>
           <template v-else>{{ row.value.media.title }}</template>
         </h2>
+        <template v-if="privateGame(row)">
+          <p>Private game · Details needed · No verified F95 or VNDB link</p>
+          <p v-if="row.value.installedVersion">Installed version {{ row.value.installedVersion.value }}</p>
+          <InstalledGameReview v-if="focused" :key="row.id + '-' + row.revision" :row="row" :disabled="busy"
+                               @linked="load" />
+        </template>
         <small v-if="row.value.media.metadataSnapshot">Title source: {{ row.value.media.metadataSnapshot.attribution }}<template v-if="row.value.media.metadataSnapshot.revision"> · {{ row.value.media.metadataSnapshot.revision }}</template></small>
         <p>{{ row.value.media.kind }} · {{ row.value.status }} ·
           {{ row.value.rating > 0 ? row.value.rating + ' / 10' : 'Unrated' }} ·
@@ -57,6 +65,7 @@ import {useRoute, useRouter} from 'vue-router'
 import {axiosAuth as api} from '../axiosInterceptor'
 import useUser from '../composables/user'
 import {accountMediaPath as detailPath} from '../utils/mediaLinks'
+import InstalledGameReview from '../components/library/InstalledGameReview.vue'
 
 const rows = ref([]), draft = ref(null), title = ref(''), query = ref(''), limit = ref(50)
 const busy = ref(false), ready = ref(false), error = ref(''), message = ref('')
@@ -68,6 +77,8 @@ const route = useRoute()
 // selects only a row already returned by this owner's authenticated sync.
 const focused = computed(() => /^#tracking-([a-f0-9]{24})$/.exec(route.hash)?.[1])
 const account = getUser()
+const privateGame = row => row.value.media.provisional && row.value.media.kind === 'GAME' &&
+  row.value.media.workState === 'details-under-review'
 const profileLink = computed(() => {
   const name = account.value.user?.userName
   return name ? '/profile/' + encodeURIComponent(name) + '?section=list' : null

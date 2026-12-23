@@ -260,6 +260,19 @@ async function ensureSharedPlaceholder(input, intakeKey, session) {
         {workState:'details-under-review', workIntakeKey:intakeKey})
 }
 
+// A Desktop key stays private, including after the owner attaches a verified
+// source. A retry then follows the redirect to the original tracking entry.
+async function ensureInstalledGame(owner, {kind,title,localKey}, session) {
+    const [existing] = await exact(owner,{localKey},session)
+    if (existing) {
+        if (!gameKinds.includes(existing.kind) || existing.provisionalOwner && existing.workState !== 'details-under-review') {
+            throw new ApiError(409,'identity_conflict','Review the existing private game.')
+        }
+        return existing
+    }
+    return create(owner,{kind,title,localKey},session,{workState:'details-under-review'})
+}
+
 async function fenceSharedWork(id, session) {
     const result = await Entity.updateOne({_id:id, provisionalOwner:null, mergedInto:null},
         {$inc:{workWriteFence:1}}, {session, timestamps:false})
@@ -334,4 +347,4 @@ async function ensureSharedWork(input, session, details = {}) {
     return create(null,{...input,shared:true},session,details)
 }
 
-module.exports = {byId, exact, serialize, describeAll, importIdentity, saveIdentity, match, matchPublicReading, searchSharedComics, ensureProviderReading, ensureSharedWork, ensureSharedPlaceholder, fenceSharedWork, catalogTitleKeys, forLegacy}
+module.exports = {byId, exact, serialize, describeAll, importIdentity, saveIdentity, match, matchPublicReading, searchSharedComics, ensureProviderReading, ensureSharedWork, ensureSharedPlaceholder, ensureInstalledGame, fenceSharedWork, catalogTitleKeys, forLegacy}

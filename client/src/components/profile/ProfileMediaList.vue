@@ -52,6 +52,12 @@
         <option value="9">Exactly 9</option>
         <option value="10">Exactly 10</option>
       </select>
+      <template v-if="ownerId && gameMedium">
+        <label for="profile-game-links">Game links</label>
+        <select id="profile-game-links" :value="links" @change="setFilter('links', $event.target.value)">
+          <option v-for="[key,label] in linkOptions" :key="key" :value="key">{{ label }} ({{ linkCount(key) }})</option>
+        </select>
+      </template>
       <GenreFilterSelect v-if="medium !== 'all' && genreOptions.length" :key="medium"
                          label="Tags and genres" placeholder="Search visible tags and genres"
                          :options="genreOptions" :included="genres"
@@ -105,6 +111,16 @@ function groupId(status) {
   return statusGroups.find(([, , statuses]) => statuses.includes(status))?.[0] ?? 'other'
 }
 
+const linkOptions = [['all','All games'],['review','Details needed'],['no-f95','Missing F95'],
+  ['no-vndb','Missing VNDB'],['neither','Neither linked'],['both','Both linked']]
+function matchesLinks(row, key) {
+  const info = row.gameLinks
+  if (key === 'all') return true
+  if (!info) return false
+  return {review:info.review, 'no-f95':!info.f95, 'no-vndb':!info.vndb,
+    neither:!info.f95 && !info.vndb, both:info.f95 && info.vndb}[key]
+}
+
 function sortValue(row, key) {
   const value = Number(row[key] ?? -1)
   if (!Number.isFinite(value) || value < 0 || (key === 'rating' && value === 0)) return null
@@ -121,7 +137,7 @@ export default {
     failed: Boolean,
     compact: Boolean,
   },
-  data: () => ({genres: [], readingViews, readingView:'all', limit:100}),
+  data: () => ({genres: [], readingViews, readingView:'all', limit:100, linkOptions}),
   computed: {
     readingRows() {
       if (!this.ownerId) return []
@@ -141,6 +157,11 @@ export default {
     medium() {
       const value = this.$route.query.medium
       return tabs.some(([id]) => id === value) ? value : 'all'
+    },
+    gameMedium() { return ['game','vn','avn'].includes(this.medium) },
+    links() {
+      const key = this.$route.query.links
+      return this.ownerId && this.gameMedium && linkOptions.some(([id]) => id === key) ? key : 'all'
     },
     sort() {
       const value = this.$route.query.sort
@@ -165,7 +186,7 @@ export default {
       return this.scopedRows.filter(row => {
         const score = Number(row.rating)
         const ratingMatches = this.rating === 'any' || (this.rating === '9-plus' ? score >= 9 && score <= 10 : score === Number(this.rating))
-        return ratingMatches && tags.every(tag => row.genres?.includes(tag))
+        return matchesLinks(row, this.links) && ratingMatches && tags.every(tag => row.genres?.includes(tag))
       })
     },
     statusTabs() {
@@ -202,16 +223,18 @@ export default {
     sort() { this.limit = 100 },
     status() { this.limit = 100 },
     rating() { this.limit = 100 },
+    links() { this.limit = 100 },
     genres() { this.limit = 100 },
     medium() { this.genres = [] },
     rows() { this.genres = [] },
   },
   methods: {
+    linkCount(key) { return this.scopedRows.filter(row => matchesLinks(row,key)).length },
     sortBy(key) {
       this.setFilter('sort', this.sort === key ? alternateSort[key] : key)
     },
     setFilter(key, value) {
-      const filters = {medium: this.medium, sort: this.sort, rating: this.rating, status: this.status, [key]: value}
+      const filters = {medium: this.medium, sort: this.sort, rating: this.rating, status: this.status, links:this.links, [key]: value}
       if (key === 'medium') filters.status = 'all'
       this.$router.replace({query: {
         section: 'list',
@@ -219,6 +242,7 @@ export default {
         ...(filters.sort !== 'title' && {sort: filters.sort}),
         ...(filters.status !== 'all' && {status: filters.status}),
         ...(filters.rating !== 'any' && {rating: filters.rating}),
+        ...(['game','vn','avn'].includes(filters.medium) && filters.links && filters.links !== 'all' && {links:filters.links}),
       }})
     },
     toggleGenre(genre) {

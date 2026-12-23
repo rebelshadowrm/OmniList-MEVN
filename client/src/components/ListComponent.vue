@@ -34,6 +34,10 @@
               v-for="(part, index) in titleParts(row.title)" :key="index"><wbr v-if="index">{{ part }}</template></component>
           <div v-if="compact || showStatus">
             <small>{{ rowSummary(row) }}</small>
+            <small v-if="profileOwnerId && row.gameLinks">
+              · {{ row.gameLinks.review ? 'Details needed · ' : '' }}{{ row.gameLinks.f95 ? 'F95' : 'No F95' }}
+              · {{ row.gameLinks.vndb ? 'VNDB' : 'No VNDB' }}
+            </small>
           </div>
         </td>
         <td v-if="!compact" class="table-type-row">
@@ -231,6 +235,9 @@ export default {
       return row?.entityRef?.externalId ?? row?.externalId ?? row?.sourceId ?? row?.mediaId ?? row?.animeId
     },
     mediaDetailPath(row) {
+      if (this.profileList && this.profileOwnerId && row.gameLinks?.privatePage && /^[a-f0-9]{24}$/.test(row._id)) {
+        return '/library#tracking-' + row._id
+      }
       const aniList = aniListPath(row.mediaType, row.aniListId)
       if (aniList) return aniList
       if (row.workId) return `/works/${row.workId}`

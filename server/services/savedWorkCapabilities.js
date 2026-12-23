@@ -24,6 +24,7 @@ function describe(available) {
     return {revision:1, readingBatch:true, readingProgress:{revision:1,vizActionRead:true}, gameEnrollment:true, gameTrackingStatuses:gameStatuses, publicPage:true,
         readingReadback:{revision:1,limit:50}, gameInterests:{revision:1,privateDetails:true,lookup}, privateReading:{revision:1},
         gameSourceClaims:{revision:1}, gameLookup:{revision:1}, desktopInventory:{revision:1}, gameCleanup:{revision:1},
+        installedGamePages:{revision:1},
         ...(gameRefreshEnabled() && {gameRefresh:{revision:1,...gameRefreshLimits}}),limits:{
         readingBatchBytes:4*1024*1024, readingBatchCaptures:1000, gameImportBytes:512*1024,
         gameImportRows:100, observationsPerSourcePerRequest:50,
