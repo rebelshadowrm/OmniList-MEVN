@@ -25,6 +25,8 @@ const approve=(...records)=>({confirmed:true,action:'approve',rows:records.map(r
 
 test('a preview preserves competing evidence and never authorizes group changes for an uncertain edition',()=>{
     const records=[book,game,ambiguous],file={format:'omnilist.private-review',version:1,records}
+    assert.throws(()=>parseReviewFile({...file,records:[{...book,url:'https://www.anilist.co/manga/512'}]}))
+    assert.equal(linkFor({provider:'ANILIST',externalId:'512'})?.startsWith('https://anilist.co/manga/512'),true)
     assert.deepEqual(parseReviewFile(file),records)
     assert.throws(()=>parseReviewFile({...file,records:[book,book]}))
     for(const url of ['https://127.0.0.1/chapter','https://reader.example/chapter?%74oken=secret',

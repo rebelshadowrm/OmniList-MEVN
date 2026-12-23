@@ -13,7 +13,11 @@
       <input id="account-game-title" v-model.trim="title" maxlength="200" required :disabled="busy">
       <button :disabled="busy">Add game</button>
     </form>
-    <label v-if="rows.length">Find a title <input v-model.trim="query" type="search"></label>
+    <template v-if="ready && focused">
+      <RouterLink to="/library">Show my full library</RouterLink>
+      <p v-if="!visibleRows.length" role="status">This entry is unavailable on the signed-in account.</p>
+    </template>
+    <label v-else-if="rows.length">Find a title <input v-model.trim="query" type="search"></label>
     <p v-if="ready && rows.length">
       {{ rows.length }} tracking entries across {{ titleCount }} catalog titles.
       Showing {{ visibleRows.length }} of {{ filteredRows.length }} {{ query ? 'matching entries' : 'entries' }}.
@@ -49,7 +53,7 @@
 
 <script setup>
 import {computed, onBeforeUnmount, onMounted, ref, watch} from 'vue'
-import {useRouter} from 'vue-router'
+import {useRoute, useRouter} from 'vue-router'
 import {axiosAuth as api} from '../axiosInterceptor'
 import useUser from '../composables/user'
 import {accountMediaPath as detailPath} from '../utils/mediaLinks'
@@ -59,13 +63,18 @@ const busy = ref(false), ready = ref(false), error = ref(''), message = ref('')
 const life = new AbortController()
 const {getUser, initializeUser} = useUser()
 const router = useRouter()
+const route = useRoute()
+// Private and legacy titles can have no public catalog route. The fragment
+// selects only a row already returned by this owner's authenticated sync.
+const focused = computed(() => /^#tracking-([a-f0-9]{24})$/.exec(route.hash)?.[1])
 const account = getUser()
 const profileLink = computed(() => {
   const name = account.value.user?.userName
   return name ? '/profile/' + encodeURIComponent(name) + '?section=list' : null
 })
 const statuses = ['planning', 'watching', 'reading', 'playing', 'completed', 'paused', 'dropped', 'on-hold', 'repeating']
-const filteredRows = computed(() => rows.value.filter(row => row.value.media.title.toLowerCase().includes(query.value.toLowerCase())))
+const filteredRows = computed(() => rows.value.filter(row => focused.value ? row.id === focused.value :
+  row.value.media.title.toLowerCase().includes(query.value.toLowerCase())))
 const visibleRows = computed(() => filteredRows.value.slice(0, limit.value))
 const titleCount = computed(() => new Set(rows.value.map(row => row.value.media.id)).size)
 const options = () => ({signal: life.signal, headers: {'Idempotency-Key': crypto.randomUUID()}})

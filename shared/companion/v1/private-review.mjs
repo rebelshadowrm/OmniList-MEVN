@@ -64,6 +64,7 @@ export function safeReturnUrl(raw,reader=true) {
     /[\p{Cc}\p{Cf}\\]|(?:^|[\s?&#;])(?:token|auth(?:orization)?|access[_-]?token|refresh[_-]?token|key|password|cookie|session(?:id)?|secret|sig(?:nature)?|x-amz-[a-z-]+|api[_-]?key|expires?|omnilist-code|_xfToken|_xfRedirect|redirect(?:_uri)?|download)\s*[:=]/iu.test(decoded)||
     /\/(?:attachments|downloads?|mirrors?|login|logout|oauth|auth|redirect)(?:[/.?#]|$)|\.(?:zip|rar|exe|7z)(?:[?#]|$)/i.test(decoded))return false
   if(!reader)return true
+  if(/(?:^|\.)anilist\.co\.*$/i.test(url.hostname))return false
   return url.hostname.includes('.')&&!/^[\d.]+$/.test(url.hostname)&&!url.hostname.startsWith('[')&&
     !/(?:^|\.)(?:localhost|local|internal|home|lan|f95zone\.(?:to|ninja|com)|mega\.nz|mediafire\.com|pixeldrain\.com|gofile\.io)\.?$/i.test(url.hostname)
 }

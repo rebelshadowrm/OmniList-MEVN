@@ -2,6 +2,7 @@ const {createHash, randomUUID} = require('node:crypto')
 const Batch = require('../models/readingBatch')
 const Candidate = Batch.Candidate
 const {ApiError} = require('../utils/companionInput')
+const {catalogUrl} = require('../utils/readerLocation')
 
 const leaseMs = 120_000
 const providerEligibleRows = 3
@@ -57,7 +58,7 @@ async function stage(owner, key, input) {
     try {
         const now = new Date()
         await Batch.updateOne(selector, {$setOnInsert:{digest, allowProviders:input.allowProviders, savedWorkRevision:input.savedWorkRevision, createdAt:now, updatedAt:now,
-            rows:input.captures.map(capture => ({capture}))}}, {upsert:true, timestamps:false, writeConcern:{w:'majority'}})
+            rows:input.captures.map((capture,i) => ({capture,...(input.expected && {expected:input.expected[i]})}))}}, {upsert:true, timestamps:false, writeConcern:{w:'majority'}})
     } catch (error) {
         if (error.code !== 11000) throw error
     }
@@ -71,7 +72,7 @@ async function readSource(owner, batchId, sourceKey) {
     const batch = await Batch.findOne({_id:batchId, owner, rows:{$elemMatch:filter}},
         {rows:{$elemMatch:filter},savedWorkRevision:1}).lean()
     const row = batch?.rows[0]
-    if (!row) throw missing()
+    if (!row || catalogUrl(row.capture.source?.resumeUrl)) throw missing()
     const full = batch.savedWorkRevision && row.outcome?.state === 'review' ?
         await Candidate.find({owner,batchId,sourceKey}).select('choiceId selection.item.identity').lean() : []
     const nextAction = batch.savedWorkRevision && action(row,Date.now())
@@ -159,6 +160,10 @@ function createReadingBatchService({decide, persist}) {
                 if (Date.now() + chunkBudgetMs >= +batch.lease.until) break
                 const save = (result, session) => checkpoint(batch, token, index, result, session)
                 const {capture} = row
+                if (catalogUrl(capture.source?.resumeUrl)) {
+                    await save({outcome:{state:'tentative',resolution:'incomplete',reason:'catalog-only'}})
+                    continue
+                }
                 try {
                     const decision = await decide(owner, capture, batch.allowProviders, {localOnly, lookup:row.lookup,
                         checkpoint:async lookup => {
@@ -174,11 +179,15 @@ function createReadingBatchService({decide, persist}) {
                         // original revisions so a later retry cannot absorb owner edits.
                         await save({outcome:row.outcome,retryAt:retry(decision).retryAt})
                     }
-                    else await persist({owner, device, batchId, capture, decision, save,savedWorkRevision:batch.savedWorkRevision,
+                    else await persist({owner, device, batchId, capture, decision, save,expected:row.expected,savedWorkRevision:batch.savedWorkRevision,
                         deferredBinding:row.outcome?.state === 'deferred' ? row.outcome.saved : undefined,
                         evidenceRevision:(row.attempts ?? 0) + 1,
                         ...(decision.state === 'deferred' && {retryAt:retry(decision).retryAt})})
                 } catch (error) {
+                    if (row.expected && ['reading_resolution_changed','match_changed','invalid_request'].includes(error.code)) {
+                        await save({outcome:{state:'tentative',resolution:'incomplete',reason:'match-changed'}})
+                        continue
+                    }
                     if (!retryable.has(error.code)) throw error
                     const pending = retry({reason:'concurrent-change', retryAfter:1})
                     if (batch.savedWorkRevision) {
@@ -206,7 +215,7 @@ function createReadingBatchService({decide, persist}) {
         try {
             const index = batch.rows.findIndex(row => row.capture.sourceKey === sourceKey)
             const row = batch.rows[index]
-            if (!row) throw missing()
+            if (!row || catalogUrl(row.capture.source?.resumeUrl)) throw missing()
             const originalMediaId = row.reviewedMediaId ?? row.outcome?.mediaId
             if (websiteWorkId && (!batch.savedWorkRevision || originalMediaId !== websiteWorkId)) throw missing()
             if (row.selectedChoice === choiceId) return row.outcome
@@ -225,7 +234,8 @@ function createReadingBatchService({decide, persist}) {
             const previous = websiteWorkId ? {...row.outcome, saved:{...row.outcome.saved,
                 trackingRevision:revisions.trackingRevision}} : row.outcome
             return await persist({owner, device, batchId, capture:row.capture, previous,savedWorkRevision:batch.savedWorkRevision,
-                decision:keep ? {state:'keep'} : separate ? {state:'separate'} : {state:'select', selection}, save:async (result, session) => {
+                decision:keep ? {state:'keep'} : separate ? {state:'separate'} :
+                    {state:'select', selection, reuseTrackingId:revisions?.reuseTrackingId}, save:async (result, session) => {
                     await checkpoint(batch, token, index, {...result, selectedChoice:choiceId}, session)
                 }})
         } finally {

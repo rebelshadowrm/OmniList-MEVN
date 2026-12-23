@@ -1,5 +1,6 @@
 const {array,choice,id,invalid,shape,string,tracking} = require('./companionInput')
 const {isReadingChapter} = require('./readingResumeInput')
+const {catalogUrl} = require('./readerLocation')
 
 const availability = ['exact-verified','replacement-review','definite-missing','inaccessible','unchecked']
 
@@ -7,7 +8,7 @@ function readerUrl(value) {
     const text = string(value,2048,'reader URL')
     let url
     try { url = new URL(text) } catch { invalid('reader URL') }
-    if (url.protocol !== 'https:' || url.port || url.username || url.password ||
+    if (catalogUrl(url) || url.protocol !== 'https:' || url.port || url.username || url.password ||
         !/^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*$/i.test(url.hostname) || /\.(?:local|localhost)$/i.test(url.hostname)) invalid('reader URL')
     return text
 }

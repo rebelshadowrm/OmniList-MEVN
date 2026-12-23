@@ -21,13 +21,15 @@ function version(value) {
 }
 function record(value) {
     const row = shape(value,['externalId','installed','played','saveOnly','ambiguous',
-        'version','playedVersion','playedAt'],'inventory record')
+        'version','playedVersion','playedAt','playedStatus'],'inventory record')
     const {installed,played,saveOnly,ambiguous} = row
     if ([installed,played,saveOnly,ambiguous].some(flag => typeof flag !== 'boolean') ||
         installed && saveOnly || !installed && row.version !== undefined ||
+        row.playedStatus !== undefined && (!played || !['playing','completed','on-hold','dropped'].includes(row.playedStatus)) ||
         !played && row.playedVersion !== undefined || !row.playedVersion && row.playedAt !== undefined) invalid('inventory evidence')
     return {externalId:externalId(row.externalId),installed,played,saveOnly,ambiguous,
         ...(row.version !== undefined && {version:version(row.version)}),
+        ...(row.playedStatus !== undefined && {playedStatus:row.playedStatus}),
         ...(row.playedVersion !== undefined && {playedVersion:version(row.playedVersion)}),
         ...(row.playedAt !== undefined && {playedAt:timestamp(row.playedAt)})}
 }

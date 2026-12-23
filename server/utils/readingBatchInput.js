@@ -1,4 +1,5 @@
-const {array, choice, invalid, shape, string} = require('./companionInput')
+const {array, choice, id, invalid, revision, shape, string} = require('./companionInput')
+const {readerUrl,readerRoute,positionMatches,landingFor} = require('./readerLocation')
 const {isReadingChapter, readingResume} = require('./readingResumeInput')
 const {catalogTitleLimit, comics, publicAliases, publicText} = require('./readingTitle')
 
@@ -30,22 +31,15 @@ function progress(value = {}) {
 }
 
 function resumeLocation(rawUrl) {
-    const resumeUrl = string(rawUrl, 2048, 'resume URL')
-    let url
-    try { url = new URL(resumeUrl) } catch { invalid('resume URL') }
-    if (resumeUrl !== rawUrl || /[\s\\]/u.test(resumeUrl) || url.protocol !== 'https:' ||
-        url.port || url.username || url.password ||
-        !/^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*$/i.test(url.hostname) ||
-        /\.(?:local|localhost)$/i.test(url.hostname)) invalid('resume URL')
+    const url = readerUrl(rawUrl)
+    if (!url) invalid('resume URL')
     return url
 }
 
 function sameSeries(url, chapter, origin, series, pattern) {
     if (!series || url.origin !== origin || /%(?:2f|5c|00)/i.test(url.pathname)) return false
-    if (origin === 'https://mangak.io') {
-        const parsed = /^\/([a-z0-9][a-z0-9_-]{0,179})(?:\/((?:vol-\d+-)?(?:chapter-|ch-|extra-)[a-z0-9._-]+))?\/?$/i.exec(url.pathname)
-        return Boolean(parsed && parsed[1] === series && (chapter === null || parsed[2]))
-    }
+    const known = readerRoute(url)
+    if (known) return series===known.series && (chapter===null || positionMatches(url.href,chapter,{origin,series}))
     // The recipe validator accepts only the exact optional VIZ reader query.
     // Other recipes and fragments remain ineligible for structured events.
     if (!pattern || chapter === null || url.hash) return false
@@ -73,7 +67,7 @@ function validateSeriesObservation(event, {origin, series, pattern}) {
 }
 
 function source(value, observed) {
-    shape(value, ['resumeUrl', 'series', 'chapterPattern', 'observations'], 'reading source')
+    shape(value, ['resumeUrl', 'series', 'seriesUrl', 'chapterPattern', 'observations'], 'reading source')
     const url = resumeLocation(value.resumeUrl)
     const {origin} = url
     const resumeUrl = value.resumeUrl
@@ -89,7 +83,16 @@ function source(value, observed) {
         }
     }
     const currentMatches = sameSeries(url, observed.resumeChapter ?? null, origin, series, pattern)
-    if (origin === 'https://mangak.io' && currentMatches) structured.series = series
+    const known = readerRoute(url)
+    if (known && (series && known.series!==series || observed.resumeChapter && !positionMatches(resumeUrl,observed.resumeChapter))) {
+        invalid('current chapter location')
+    }
+    if (known && currentMatches) structured.series = series
+    if (value.seriesUrl !== undefined) {
+        const seriesUrl = resumeLocation(value.seriesUrl)
+        if (seriesUrl.origin!==origin || seriesUrl.href!==landingFor(value)) invalid('series page')
+        structured.seriesUrl=seriesUrl.href
+    }
     let observations
     if (value.observations !== undefined) {
         if (!currentMatches) invalid('current series location')
@@ -127,13 +130,23 @@ function capture(value) {
 }
 
 function request(value) {
-    shape(value, ['savedWorkRevision', 'allowProviders', 'captures'], 'reading batch')
+    shape(value, ['savedWorkRevision', 'allowProviders', 'captures', 'expected'], 'reading batch')
     if (value.allowProviders !== undefined && typeof value.allowProviders !== 'boolean') invalid('provider search permission')
     const captures = array(value.captures, maxCaptures, capture, 'reading captures')
     if (!captures.length || new Set(captures.map(item => item.sourceKey)).size !== captures.length) invalid('distinct reading captures')
     const savedWorkRevision = value.savedWorkRevision === undefined ? undefined :
         choice(value.savedWorkRevision, [1], 'saved work revision')
-    return {...(savedWorkRevision && {savedWorkRevision}), allowProviders:value.allowProviders === true, captures}
+    let expected
+    if (value.expected !== undefined) {
+        if (!savedWorkRevision || value.allowProviders || value.expected?.length!==captures.length) invalid('match preview')
+        expected=array(value.expected,50,(entry,i)=>{
+            const row=shape(entry,['sourceKey','mediaId','trackingId','mediaRevision','sourceRevision'],'match preview')
+            if (row.sourceKey!==captures[i].sourceKey) invalid('match source')
+            return {sourceKey:row.sourceKey,mediaId:id(row.mediaId),trackingId:row.trackingId===null?null:id(row.trackingId),
+                mediaRevision:revision(row.mediaRevision),sourceRevision:revision(row.sourceRevision)}
+        },'match preview')
+    }
+    return {...(savedWorkRevision && {savedWorkRevision}), allowProviders:value.allowProviders === true, captures, ...(expected && {expected})}
 }
 
 module.exports = {request, sourceKey, observation, validateSeriesObservation}

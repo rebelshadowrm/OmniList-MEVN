@@ -22,7 +22,9 @@ function recordDetail(provider,payload) {
     const image=publicImage(kitsu?row.posterImage?.large??row.posterImage?.original:row.image?.url?.original??row.image?.url?.thumb)
     const banner=kitsu?publicImage(row.coverImage?.large??row.coverImage?.original):undefined
     const score=Number(kitsu?row.averageRating:row.bayesian_rating??row.rating)
-    const chapters=Number(row.chapterCount??row.latest_chapter),volumes=Number(row.volumeCount)
+    // The most recent release can have gaps or use edition-specific labels.
+    // It is not a published chapter count for this edition.
+    const chapters=Number(row.chapterCount),volumes=Number(row.volumeCount)
     const genres=terms(row.genres),tags=terms(row.categories)
     return JSON.parse(JSON.stringify({description:text(row.synopsis??row.description,30000),status:text(row.status,140),
         startDate:date(row.startDate??row.year),endDate:date(row.endDate),

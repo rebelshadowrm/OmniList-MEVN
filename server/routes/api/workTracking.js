@@ -24,12 +24,12 @@ router.get('/:id', async (req,res) => {
     const owner = req.user.user._id
     const binding = await workTracking(owner,id(req.params.id))
     const item = binding && await Item.findOne({user:owner,_id:binding.trackingId}).select('_id +companion').lean()
-    const sources = item ? await ReadingRecovery.find({owner,trackingId:binding.trackingId})
+    const sources = item ? await ReadingRecovery.find({owner,trackingId:binding.trackingId,
+        $or:[{mediaId:binding.mediaId},{mediaId:null}]})
         .sort({'capture.progress.observedAt':-1,_id:-1}).select(places.fields).lean() : []
     const resume = item && places.currentPlace(item,sources)
-    const pending = binding?.workState === 'details-under-review' && await ReadingRecovery.findOne({
-        owner,trackingId:binding.trackingId,resolution:'ambiguous',reviewBatchId:{$ne:null},
-    }).select('reviewBatchId sourceKey').lean()
+    const pending = binding?.workState === 'details-under-review' &&
+        sources.find(row=>places.readerSource(row) && row.resolution==='ambiguous' && row.reviewBatchId)
     let editionReview
     if (pending) {
         const batch = await Batch.findOne({_id:pending.reviewBatchId,owner,savedWorkRevision:1},
@@ -42,7 +42,7 @@ router.get('/:id', async (req,res) => {
         }
     }
     res.json({binding, ...(editionReview && {editionReview}), ...(resume && {resume}),
-        ...(req.query.ownerProof === '1' && {ownerId:String(owner),hasReadingSources:sources.length > 0})})
+        ...(req.query.ownerProof === '1' && {ownerId:String(owner),hasReadingSources:sources.some(places.readerSource)})})
 })
 
 router.get('/:id/positions', async (req,res) => {

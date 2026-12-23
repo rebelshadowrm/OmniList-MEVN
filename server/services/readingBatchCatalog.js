@@ -5,13 +5,15 @@ const Companion = require('./companion')
 const Resolution = require('./readingResolution')
 const Providers = require('./readingBatchProviders')
 const Item = require('../models/mediaListItem')
+const Entity = require('../models/catalogEntity')
 const MaintainerReview = require('../models/readingMaintainerReview')
 const {ReadingRecovery} = require('../models/companion')
 const {saveObservations} = require('./readingObservations')
 const {ApiError} = require('../utils/companionInput')
-const {publicText, serialComic} = require('../utils/readingTitle')
+const {publicText, serialComic, comics} = require('../utils/readingTitle')
 const {chapterNumber, splitBoundary} = require('../utils/readingPosition')
 const {validateSeriesObservation} = require('../utils/readingBatchInput')
+const {positionMatches,readerRoute,readerUrl,catalogUrl} = require('../utils/readerLocation')
 
 function multiplePublisherScopes(synopsis) {
     const section = /\*\*original (?:webtoon|comic|manga):\*\*\s*([^]*?)(?:\*\*|$)/iu.exec(synopsis ?? '')?.[1]
@@ -67,9 +69,76 @@ async function boundMedia(owner, trackingId) {
     return id && Catalog.byId(null, id, null)
 }
 
+function validPosition(capture, stored) {
+    const {source,progress}=capture
+    if (!positionMatches(source.resumeUrl,progress.resumeChapter,source)) return false
+    if (!stored) return true
+    const prior=stored.capture
+    if (catalogUrl(prior.resumeUrl) || catalogUrl(prior.origin)) return false
+    if (prior.resumeUrl===source.resumeUrl) return true
+    const series=prior.series??readerRoute(readerUrl(prior.resumeUrl))?.series
+    return Boolean(series && positionMatches(source.resumeUrl,progress.resumeChapter,{...prior,series}))
+}
+
+// A preview never consults external providers, creates an intake page or edits
+// an account. Fetch the matching catalog set and current bindings once per chunk.
+async function previewMatches(owner,captures) {
+    const terms = captures.map(c=>termsFor(c,false))
+    const names = [...new Set(terms.flatMap(t=>Resolution.termsFor(t).names))]
+    const [catalog,sources] = await Promise.all([
+        Catalog.searchSharedComics(names,null,{includeAllChoices:true}),
+        ReadingRecovery.find({owner,sourceKey:{$in:captures.map(c=>c.sourceKey)}})
+            .select('sourceKey trackingId mediaId resolution sourceRevision capture.resumeUrl capture.series capture.origin capture.pattern').lean(),
+    ])
+    const [matches,tracks] = await Promise.all([
+        Promise.all(terms.map(t=>Resolution.shared(owner,t,null,catalog))),
+        Item.find({user:owner,mediaType:{$in:comics}})
+            .select('catalogEntityId +mediaIdentityId').lean(),
+    ])
+    const current = new Map(sources.map(s=>[s.sourceKey,s]))
+    const byId = new Map(tracks.map(t=>[String(t._id),String(t.catalogEntityId??t.mediaIdentityId)]))
+    const byWork = new Map()
+    for (const [trackingId,id] of byId) {
+        if (!byWork.has(id)) byWork.set(id,[])
+        byWork.get(id).push(trackingId)
+    }
+    // A verified owner choice has precedence over a new title search. Include
+    // editions whose canonical titles no longer match the reader's title.
+    const ids = sources.flatMap(s=>byId.get(String(s.trackingId))??[]).filter(id=>/^[0-9a-f]{24}$/.test(id))
+    const bound = ids.length ? await Entity.find({_id:{$in:ids},kind:{$in:comics},provisionalOwner:null,
+        mergedInto:null,workState:{$ne:'details-under-review'}})
+        .select('title overrides.title identityRevision kind publication.format snapshot.format').lean() : []
+    const bindings = new Map(bound.filter(work=>serialComic(work)).map(work=>[String(work._id),work]))
+    const rows=captures.map((capture,i)=>{
+        const {sourceKey}=capture
+        const stored=current.get(sourceKey),decision=matches[i]
+        const hold=(reason,state='held')=>({sourceKey,state,reason})
+        if (!validPosition(capture,stored)) return hold('invalid-position')
+        if (stored?.resolution && stored.resolution!=='identified') {
+            return hold(stored.resolution,stored.resolution==='ambiguous'?'ambiguous':'held')
+        }
+        if (stored) {
+            const trackingId=String(stored.trackingId),mediaId=byId.get(trackingId),work=bindings.get(mediaId)
+            if (!work || stored.mediaId && String(stored.mediaId)!==mediaId || byWork.get(mediaId).length!==1) return hold('source-changed')
+            return {sourceKey,state:'ready',trackingId,mediaId,mediaRevision:work.identityRevision??0,
+                title:work.overrides?.title||work.title,sourceRevision:stored.sourceRevision??0}
+        }
+        if (decision.state==='review') return hold(decision.reason??'multiple-candidates',decision.items?.length>=2?'ambiguous':'held')
+        if (decision.state!=='single') return hold('no-catalog-match','unmatched')
+        if (multiplePublisherScopes(capture.synopsis) && splitDecision(capture,decision).state!=='single') return hold('mixed-source')
+        const {id:mediaId,revision:mediaRevision,title,workState}=decision.item
+        const tracked=byWork.get(mediaId)??[]
+        if (workState==='details-under-review' || tracked.length>1) return hold('identity-review')
+        const trackingId=tracked[0]??null
+        return {sourceKey,state:'ready',mediaId,mediaRevision,title,trackingId,sourceRevision:0}
+    })
+    return {ownerId:String(owner),rows}
+}
+
 function captureSource(capture) {
     const {source, progress = {}} = capture
     return {title:capture.title, origin:source.origin, resumeUrl:source.resumeUrl,
+        ...(source.seriesUrl && {seriesUrl:source.seriesUrl}),
         ...(source.series && {series:source.series, pattern:source.chapterPattern}),
         ...(progress.resumeChapter && {resumeChapter:progress.resumeChapter}),
         progress, observations:[{url:source.resumeUrl, chapter:progress.resumeChapter ?? null, episodeId:null,
@@ -191,15 +260,19 @@ function resolutionFor(decision, pending, review) {
         decision.reason === 'providers-not-requested' ? 'not-searched' : 'incomplete'
 }
 
-async function persist({owner, device, batchId, capture, decision, previous, save, savedWorkRevision, retryAt, evidenceRevision, deferredBinding},
+async function persist({owner, device, batchId, capture, decision, previous, save, savedWorkRevision, retryAt, evidenceRevision, deferredBinding, expected},
     run = apply => Companion.runReadingCapture(owner, device, apply, savedWorkRevision === 1)) {
     return run(async ({context, tracking, loadTracking, editTracking, linkTracking}) => {
         const {session} = context
         const filter = {owner, sourceKey:capture.sourceKey}
         const stored = await ReadingRecovery.findOne(filter).session(session).lean()
+        if (catalogUrl(capture.source.resumeUrl) || stored && catalogUrl(stored.capture?.resumeUrl)) throw changed()
+        if (expected && (expected.sourceKey!==capture.sourceKey || !validPosition(capture,stored) ||
+            (stored?.sourceRevision??0)!==expected.sourceRevision ||
+            !['single','bound'].includes(decision.state) || stored && String(stored.trackingId)!==expected.trackingId)) throw changed()
         if (stored) await loadTracking?.({_id:stored.trackingId})
         const current = stored && tracking.get(String(stored.trackingId))
-        if (stored && !current) throw changed()
+        if (stored && (!current || stored.mediaId && String(stored.mediaId)!==current.value.media.id)) throw changed()
         if (previous && (stored?.reviewBatchId && String(stored.reviewBatchId) !== String(batchId) || !current || String(current.resourceId) !== previous.trackingId ||
             current.value.media.id !== previous.mediaId || !(current.value.media.provisional ||
                 savedWorkRevision && stored.resolution === 'ambiguous'))) throw changed()
@@ -215,6 +288,15 @@ async function persist({owner, device, batchId, capture, decision, previous, sav
         let privateCapture = savedWorkRevision && stored ? stored.capture : mergeCapture(stored?.capture, captureSource(capture))
         if (savedWorkRevision && stored) {
             for (const event of capture.source.observations ?? []) validateSeriesObservation(event, stored.capture)
+            // Re-saving another open chapter on the same reader must retain the
+            // exact URL without displacing a manually chosen position.
+            if (expected && privateCapture.resumeUrl!==capture.source.resumeUrl) {
+                const [position]=captureSource(capture).observations
+                const history=privateCapture.observations??[]
+                if (!history.some(item=>item.url===position.url && (item.displayChapter??item.chapter)===position.chapter)) {
+                    privateCapture={...privateCapture,observations:[position,...history]}
+                }
+            }
         }
         if (decision.state === 'keep') {
             if (savedWorkRevision) throw changed()
@@ -260,20 +342,31 @@ async function persist({owner, device, batchId, capture, decision, previous, sav
         const media = await Catalog.serialize(entity, session)
         await loadTracking?.({$or:[{catalogEntityId:media.id},{mediaIdentityId:media.id}]},media.id)
         const targets = [...tracking.values()].filter(entry => entry.value.media.id === media.id)
+        if (expected && (media.provisional || media.workState==='details-under-review' || media.id!==expected.mediaId ||
+            media.revision!==expected.mediaRevision || targets.length>1 ||
+            (expected.trackingId && String(targets[0]?.resourceId)!==expected.trackingId))) throw changed()
         // A retry can now point at a second, independently edited tracking row.
         // Keep both and finish this row as review so the batch can advance.
         const collision = savedWorkRevision && current && current.value.media.id !== media.id && targets.length > 0
         // Both the deferred row and its destination must still belong to
         // untouched imports. An edit at either end makes this an owner choice.
-        const attach = collision && targets.length === 1 && decision.state === 'single' &&
+        const reuse = decision.state==='select' && decision.reuseTrackingId
+        if (reuse && (!collision || targets.length!==1 || String(targets[0].resourceId)!==reuse)) throw changed()
+        const unchangedIntake = collision && targets.length === 1 &&
             current.value.media.workState === 'details-under-review' && current.value.media.revision === 1 &&
             stored.sourceRevision === 1 && stored.importTrackingRevision === current.sequence &&
-            stored.resolution === 'retryable' && !stored.retained && !stored.enrichment &&
+            !stored.retained && !stored.enrichment &&
+            await ReadingRecovery.countDocuments({owner, trackingId:current.resourceId}).session(session) === 1
+        const retryAttach = unchangedIntake && decision.state==='single' && stored.resolution === 'retryable' &&
             deferredBinding?.trackingId === String(current.resourceId) && deferredBinding.trackingRevision === current.sequence &&
             deferredBinding.sourceKey === capture.sourceKey && deferredBinding.mediaId === current.value.media.id &&
-            await ReadingRecovery.countDocuments({owner, trackingId:current.resourceId}).session(session) === 1 &&
             Boolean(await ReadingRecovery.exists({owner,trackingId:targets[0].resourceId,sourceRevision:1,
                 importTrackingRevision:targets[0].sequence,resolution:'identified'}).session(session))
+        // Only the explicitly selected, current account row may receive an
+        // untouched review source. Never combine two personal histories.
+        const attach = retryAttach || unchangedIntake && reuse && stored.resolution==='ambiguous' &&
+            !await Item.exists({_id:current.resourceId,user:owner,$or:[{'companion.favorite':{$exists:true}},
+                {'privateExactResume.resume':{$ne:null}}]}).session(session)
         const multiple = targets.length > 1 || collision && !attach
         if (multiple && decision.state === 'select') {
             throw new ApiError(409, 'duplicate_tracking', 'Review duplicate Website list entries before selecting this edition.')
@@ -281,7 +374,7 @@ async function persist({owner, device, batchId, capture, decision, previous, sav
 
         let trackingId = current && String(current.resourceId)
         let importedPosition = false
-        if (savedWorkRevision && alreadyLinked && !multiple && !stored.splitSource && !multiplePublisherScopes(capture.synopsis)) {
+        if (savedWorkRevision && !expected && alreadyLinked && !multiple && !stored.splitSource && !multiplePublisherScopes(capture.synopsis)) {
             const later = laterObservation(stored, current, capture)
             if (later) {
                 const {resumeChapter,resumeUrl} = later
@@ -335,7 +428,7 @@ async function persist({owner, device, batchId, capture, decision, previous, sav
                 importedPosition = true
             }
         }
-        if (savedWorkRevision && !multiple && (!current || attach) && targets.length === 1 && decision.state === 'single') {
+        if (savedWorkRevision && !multiple && (!current || attach) && targets.length === 1 && (decision.state === 'single' || reuse)) {
             const existing = targets[0]
             const prior = existing.value
             const advance = {}
@@ -347,10 +440,20 @@ async function persist({owner, device, batchId, capture, decision, previous, sav
             }
             // Advance only a position still owned by this import workflow. An
             // intervening account correction or reading event invalidates this fence.
-            if (Object.keys(advance).length && await ReadingRecovery.exists({owner,trackingId,
+            if (!expected && !reuse && Object.keys(advance).length && await ReadingRecovery.exists({owner,trackingId,
                 importTrackingRevision:existing.sequence, sourceRevision:1, resolution:'identified'}).session(session)) {
                 await editTracking(context,{id:trackingId,baseRevision:existing.sequence,patch:advance},existing)
                 importedPosition = true
+            }
+            // An existing list entry can have confirmed numeric progress but no
+            // return link. Fill the empty pointer only, preserving the user's
+            // score, status, visibility, progress and any earlier choice.
+            if (!importedPosition && prior.resumeChapter==null && validPosition(capture) &&
+                !await Item.exists({_id:trackingId,user:owner,$or:[{'companion.resumeSourceKey':{$ne:null}},
+                    {'privateExactResume.resume':{$ne:null}}]}).session(session)) {
+                await editTracking(context,{id:trackingId,baseRevision:existing.sequence,
+                    patch:{resumeChapter:capture.progress.resumeChapter}},existing)
+                await Item.updateOne({_id:trackingId,user:owner},{$set:{'companion.resumeSourceKey':capture.sourceKey}},{session})
             }
         }
         if (!savedWorkRevision && current && (capture.status !== undefined || capture.source.observations !== undefined) && !multiple &&
@@ -368,7 +471,7 @@ async function persist({owner, device, batchId, capture, decision, previous, sav
         const reviewBatchId = review && savedWorkRevision ? batchId : null
         if (!stored || String(stored.reviewBatchId ?? '') !== String(reviewBatchId ?? '') || resolution !== stored.resolution || trackingId !== String(stored.trackingId) || !isDeepStrictEqual(stored.capture, privateCapture)) {
             const captureChanged = !stored || !isDeepStrictEqual(stored.capture, privateCapture)
-            await ReadingRecovery.updateOne(filter, {$set:{trackingId, capture:privateCapture, ...(resolution && {resolution,reviewBatchId}),
+            await ReadingRecovery.updateOne(filter, {$set:{trackingId,mediaId:target.id,capture:privateCapture, ...(resolution && {resolution,reviewBatchId}),
                 ...(multiplePublisherScopes(capture.synopsis) && {splitSource:true})},
                 ...(captureChanged && {$inc:{sourceRevision:1}})}, {upsert:true, session})
         }
@@ -419,4 +522,4 @@ async function persist({owner, device, batchId, capture, decision, previous, sav
     })
 }
 
-module.exports = {decide, persist}
+module.exports = {decide,persist,previewMatches}

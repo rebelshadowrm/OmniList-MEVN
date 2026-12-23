@@ -51,6 +51,8 @@ const readingRecovery = new Schema({
     owner: ObjectId,
     sourceKey: String,
     trackingId: ObjectId,
+    // Older rows predate this fence and inherit the owner's tracking binding.
+    mediaId: ObjectId,
     sourceRevision: Number,
     importTrackingRevision: Number,
     splitSource: Boolean,

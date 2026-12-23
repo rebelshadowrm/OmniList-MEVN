@@ -1,4 +1,5 @@
 const {invalid, shape, string} = require('./companionInput')
+const {catalogUrl} = require('./readerLocation')
 
 const capture = '([^/]+)'
 const chapterToken = /^(?=.*[\p{L}\p{N}])[\p{L}\p{M}\p{N} ._-]+$/u
@@ -9,7 +10,7 @@ function checkedOrigin(value) {
     const text = string(value, 253, 'source origin')
     let parsed
     try { parsed = new URL(text) } catch { invalid('source origin') }
-    if (parsed.origin !== text || parsed.protocol !== 'https:' || parsed.port || parsed.username || parsed.password ||
+    if (catalogUrl(parsed) || parsed.origin !== text || parsed.protocol !== 'https:' || parsed.port || parsed.username || parsed.password ||
         !/^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*$/i.test(parsed.hostname) || /\.(?:local|localhost)$/i.test(parsed.hostname)) invalid('source origin')
     return text
 }

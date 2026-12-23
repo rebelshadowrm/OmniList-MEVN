@@ -3,25 +3,28 @@ const Item = require('../models/mediaListItem')
 const Entity = require('../models/catalogEntity')
 const {ApiError} = require('../utils/companionInput')
 const {chapterNumber} = require('../utils/readingPosition')
+const {readerSource,sourceForWork,catalogUrl,positionMatches} = require('../utils/readerLocation')
 
-const fields = 'trackingId sourceKey sourceRevision capture.resumeUrl capture.resumeChapter capture.chosenAt capture.progress.observedAt resolution reviewBatchId'
+const fields = 'trackingId mediaId sourceKey sourceRevision capture.origin capture.series capture.pattern capture.resumeUrl capture.resumeChapter capture.chosenAt capture.progress.observedAt resolution reviewBatchId'
 
 function exactResume(item) {
     const state = item.privateExactResume ?? {}
     const sourceRevision = state.revision ?? 0
-    if (!state.resume) return {state:'unmatched',sourceRevision,resume:null}
+    if (!state.resume || catalogUrl(state.resume.url)) return {state:'unmatched',sourceRevision,resume:null}
     const stale = state.stale || state.mediaId !== String(item.catalogEntityId ?? item.mediaIdentityId) ||
         state.resume.chapter !== (item.companion?.resumeChapter ?? null) ||
         state.completedChapter !== (item.companion?.completedChapter ?? null) ||
         state.progress !== (item.progress >= 0 ? item.progress : null)
-    return stale ? {state:'stale',sourceRevision,resume:null} : {state:'exact',sourceRevision,resume:state.resume}
+    const resume={...state.resume}
+    if (catalogUrl(resume.alternateUrl)) delete resume.alternateUrl
+    return stale ? {state:'stale',sourceRevision,resume:null} : {state:'exact',sourceRevision,resume}
 }
 
 // A recent observation is not necessarily the owner's chosen place. In particular,
 // a manual correction may no longer have any corresponding URL at all.
 function currentPlace(item, sources) {
     const chapter = item.companion?.resumeChapter ?? null
-    const matching = sources.filter(row => row.capture?.resumeUrl?.startsWith('https://') &&
+    const matching = sources.filter(row => readerSource(row) && positionMatches(row.capture?.resumeUrl,chapter,row.capture) &&
         (row.capture.resumeChapter ?? null) === chapter)
     const selected = matching.find(row => row.sourceKey === item.companion?.resumeSourceKey)
     const source = selected ?? matching[0]
@@ -35,6 +38,8 @@ async function overview(owner, items) {
     const byTracking = new Map()
     for (const row of sources) {
         const key = String(row.trackingId)
+        const item=byId.get(key)
+        if (!item || !sourceForWork(row,item.catalogEntityId??item.mediaIdentityId)) continue
         if (!byTracking.has(key)) byTracking.set(key,[])
         byTracking.get(key).push(row)
     }
@@ -69,14 +74,14 @@ async function positions(owner, binding, after) {
     const rows = await ReadingRecovery.find({owner,trackingId}).sort({'capture.progress.observedAt':-1,_id:-1}).select(fields).lean()
     const item = await Item.findOne({user:owner,_id:trackingId}).select('+companion').lean()
     if (!item) throw new ApiError(404,'not_found','Reading entry not found.')
-    const byKey = new Map(rows.map(row=>[row.sourceKey,row]))
+    const byKey = new Map(rows.filter(row=>sourceForWork(row,mediaId)).map(row=>[row.sourceKey,row]))
     const events = await ReadingObservation.find({owner,sourceKey:{$in:[...byKey.keys()]},...(after && {_id:{$lt:after}})})
         .sort({_id:-1}).limit(51).select('sourceKey eventKey resumeUrl resumeChapter observedAt').lean()
     const page = events.slice(0,50)
-    return {ownerId:String(owner),mediaId,trackingId,trackingRevision,resume:currentPlace(item,rows) ?? null,
-        entries:page.map(({sourceKey,eventKey,resumeUrl,resumeChapter,observedAt})=>({
+    return {ownerId:String(owner),mediaId,trackingId,trackingRevision,resume:currentPlace(item,[...byKey.values()]) ?? null,
+        entries:page.filter(e=>!catalogUrl(e.resumeUrl)).map(({sourceKey,eventKey,resumeUrl,resumeChapter,observedAt})=>({
             sourceKey,sourceRevision:byKey.get(sourceKey).sourceRevision ?? 0,eventKey,resumeUrl,
             resumeChapter:resumeChapter ?? null,observedAt})),next:events.length>50?String(page.at(-1)._id):null}
 }
 
-module.exports = {overview,positions,currentPlace,fields,exactResume}
+module.exports = {overview,positions,currentPlace,fields,exactResume,readerSource}

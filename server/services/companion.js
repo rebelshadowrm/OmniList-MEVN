@@ -6,6 +6,7 @@ const Enrichment = require('./readingEnrichment')
 const ReadingResolution = require('./readingResolution')
 const {saveObservations} = require('./readingObservations')
 const {exactResume} = require('./readingPlaces')
+const {readerSource,catalogUrl,sourceForWork} = require('../utils/readerLocation')
 const Entity = require('../models/catalogEntity')
 const Source = require('../models/entitySource')
 const Item = require('../models/mediaListItem')
@@ -79,7 +80,7 @@ function trackingValue(item, media) {
         following: personal.following ?? false,
         monitoring: personal.monitoring ?? null,
         ...(!item.catalogEntityId && item.companionPrivate !== true && {legacy: true}),
-        readingSources: personal.readingSources ?? [],
+        readingSources: (personal.readingSources ?? []).filter(source=>!catalogUrl(source.url)),
         visibility:item.companionPrivate ? 'private' : 'public',
         notes: item.notes || null, personalTags: item.personalTags ?? [],
         installedVersion: versionValue(item.installedVersion),
@@ -256,6 +257,12 @@ async function editTracking(context, entry, current, media, {publicTracking = fa
             {$set:{'privateExactResume.stale':true}},{session})
     }
     if (current && media && (refreshIdentity || current.value.media.id !== media.id)) {
+        // A reviewed promotion is an intentional identity change. Advance only
+        // sources bound to the old work, inside the same tracking transaction.
+        if (current.value.media.id!==media.id && readingKinds.includes(media.kind)) {
+            await ReadingRecovery.updateMany({owner,trackingId:current.resourceId,
+                mediaId:{$in:[null,current.value.media.id]}},{$set:{mediaId:media.id}},{session})
+        }
         const identity = listShape(media)
         if (item.catalogEntityId && !media.provisional) identity.catalogEntityId = media.id
         for (const field of ['catalogEntityId', 'mediaId', 'animeId', 'title', 'entityRef', 'source', 'mediaType', 'externalId', 'sourceId']) {
@@ -621,26 +628,32 @@ function runMaintainerReadingReview(owner, apply) {
 
 async function readInventory(owner, id, device) {
     if (!await Device.exists(browserFilter(owner,device))) throw browserDenied()
-    if (!await Item.exists({_id:id,user:owner,mediaType:{$in:readingKinds}})) throw missing()
+    const item=await Item.findOne({_id:id,user:owner,mediaType:{$in:readingKinds}}).select('catalogEntityId +mediaIdentityId').lean()
+    if (!item) throw missing()
     const rows = await ReadingRecovery.find({owner,trackingId:id}).sort('sourceKey').lean()
     if (!rows.length) throw missing()
-    return inventoryRows(rows)
+    return inventoryRows(rows.filter(row=>sourceForWork(row,item.catalogEntityId??item.mediaIdentityId)))
 }
 
-const inventoryRows = (rows, revised = false, selectedSource) => rows.map(row => ({sourceKey:row.sourceKey,...row.capture,
+const inventoryRows = (rows, revised = false, selectedSource) => rows.filter(readerSource).map(row => ({sourceKey:row.sourceKey,...row.capture,
+    ...(row.capture.observations && {observations:row.capture.observations.filter(event=>!catalogUrl(event.url) && !catalogUrl(event.alternateUrl))}),
     ...(row.retained && {retained:row.retained}), ...(revised && {sourceRevision:row.sourceRevision ?? 0,
         resolution:row.resolution ?? null,...(selectedSource === row.sourceKey && {selected:true})})}))
 
 function observationPage(trackingId, sourceKey, rows) {
     const page = rows.slice(0,50)
-    return {sourceKey, trackingId, observations:page.map(({eventKey,resumeUrl,resumeChapter,observedAt}) =>
+    return {sourceKey, trackingId, observations:page.filter(event=>!catalogUrl(event.resumeUrl)).map(({eventKey,resumeUrl,resumeChapter,observedAt}) =>
         ({eventKey, resumeUrl, resumeChapter:resumeChapter ?? null, observedAt})),
         ...(rows.length > 50 && {next:String(page.at(-1)._id)})}
 }
 
 async function readInventoryObservations(owner, trackingId, device, sourceKey, after) {
     if (!await Device.exists(browserFilter(owner,device))) throw browserDenied()
-    if (!await ReadingRecovery.exists({owner, trackingId, sourceKey})) throw missing()
+    const [source,item]=await Promise.all([
+        ReadingRecovery.findOne({owner,trackingId,sourceKey}).select('mediaId capture.origin capture.resumeUrl').lean(),
+        Item.findOne({_id:trackingId,user:owner,mediaType:{$in:readingKinds}}).select('catalogEntityId +mediaIdentityId').lean(),
+    ])
+    if (!source || !item || !sourceForWork(source,item.catalogEntityId??item.mediaIdentityId)) throw missing()
     const rows = await ReadingObservation.find({owner, sourceKey, ...(after && {_id:{$gt:after}})})
         .sort('_id').limit(51).select('eventKey resumeUrl resumeChapter observedAt').lean()
     return observationPage(trackingId,sourceKey,rows)
@@ -686,7 +699,7 @@ async function readReadingPage(owner, requested, device) {
         return {ownerId:String(owner),items:requested.map(({trackingId,sourceKey}) => {
             const binding = bindings.get(trackingId)
             const row = byKey.get(sourceKey)
-            if (!binding || !row || String(row.trackingId) !== trackingId) return {trackingId,sourceKey,missing:true}
+            if (!binding || !row || !sourceForWork(row,binding.mediaId) || String(row.trackingId) !== trackingId) return {trackingId,sourceKey,missing:true}
             return {binding,rows:inventoryRows([row],true,chosen.get(trackingId)),...observationPage(trackingId,sourceKey,row.events)}
         })}
     })
@@ -702,7 +715,8 @@ async function readReadingBinding(owner, trackingId, device) {
         if (!entity) throw missing()
         const rows = await ReadingRecovery.find({owner,trackingId}).sort('sourceKey').session(session).lean()
         if (!rows.length) throw missing()
-        return {rows:inventoryRows(rows,true,item.companion?.resumeSourceKey),binding:await saveTrackingBinding(context,item,entity)}
+        return {rows:inventoryRows(rows.filter(row=>sourceForWork(row,entity._id)),true,item.companion?.resumeSourceKey),
+            binding:await saveTrackingBinding(context,item,entity)}
     })
 }
 
@@ -715,7 +729,7 @@ async function writeReadingProgress(owner, key, input, device) {
         const current = tracking.get(trackingId)
         const filter = {owner,trackingId,sourceKey}
         const row = await ReadingRecovery.findOne(filter).session(session).lean()
-        if (!row || !current || !readingKinds.includes(current.value.media.kind)) throw missing()
+        if (!row || !current || !sourceForWork(row,current.value.media.id) || !readingKinds.includes(current.value.media.kind)) throw missing()
         if (choosing && current.value.media.id !== input.mediaId) throw missing()
         if (current.sequence !== baseTrackingRevision) throw conflict(trackingId)
         const currentSourceRevision = row.sourceRevision ?? 0
@@ -797,7 +811,8 @@ async function saveInventory(owner,key,rows,device) {
             const stored = await ReadingRecovery.findOne({owner,sourceKey}).session(session).lean()
             if (stored) {
                 const current = tracking.get(String(stored.trackingId))
-                if (!current || mediaId && current.value.media.id !== mediaId || !isDeepStrictEqual(stored.capture,capture)) {
+                if (!current || !sourceForWork(stored,current.value.media.id) ||
+                    mediaId && current.value.media.id !== mediaId || !isDeepStrictEqual(stored.capture,capture)) {
                     throw new ApiError(409,'reading_inventory_changed','Review the existing recovery record before changing it')
                 }
                 results.push({type:'tracking',id:String(stored.trackingId),sourceKey,skipped:true})
@@ -814,7 +829,7 @@ async function saveInventory(owner,key,rows,device) {
                 result = await editTracking(context,{baseRevision:0,patch:{...inventoryProgress(capture),...personal}},null,media)
                 byMedia.set(media.id,[result])
             }
-            await ReadingRecovery.create([{owner,sourceKey,trackingId:result.id,capture}],{session})
+            await ReadingRecovery.create([{owner,sourceKey,trackingId:result.id,mediaId:media.id,capture}],{session})
             results.push({...result,sourceKey})
         }
         return results
@@ -929,7 +944,7 @@ async function changeInventoryEnrichment(owner,key,input,device) {
                 const linked = await linkTracking(context,{id:input.id,mediaId:input.target,baseRevision:input.baseRevision,patch:{}},
                     current,tracking,async (media,duplicate) => {
                         if (media.provisional || media.id !== proposal.id || (duplicate?.sequence ?? 0) !== input.targetRevision) throw conflict(input.id)
-                        const values = {enrichment:{state:'accepted',rejected,target:media.id}}
+                        const values = {mediaId:media.id,enrichment:{state:'accepted',rejected,target:media.id}}
                         const aliases = input.keepAliases ? saved.input.aliases ?? [] : []
                         const original = await Item.findOne({_id:input.id,user:owner}).select('+privateExactResume').session(session).lean()
                         if (duplicate) {

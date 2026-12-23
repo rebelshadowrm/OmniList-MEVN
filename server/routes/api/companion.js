@@ -105,7 +105,9 @@ router.get('/desktop-inventory', wrap(async (req,res) => {
 }))
 router.post('/game-cleanup-evidence', wrap(async (req,res) => {
     requireRevision()
-    requireReadingBrowser(req)
+    if (!['omnilist-browser','omnilist-desktop'].includes(req.companionSession?.clientId)) {
+        throw new ApiError(403,'insufficient_scope','An active OmniList Browser or Desktop session is required')
+    }
     res.json(await gameCleanup.read(owner(req),req.body))
 }))
 

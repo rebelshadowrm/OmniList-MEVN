@@ -77,7 +77,8 @@ async function merge(work, targetId, body, session) {
     if (rows.length > 5000) throw conflict('merge_requires_batch','Too many tracking rows for one review transaction.')
     await redirectCollections(work._id,target._id,session)
     await Item.updateMany(tracked(work._id), {$set:{catalogEntityId:target._id, mediaIdentityId:target._id}}, {session})
-    await ReadingRecovery.updateMany({trackingId:{$in:rows.map(row => row._id)}}, {$set:{resolution:'identified'}}, {session})
+    await ReadingRecovery.updateMany({trackingId:{$in:rows.map(row => row._id)},mediaId:{$in:[null,work._id]}},
+        {$set:{resolution:'identified',mediaId:target._id}}, {session})
     await Reference.updateMany({mediaId:work._id, owner:null}, {$set:{mediaId:target._id}}, {session})
     await Source.updateMany({entityId:work._id}, {$set:{entityId:target._id}}, {session})
     await Entity.updateOne({_id:target._id}, {$inc:{identityRevision:1}}, {session})

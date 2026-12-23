@@ -7,6 +7,7 @@ const {readingKinds} = require('../utils/companionInput')
 const Item = require('../models/mediaListItem')
 const Entity = require('../models/catalogEntity')
 const places = require('./readingPlaces')
+const {catalogUrl} = require('../utils/readerLocation')
 const {transaction,fenceReadingDevice} = require('./companion')
 
 const project = doc => ({
@@ -15,7 +16,7 @@ const project = doc => ({
 
 async function list(owner,after) {
     const records = await PrivateReading.find({owner,...(after && {_id:{$gt:after}})}).sort('_id').limit(51).lean()
-    return {ownerId:owner,rows:records.slice(0,50).map(project),next:records.length>50 ? String(records[49]._id) : null}
+    return {ownerId:owner,rows:records.slice(0,50).filter(row=>!catalogUrl(row.entry.url)).map(project),next:records.length>50 ? String(records[49]._id) : null}
 }
 
 async function save(owner,device,key,body) {
@@ -46,7 +47,7 @@ async function save(owner,device,key,body) {
 }
 async function shelf(owner,after) {
     const records=await Item.find({user:owner,mediaType:{$in:readingKinds},...(after&&{_id:{$gt:after}})})
-        .select('title status catalogEntityId +mediaIdentityId +privateExactResume +personalTags +companion')
+        .select('title status progress catalogEntityId +mediaIdentityId +privateExactResume +personalTags +companion')
         .sort('_id').limit(51).lean()
     const page=records.slice(0,50)
     const saved=await places.overview(owner,page)
@@ -56,8 +57,7 @@ async function shelf(owner,after) {
     const byId=new Map(works.map(w=>[String(w._id),w]))
     const rows=page.map(row=>{
         const id=String(row._id),work=byId.get(String(mediaId(row))),source=saved.get(id)
-        const exact=row.privateExactResume
-        const fallback=exact&&!exact.stale&&work&&exact.mediaId===String(work._id)?exact.resume:null
+        const fallback=work && places.exactResume(row).resume
         const url=source?.url??(!source&&fallback?.url)
         const genres=Array.isArray(work?.snapshot?.genres)?work.snapshot.genres.filter(g=>typeof g==='string'):[]
         return {id,title:row.title,status:row.status,mediaId:work?String(work._id):null,

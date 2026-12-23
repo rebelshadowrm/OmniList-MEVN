@@ -1,4 +1,5 @@
 const {canonicalEntityRef,catalogRef} = require('./entityRef')
+const {catalogUrl} = require('./readerLocation')
 const {GameError, privateTrackingText, sourceIdentity} = require('./gameInput')
 
 const kinds = ['GAME', 'VN', 'AVN', 'ANIME', 'MANGA', 'MANHWA', 'MANHUA', 'WEBCOMIC', 'MOVIE', 'TV', 'BOOK']
@@ -193,7 +194,11 @@ function tracking(value) {
             shape(settings, ['releases', 'versions'], 'monitoring')
             return {releases: bool(settings.releases, 'releases'), versions: bool(settings.versions, 'versions')}
         }),
-        readingSources: v => array(v, 20, link, 'readingSources'),
+        readingSources: v => array(v, 20, item => {
+            const source = link(item)
+            if (catalogUrl(source.url)) invalid('reading source')
+            return source
+        }, 'readingSources'),
     }, 'tracking patch')
 }
 

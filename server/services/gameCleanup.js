@@ -57,9 +57,12 @@ async function read(ownerId,body) {
         }
         const mediaId = String(work._id)
         const meta = source.metadata
-        const pageReady = Boolean(meta.currentVersion?.trim() && meta.description?.trim() && !meta.imageUnavailable &&
-            (!meta.image || own.test(meta.image) && images.has(meta.image.split('/').at(-1))))
-        const page = {thread,mediaId,verification:'verified',pageReady,version:meta.currentVersion,
+        const missing = []
+        if (!meta.currentVersion?.trim()) missing.push('version')
+        if (!meta.description?.trim()) missing.push('description')
+        if (meta.imageUnavailable || meta.image && (!own.test(meta.image) || !images.has(meta.image.split('/').at(-1)))) missing.push('artwork')
+        const page = {thread,mediaId,verification:'verified',pageReady:!missing.length,missing,version:meta.currentVersion,
+            ...(meta.developer && {creator:meta.developer}),
             title:work.overrides?.title || meta.title,archivedAt:source.lastSuccessAt}
         if (!item) return {...page,state:'available'}
         const trackingId = String(item._id)

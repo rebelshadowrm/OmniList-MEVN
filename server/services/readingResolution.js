@@ -193,13 +193,13 @@ function review(rows, reason, terms) {
     return {state:'review', items:[], reason:'more-candidates', candidateCount:rows.length, choicesComplete:false}
 }
 
-async function shared(owner,terms,session=null) {
+async function shared(owner,terms,session=null,prefetched) {
     if (terms.mixedScope) return {state:'private',reason:'mixed-source',source:'omnilist'}
     const scope=termsFor(terms)
     const collected=new Map()
     const [first,...alternate] = scope.names
     for (const query of [[first],alternate].filter(terms => terms.length)) {
-        const {matches,truncated}=await Catalog.searchSharedComics(query,session,{includeAllChoices:terms.includeAllChoices})
+        const {matches,truncated}=prefetched ?? await Catalog.searchSharedComics(query,session,{includeAllChoices:terms.includeAllChoices})
         if (truncated) return {state:'review',items:[],reason:'incomplete',candidateCountLowerBound:21,source:'omnilist'}
         for (const item of matches) {
             if (serialComic(item) && query.some(term => sameTitle(item,term)) && (!scope.explicit||sameTitle(item,scope.explicit))) {

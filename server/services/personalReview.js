@@ -7,12 +7,14 @@ const {hash}=require('../utils/discoveryInput')
 const {ApiError}=require('../utils/companionInput')
 const {parse}=require('../utils/personalReview')
 const {linkFor}=require('../../shared/companion/v1/private-review.mjs')
+const {catalogUrl}=require('../utils/readerLocation')
 const conflict=()=>new ApiError(409,'changed_review','This source has a different decision or conflicting evidence. Reload and review it separately.')
 
 const view=row=>({id:String(row._id),record:row.record,state:row.state,revision:row.revision,...(row.target&&{target:row.target})})
 async function list(owner,after){
     const rows=await PersonalDecision.find({owner,...(after&&{_id:{$gt:after}})}).sort('_id').limit(51).lean()
-    return {ownerId:owner,rows:rows.slice(0,50).map(view),next:rows.length>50?String(rows[49]._id):null}
+    return {ownerId:owner,rows:rows.slice(0,50).filter(row=>row.record.source!=='reading'||!catalogUrl(row.record.url)).map(view),
+        next:rows.length>50?String(rows[49]._id):null}
 }
 
 // Preserve an already edited reading link. A decision never supplies a reading

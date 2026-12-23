@@ -3,6 +3,7 @@ const {ObjectId, Mixed} = Schema.Types
 
 const row = new Schema({
     capture: {type:Mixed, required:true},
+    expected: Mixed,
     outcome: Mixed,
     choices: Mixed,
     retryAt: Date,

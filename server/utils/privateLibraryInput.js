@@ -1,5 +1,6 @@
 // Private, owner-scoped evidence. No URLs from here are fetched by the server.
 const {safeReturnUrl} = require('../../shared/companion/v1/private-review.mjs')
+const {catalogUrl} = require('./readerLocation')
 const {shape,array,choice,string,invalid,revision} = require('./companionInput')
 const {sourceIdOnly,sourceIdentity,privateTrackingText} = require('./gameInput')
 const labelSizes = {title:240,developer:160,description:3000,version:80,author:160,chapter:80}
@@ -72,6 +73,7 @@ function readingLink(input) {
     const allowed=['title','chapter','tags','readAt','author','description']
     const {url,...rest}=shape(input,[...allowed,'url'],'private reading link')
     if(!rest.title)invalid('reader title')
+    if(catalogUrl(url))invalid('reader URL')
     return {...metadata(rest,allowed),url:address(url)}
 }
 function inventoryRecord(input) {
