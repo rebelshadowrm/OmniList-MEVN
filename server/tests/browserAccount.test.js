@@ -235,6 +235,52 @@ test('series-only imports keep owner edits, then accept only the first real chap
     assert.ok(!positionMatches(tagged.split('/Gx')[0],'9'))
 }))
 
+test('unfinished series accept exact chapter observations without moving the owner’s place or resolving the work',()=>withSite(async ({send,account,calls})=>{
+    const me=await account('pending-chapters'),other=await account('another-reader')
+    const chapter=value=>{
+        const item=capture(value)
+        item.source.observations=[{resumeUrl:item.source.resumeUrl,resumeChapter:value,observedAt}]
+        return item
+    }
+    const preview=async item=>(await send(batches+'/preview',me.browser,payload(item))).rows[0]
+    const stage=async (item,positions,user=me)=>{
+        const request={...payload(item),...(positions&&{expected:[positions]})}
+        const receipt=await send(batches,user.browser,request,202)
+        return (await send(batches+'/'+receipt.batchId+'/process',user.browser,{})).outcomes[0]
+    }
+    const first=await stage(chapter('12'))
+    assert.equal(first.resolution,'not-searched')
+    await send(api+'/mutations',me.website,{type:'tracking',id:first.trackingId,baseRevision:first.saved.trackingRevision,
+        patch:{rating:9,notes:'keep',progress:11}})
+    const next=chapter('13')
+    const {state,positions}=await preview(next)
+    assert.equal(state,'held')
+    assert.equal(positions.positionsOnly,true)
+    const wrong=chapter('13')
+    wrong.source.series='another'
+    wrong.source.resumeUrl=wrong.source.observations[0].resumeUrl='https://mangak.io/another/chapter-13'
+    assert.equal((await preview(wrong)).positions,undefined)
+    assert.equal((await stage(wrong,positions)).reason,'match-changed')
+    assert.equal((await stage(next,positions,other)).reason,'match-changed')
+    assert.equal((await stage(next,{...positions,sourceRevision:positions.sourceRevision+1})).reason,'match-changed')
+    const second=await stage(next,positions)
+    assert.equal(second.trackingId,first.trackingId)
+    assert.equal(second.saved.mediaId,first.mediaId)
+    assert.equal(second.saved.tracking.rating,9)
+    assert.equal(second.saved.tracking.progress,11)
+    assert.equal(second.saved.tracking.notes,'keep')
+    assert.equal(second.saved.tracking.resumeChapter,'12')
+    assert.equal(second.resolution,first.resolution)
+    assert.deepEqual(await stage(next,positions),second)
+    const items=(await send(library,me.browser)).rows
+    assert.equal(items.length,1)
+    assert.equal(items[0].sources[0].url,root+'/chapter-12')
+    assert.ok(items[0].sources[0].positions.some(item=>item.url===next.source.resumeUrl))
+    assert.equal(await ReadingObservation.countDocuments({owner:me.owner}),2)
+    assert.equal((await send(library,other.browser)).rows.length,0)
+    assert.equal(calls.length,0)
+}))
+
 test('confident-only saves do not silently create intake pages when the catalog changes',async()=>withSite(async ({send,account})=>{
     const me=await account('match-reader')
     const title='Paper Lanterns'

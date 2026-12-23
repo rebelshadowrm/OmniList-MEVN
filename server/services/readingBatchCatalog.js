@@ -90,6 +90,19 @@ function firstChapter(capture,stored) {
     return Boolean(page&&!page.chapter&&chapter?.chapter&&page.landing===chapter.landing)
 }
 
+// A known reader can acquire more chapter links while its catalog entry is
+// incomplete. This is never permission to change the selected edition or place.
+function additionalPositions(capture,stored,decision) {
+    const prior=stored?.capture
+    if (!prior || !['not-searched','no-match'].includes(stored.resolution) || stored.splitSource ||
+        stored.reviewBatchId || decision.state!=='miss' || multiplePublisherScopes(capture.synopsis) ||
+        !prior.series || prior.series!==capture.source.series || prior.origin!==capture.source.origin ||
+        (prior.pattern??null)!==(capture.source.chapterPattern??null) || !capture.source.observations?.length ||
+        !positionMatches(prior.resumeUrl,prior.resumeChapter??prior.progress?.resumeChapter,prior)) return false
+    return validPosition(capture,stored) && capture.source.observations.every(event=>
+        positionMatches(event.resumeUrl,event.resumeChapter,prior))
+}
+
 // A preview never consults external providers, creates an intake page or edits
 // an account. Fetch the matching catalog set and current bindings once per chunk.
 async function previewMatches(owner,captures) {
@@ -98,7 +111,7 @@ async function previewMatches(owner,captures) {
     const [catalog,sources] = await Promise.all([
         Catalog.searchSharedComics(names,null,{includeAllChoices:true}),
         ReadingRecovery.find({owner,sourceKey:{$in:captures.map(c=>c.sourceKey)}})
-            .select('sourceKey trackingId mediaId resolution sourceRevision capture.resumeUrl capture.series capture.origin capture.pattern capture.resumeChapter capture.progress.resumeChapter').lean(),
+            .select('sourceKey trackingId mediaId resolution sourceRevision splitSource reviewBatchId capture.resumeUrl capture.series capture.origin capture.pattern capture.resumeChapter capture.progress.resumeChapter').lean(),
     ])
     const [matches,tracks] = await Promise.all([
         Promise.all(terms.map(t=>Resolution.shared(owner,t,null,catalog))),
@@ -116,15 +129,23 @@ async function previewMatches(owner,captures) {
     // editions whose canonical titles no longer match the reader's title.
     const ids = sources.flatMap(s=>byId.get(String(s.trackingId))??[]).filter(id=>/^[0-9a-f]{24}$/.test(id))
     const bound = ids.length ? await Entity.find({_id:{$in:ids},kind:{$in:comics},provisionalOwner:null,
-        mergedInto:null,workState:{$ne:'details-under-review'}})
-        .select('title overrides.title identityRevision kind publication.format snapshot.format').lean() : []
-    const bindings = new Map(bound.filter(work=>serialComic(work)).map(work=>[String(work._id),work]))
+        mergedInto:null})
+        .select('title overrides.title identityRevision workState kind publication.format snapshot.format').lean() : []
+    const bindings = new Map(bound.filter(work=>work.workState!=='details-under-review'&&serialComic(work)).map(work=>[String(work._id),work]))
+    const incomplete = new Map(bound.filter(work=>work.workState==='details-under-review').map(work=>[String(work._id),work]))
     const rows=captures.map((capture,i)=>{
         const {sourceKey}=capture
         const stored=current.get(sourceKey),decision=matches[i]
         const hold=(reason,state='held')=>({sourceKey,state,reason})
         if (!validPosition(capture,stored)) return hold('invalid-position')
         if (stored?.resolution && stored.resolution!=='identified') {
+            const trackingId=String(stored.trackingId),mediaId=byId.get(trackingId),work=incomplete.get(mediaId)
+            if (work && String(stored.mediaId)===mediaId && byWork.get(mediaId)?.length===1 &&
+                additionalPositions(capture,stored,decision)) {
+                // Older clients still see a held catalog match.
+                return {...hold(stored.resolution),positions:{sourceKey,mediaId,trackingId,positionsOnly:true,
+                    mediaRevision:work.identityRevision??0,sourceRevision:stored.sourceRevision??0}}
+            }
             if (['not-searched','no-match'].includes(stored.resolution)&&decision.state==='miss'&&firstChapter(capture,stored)) {
                 return hold('no-catalog-match','unmatched')
             }
@@ -282,10 +303,28 @@ async function persist({owner, device, batchId, capture, decision, previous, sav
         if (catalogUrl(capture.source.resumeUrl) || stored && catalogUrl(stored.capture?.resumeUrl)) throw changed()
         if (expected && (expected.sourceKey!==capture.sourceKey || !validPosition(capture,stored) ||
             (stored?.sourceRevision??0)!==expected.sourceRevision ||
-            !['single','bound'].includes(decision.state) || stored && String(stored.trackingId)!==expected.trackingId)) throw changed()
+            !expected.positionsOnly && !['single','bound'].includes(decision.state) ||
+            stored && String(stored.trackingId)!==expected.trackingId)) throw changed()
         if (stored) await loadTracking?.({_id:stored.trackingId})
         const current = stored && tracking.get(String(stored.trackingId))
         if (stored && (!current || stored.mediaId && String(stored.mediaId)!==current.value.media.id)) throw changed()
+        if (expected?.positionsOnly) {
+            if (savedWorkRevision!==1 || !current || previous || !additionalPositions(capture,stored,decision) ||
+                current.value.media.id!==expected.mediaId || String(stored.mediaId)!==expected.mediaId) throw changed()
+            const entity = await Catalog.byId(null,expected.mediaId,session)
+            if (!entity || String(entity._id)!==expected.mediaId || entity.workState!=='details-under-review' ||
+                (entity.identityRevision??0)!==expected.mediaRevision || !comics.includes(entity.kind)) throw changed()
+            const {trackingId,mediaId,sourceKey}=expected
+            for (const event of capture.source.observations) validateSeriesObservation(event,stored.capture)
+            await saveObservations(owner,sourceKey,capture.source.observations,session)
+            const savedItem = await Item.findOne({_id:trackingId,user:owner}).select(Companion.selected).session(session).lean()
+            if (!savedItem) throw changed()
+            const binding = await Companion.saveTrackingBinding(context,savedItem,entity)
+            const outcome={state:'tentative',resolution:stored.resolution,reason:'no-catalog-match',trackingId,mediaId,
+                saved:{...binding,sourceKey}}
+            await save({outcome},session)
+            return outcome
+        }
         if (previous && (stored?.reviewBatchId && String(stored.reviewBatchId) !== String(batchId) || !current || String(current.resourceId) !== previous.trackingId ||
             current.value.media.id !== previous.mediaId || !(current.value.media.provisional ||
                 savedWorkRevision && stored.resolution === 'ambiguous'))) throw changed()

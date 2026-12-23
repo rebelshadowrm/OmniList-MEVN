@@ -140,9 +140,12 @@ function request(value) {
     if (value.expected !== undefined) {
         if (!savedWorkRevision || value.allowProviders || value.expected?.length!==captures.length) invalid('match preview')
         expected=array(value.expected,50,(entry,i)=>{
-            const row=shape(entry,['sourceKey','mediaId','trackingId','mediaRevision','sourceRevision'],'match preview')
+            const row=shape(entry,['sourceKey','mediaId','trackingId','mediaRevision','sourceRevision','positionsOnly'],'match preview')
             if (row.sourceKey!==captures[i].sourceKey) invalid('match source')
+            if (row.positionsOnly!==undefined && (row.positionsOnly!==true || !row.trackingId ||
+                !captures[i].source.observations?.length)) invalid('existing reader positions')
             return {sourceKey:row.sourceKey,mediaId:id(row.mediaId),trackingId:row.trackingId===null?null:id(row.trackingId),
+                ...(row.positionsOnly && {positionsOnly:true}),
                 mediaRevision:revision(row.mediaRevision),sourceRevision:revision(row.sourceRevision)}
         },'match preview')
     }
