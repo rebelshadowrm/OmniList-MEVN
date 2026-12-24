@@ -16,7 +16,7 @@ function verified(source,id) {
         source.url === sourceIdentity('F95',id).url && metadata.threadUrl === source.url)
 }
 
-async function read(ownerId,body) {
+async function read(ownerId,body,{desktop=false}={}) {
     const {threads} = shape(body,['threads'],'cleanup query')
     const requested = array(threads,100,externalId,'F95 threads')
     if (!requested.length || new Set(requested).size !== requested.length) invalid('distinct F95 threads')
@@ -72,6 +72,14 @@ async function read(ownerId,body) {
             claimed:claimed.some(row => String(row.trackingId) === trackingId),
             status:item.status ?? 'planning',visibility:item.companionPrivate ? 'private' : 'public'}
     })
+    if (desktop) {
+        // A cached search never confers tracking or permission to close a tab.
+        const missing = rows.filter(row => row.state === 'missing')
+        if (missing.length) {
+            const cached = await require('./gameCatalog').cachedF95Titles(missing.map(row => row.thread))
+            for (const row of missing) if (cached.has(row.thread)) row.cachedProvider = cached.get(row.thread)
+        }
+    }
     return {revision:1,ownerId,rows}
 }
 module.exports = {read}

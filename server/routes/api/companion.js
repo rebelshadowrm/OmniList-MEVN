@@ -108,6 +108,14 @@ function requireReadingBrowser(req) {
     return {id: session._id, sessionVersion: req.user.sessionVersion}
 }
 
+router.post('/installed-game-copies', wrap(async (req,res) => {
+    requireRevision()
+    if (req.companionSession?.clientId !== 'omnilist-desktop') {
+        throw new ApiError(403,'insufficient_scope','An active Desktop session is required')
+    }
+    const device = {id:req.companionSession._id,sessionVersion:req.user.sessionVersion}
+    res.json(await service.combineInstalledGames(owner(req),device,key(req.get('Idempotency-Key')),req.body))
+}))
 router.post('/installed-game-matches', wrap(async (req,res) => {
     requireRevision()
     if (req.companionSession?.clientId !== 'omnilist-desktop') {
@@ -132,7 +140,7 @@ router.post('/game-cleanup-evidence', wrap(async (req,res) => {
     if (!['omnilist-browser','omnilist-desktop'].includes(req.companionSession?.clientId)) {
         throw new ApiError(403,'insufficient_scope','An active OmniList Browser or Desktop session is required')
     }
-    res.json(await gameCleanup.read(owner(req),req.body))
+    res.json(await gameCleanup.read(owner(req),req.body,{desktop:req.companionSession.clientId === 'omnilist-desktop'}))
 }))
 
 router.post('/reading-inventory/resolve', wrap(async (req,res) => {

@@ -366,7 +366,8 @@ async function mutate(owner, key, payload, mode, apply, authorize, formatResults
             result.revision = change.sequence
         }
         const response = {results:formatResults(results)}
-        await Receipt.create([{owner, key, digest, response}], {session})
+        await Receipt.create([{owner, key, digest, response,
+            ...(context.retiredGames && {retiredGames:context.retiredGames})}], {session})
         return response
     })
 }
@@ -441,6 +442,10 @@ async function gameDiscovery(rows) {
         }
     }
     return previews
+}
+
+function combineInstalledGames(owner,device,key,body) {
+    return require('./installedGameCopies').combine(owner,device,key,body,{mutate,gameIntakeKey,selected})
 }
 
 const installedKey = /^desktop-install:[a-f0-9]{64}$/
@@ -1196,5 +1201,5 @@ async function accountSnapshot(context) {
         cursor: context.sequence, tracking, collections, identities}
 }
 
-module.exports = {readInventory,readInventoryObservations,readReadingBinding,readReadingPage,writeReadingProgress,saveInventory,readInventoryEnrichment,changeInventoryEnrichment,listInventoryEnrichment,readExactResume,saveExactResume,saveReviewedReading,importRows,importCanonicalGames,readGameHistory,readGameSourceClaims,changeResource,sync,exportAccount,runReadingCapture,runMaintainerReadingReview,saveWebsiteTracking,saveTrackingBinding,workTracking,redirectCollections,
+module.exports = {combineInstalledGames,readInventory,readInventoryObservations,readReadingBinding,readReadingPage,writeReadingProgress,saveInventory,readInventoryEnrichment,changeInventoryEnrichment,listInventoryEnrichment,readExactResume,saveExactResume,saveReviewedReading,importRows,importCanonicalGames,readGameHistory,readGameSourceClaims,changeResource,sync,exportAccount,runReadingCapture,runMaintainerReadingReview,saveWebsiteTracking,saveTrackingBinding,workTracking,redirectCollections,
     transaction,fenceReadingDevice,accountSnapshot,listShape,editCollection,trackingValue,selected}

@@ -27,7 +27,8 @@ const change = new Schema({
 change.index({owner: 1, type: 1, resourceId: 1}, {unique: true})
 change.index({owner: 1, sequence: 1}, {unique: true})
 
-const receipt = new Schema({owner: ObjectId, key: String, digest: String, response: Mixed}, {collection: 'companionReceipts'})
+const receipt = new Schema({owner: ObjectId, key: String, digest: String, response: Mixed,
+    retiredGames: {type:[Mixed],default:undefined,select:false}}, {collection: 'companionReceipts'})
 receipt.index({owner: 1, key: 1}, {unique: true})
 
 const collection = new Schema({

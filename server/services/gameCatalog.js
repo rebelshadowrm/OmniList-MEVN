@@ -40,6 +40,25 @@ async function readGameEvidence(provider, externalId) {
     return cached?.result
 }
 
+// A batch of missing Desktop pages may already have fresh, independently
+// checked provider results. Only project the identity needed for comparison.
+// Leave enough lifetime for the subsequent authenticated page save.
+async function cachedF95Titles(threads) {
+    const available = new Map()
+    if (!threads.length || !enabledGameProviders().has('F95')) return available
+    const keys = threads.map(id => 'verified:F95:' + id)
+    const cached = await SearchCache.find({_id: {$in:keys},expiresAt:{$gt:new Date(Date.now()+60_000)}})
+        .select('result.externalId result.metadata.threadId result.metadata.threadUrl result.metadata.title result.metadata.developer').lean()
+    for (const {_id,result} of cached) {
+        const id = result?.externalId
+        const meta = result?.metadata
+        if (_id !== 'verified:F95:' + id || meta?.threadId !== id ||
+            meta.threadUrl !== sourceIdentity('F95',id).url || typeof meta.title !== 'string' || !meta.title.trim()) continue
+        available.set(id,{externalId:id,title:meta.title,developer:meta.developer ?? null})
+    }
+    return available
+}
+
 async function fetchSource(identity) {
     const request = (...args) => budgeted(identity.source, () => requestJson(...args))
     if (identity.source === 'VNDB') return createVndbProvider(request).detail(identity.externalId)
@@ -198,4 +217,4 @@ async function resolveGamePayload(payload) {
     if (!source) throw new GameError('Import this source before using it in your library or discussions', 404, 'not_found')
     return requireGame(source.entityId)
 }
-module.exports = {Entity, Source, Job, fetchSource, snapshotPatch, materializeSource, importGame, requireGame, summarize, gameDetail, enqueueRefresh, attachSource, searchVndb, resolveGamePayload, enabledGameProviders, rememberGameEvidence, readGameEvidence}
+module.exports = {Entity, Source, Job, fetchSource, snapshotPatch, materializeSource, importGame, requireGame, summarize, gameDetail, enqueueRefresh, attachSource, searchVndb, resolveGamePayload, enabledGameProviders, rememberGameEvidence, readGameEvidence, cachedF95Titles}
