@@ -20,8 +20,14 @@ function parseInterest(content) {
     return parsed
 }
 
-function listInterests(owner,after) {
-    return transaction(owner,({session})=>readCards(owner,session,{after}))
+async function listInterests(owner,after) {
+    // Snapshot reads keep the page consistent and leave the account
+    // available for sync and edits during a long inventory refresh.
+    let page
+    await Observation.db.transaction(async session => {
+        page = await readCards(owner,session,{after})
+    },{readConcern:{level:'snapshot'}})
+    return page
 }
 
 async function saveInterests(owner,device,key,content,details) {

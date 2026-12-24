@@ -44,33 +44,45 @@ async function readCards(owner,session,{after,thread}={}) {
     const filter={user:owner,provider:'F95',kind:'discovered',threadId:thread??{$exists:true}}
     const rows=await Observation.find({...filter,...(after&&{_id:{$gt:after}})}).select(fields)
         .sort('_id').limit(51).session(session).lean()
-    // A tracked game need not have a discovery. Do not create observations while
-    // browsing. Include earlier pages in the exclusion set to prevent duplicates.
-    const tracked=await Item.find({user:owner,mediaType:'GAME'})
-        .select('catalogEntityId title +mediaIdentityId').session(session).lean()
-    if(tracked.length){
-        const known=new Set(await Observation.distinct('threadId',filter).session(session))
-        const related=await Source.find({source:'F95',entityId:{$in:tracked.map(i=>i.catalogEntityId).filter(Boolean)},
-            externalId:{$nin:[...known],...(thread&&{$eq:thread})},lastSuccessAt:{$ne:null},'metadata.title':{$type:'string',$ne:''}})
-            .select('externalId entityId').session(session).lean()
+    // Standalone game cards are ordered together with browser captures. Resolve
+    // the owner and source in MongoDB, without downloading the entire game list
+    // for each page. A captured thread always wins, even on an earlier page.
+    const known=new Set(await Observation.distinct('threadId',filter).session(session))
+    if(!thread||!known.has(thread)){
+        const related=await Item.aggregate([
+            {$match:{user:new ObjectId(String(owner)),mediaType:'GAME',catalogEntityId:{$type:'objectId'}}},
+            {$lookup:{from:Source.collection.name,localField:'catalogEntityId',foreignField:'entityId',as:'link'}},
+            {$unwind:'$link'},
+            {$match:{'link.source':'F95','link.lastSuccessAt':{$ne:null},'link.metadata.title':{$type:'string',$ne:''},
+                ...(thread&&{'link.externalId':thread})}},
+            {$project:{_id:'$link._id',externalId:'$link.externalId',entityId:'$link.entityId',title:1}},
+        ]).session(session)
         const add=(ref,item,verified=false)=>{
             if(!item||known.has(ref.externalId)||!/^[1-9]\d{0,14}$/.test(ref.externalId))return
+            // Choose the best evidence before filtering by cursor. An earlier
+            // verified card must not reappear later as a private claim.
             known.add(ref.externalId)
             if(after&&String(ref._id)<=after)return
             rows.push({_id:ref._id,title:item.title,threadId:ref.externalId,state:'discovered',
                 ...(verified&&{entityId:ref.entityId,decision:'source'}),trackedOnly:true,revision:0})
         }
-        const byGame=new Map(tracked.map(item=>[String(item.catalogEntityId),item]))
-        for(const source of related)add(source,byGame.get(String(source.entityId)),true)
-        // A private placeholder can own a rating and play history without ever
-        // having appeared as a public source. Keep these records in review.
+        for(const source of related)add(source,source,true)
+        // A private placeholder can own a rating and play history. Only its
+        // owner's live games may supply these cards, which remain unverified.
         const scope={owner,provider:'F95',...(thread&&{externalId:thread})}
-        const byId=new Map(tracked.map(item=>[String(item._id),item]))
-        const claims=await GameSourceClaim.find(scope).select('externalId trackingId').sort('_id').session(session).lean()
-        for(const claim of claims)add(claim,byId.get(String(claim.trackingId)))
-        const byWork=new Map(tracked.map(item=>[String(item.mediaIdentityId),item]))
-        const refs=await Reference.find(scope).select('externalId mediaId').sort('_id').session(session).lean()
-        for(const ref of refs)add(ref,byWork.get(String(ref.mediaId)))
+        const claims=(await GameSourceClaim.find(scope).select('externalId trackingId').sort('_id')
+            .session(session).lean()).filter(row=>!known.has(row.externalId))
+        const refs=(await Reference.find(scope).select('externalId mediaId').sort('_id')
+            .session(session).lean()).filter(row=>!known.has(row.externalId))
+        if(claims.length||refs.length){
+            const tracked=await Item.find({user:owner,mediaType:'GAME',$or:[
+                {_id:{$in:claims.map(c=>c.trackingId)}},{mediaIdentityId:{$in:refs.map(r=>r.mediaId)}}]})
+                .select('title +mediaIdentityId').session(session).lean()
+            const byId=new Map(tracked.map(item=>[String(item._id),item]))
+            for(const claim of claims)add(claim,byId.get(String(claim.trackingId)))
+            const byWork=new Map(tracked.map(item=>[String(item.mediaIdentityId),item]))
+            for(const ref of refs)add(ref,byWork.get(String(ref.mediaId)))
+        }
         rows.sort((a,b)=>String(a._id).localeCompare(String(b._id)))
     }
     const page=rows.slice(0,50)
@@ -110,7 +122,8 @@ async function project(owner,records,session){
     if(!records.length)return []
     const threads=records.map(row=>row.threadId)
     const sources=await Source.find({source:'F95',externalId:{$in:threads}})
-        .select('externalId entityId lastSuccessAt freshUntil error.code metadata').session(session).lean()
+        .select('externalId entityId lastSuccessAt freshUntil error.code metadata.title metadata.currentVersion '+
+            'metadata.description metadata.developer metadata.tags metadata.aliases').session(session).lean()
     const byThread=new Map(sources.map(row=>[row.externalId,row]))
     const claims=await GameSourceClaim.find({owner,provider:'F95',externalId:{$in:threads}})
         .select('externalId trackingId').session(session).lean()

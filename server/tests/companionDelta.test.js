@@ -6,7 +6,9 @@ const {MongoMemoryReplSet} = require('mongodb-memory-server-core')
 const Item = require('../models/mediaListItem')
 const Entity = require('../models/catalogEntity')
 const Source = require('../models/entitySource')
-const {Change,Account,Reference,Receipt} = require('../models/companion')
+const {Change,Account,Reference,Receipt,GameSourceClaim} = require('../models/companion')
+const {Observation} = require('../models/discovery')
+const {listInterests} = require('../services/gameInterests')
 const {sync,changeResource} = require('../services/companion')
 const {trackingDelta} = require('../services/companionDelta')
 const id = () => new mongoose.Types.ObjectId()
@@ -14,7 +16,7 @@ let replica
 before(async () => {
     replica = await MongoMemoryReplSet.create({replSet:{count:1,dbName:'companion_delta_test'}})
     await mongoose.connect(replica.getUri())
-    await Promise.all([Item,Entity,Source,Change,Account,Reference,Receipt].map(model=>model.init()))
+    await Promise.all([Item,Entity,Source,Change,Account,Reference,Receipt,GameSourceClaim,Observation].map(model=>model.init()))
 })
 after(async () => {
     await mongoose.disconnect()
@@ -95,6 +97,49 @@ test('direct list edits, catalog-only changes, new rows and tombstones resume ex
     assert.deepEqual((await sync(owner,end.cursor,2)).changes,[])
     assert.equal((await sync(other,baseline.cursor,100)).changes[0].value.rating,3)
     await assert.rejects(sync(owner,end.cursor+1,100),error=>error.code==='cursor_reset')
+})
+
+test('interest pages deduplicate across the cursor, respect private ownership and leave sync free to write',async()=>{
+    const owner=id(),other=id()
+    const captured=await add(owner,'Captured game')
+    const standalone=await add(owner,'Tracked game')
+    const privateGame=await add(owner,'Unverified game')
+    const foreign=await add(other,'Another game')
+    await Observation.insertMany(Array.from({length:50},(_,i)=>({
+        user:owner,provider:'F95',key:'capture-'+i,threadId:String(81001+i),
+        kind:'discovered',state:'discovered',title:'Example '+i,
+    })))
+    const link=(game,externalId)=>Source.create({entityId:game.work._id,source:'F95',externalId,
+        url:'https://example.test/'+externalId,lastSuccessAt:new Date(),
+        metadata:{title:game.work.title,developer:'Studio',aliases:['Alternate'],currentVersion:'2'}})
+    await link(captured,'81001')
+    const known=await link(standalone,'81101')
+    await link(foreign,'81201')
+    const claim=(game,externalId)=>GameSourceClaim.create({owner,externalId,domain:'GAME',provider:'F95',
+        trackingId:game.item._id,key:'F95:GAME:'+externalId})
+    await claim(standalone,'81101')
+    await claim(privateGame,'81102')
+    await claim(foreign,'81201')
+    await Reference.create({owner,domain:'GAME',provider:'F95',mediaId:privateGame.work._id,
+        externalId:'81102',key:'F95:GAME:81102'})
+    await Account.create({_id:owner,sequence:14,fence:7})
+    const first=await listInterests(String(owner))
+    assert.equal(first.rows.length,50)
+    assert.ok(first.next)
+    assert.equal(first.rows[0].trackingId,captured.item.id)
+    const second=await listInterests(owner,first.next)
+    assert.equal(second.next,null)
+    assert.deepEqual(second.rows.map(r=>r.externalId),['81101','81102'])
+    assert.equal(second.rows[0].id,known.id)
+    assert.equal(second.rows[0].verified,true)
+    assert.equal(second.rows[0].details.developer,'Studio')
+    assert.deepEqual(second.rows[0].details.aliases,['Alternate'])
+    assert.equal(second.rows[1].privateTracking,true)
+    assert.equal(second.rows[1].verified,false)
+    assert.equal(second.rows[1].trackingId,null)
+    assert.deepEqual((await listInterests(owner,known.id)).rows.map(r=>r.externalId),['81102'])
+    assert.equal((await Account.findById(owner)).fence,7)
+    assert.equal(await Observation.countDocuments({user:owner}),50)
 })
 
 test('a newer website edit fences a stale Desktop write and relinking cannot bypass an existing tracking',async()=>{
