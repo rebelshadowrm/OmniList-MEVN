@@ -4,6 +4,12 @@ const schema = new mongoose.Schema({
     clientId: {type: String, required: true, enum: ['omnilist-browser', 'omnilist-desktop']},
     gameRefreshFence: {type:Number,select:false},
     desktopInventory: {type:mongoose.Schema.Types.Mixed,select:false},
+    // Optional pairing of two active OmniList device grants. Never store provider credentials.
+    f95Browser: {type: new mongoose.Schema({
+        browser: {type: mongoose.Schema.Types.ObjectId, required:true},
+        revision: {type:Number, required:true},
+        pair: {type:String, required:true},
+    }, {_id:false}), select:false},
     owner: mongoose.Schema.Types.ObjectId,
     sessionVersion: Number,
     state: {type: String, required: true, enum: ['pending', 'approved', 'denied', 'active', 'revoked']},

@@ -15,6 +15,7 @@ app.get('/api/companion/v1/capabilities', (req, res) => {
     const savedWork = require('./services/savedWorkCapabilities').describe(available)
     res.set('Cache-Control', 'no-store').json({
         apiRevision: 'companion-v1', available, deviceLink: available, linkHandoff: available, legacyTrackingWrites: false,
+        ...(available && {f95Browser: {revision: 1}}),
         ...(savedWork && {savedWork}),
     })
 })
@@ -27,6 +28,11 @@ app.use('/api/companion/v1/game-refresh-batches', companion.requireReady, requir
 app.use('/api/companion/v1', companion.requireReady, require('./routes/api/companion'))
 app.use('/api/companion/catalog', companion.requireReady, require('./routes/api/catalogResolve'))
 app.use('/api/companion/link', companion.requireReady, require('./routes/api/companionLink'))
+app.get('/f95-connect', (req, res) => {
+    res.set({'Cache-Control':'no-store','Referrer-Policy':'no-referrer',
+        'Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"})
+    res.sendFile('f95-connect.html', {root:__dirname})
+})
 app.use('/api/admin/reading-review', companion.requireReady, require('./routes/api/readingMaintainerReview'))
 app.use('/api/admin/work-review', require('./routes/api/savedWorkReview'))
 app.use('/api/work-tracking', require('./routes/api/workTracking'))

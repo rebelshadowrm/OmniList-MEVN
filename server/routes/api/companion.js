@@ -100,6 +100,7 @@ router.get('/f95-connection', f95Action(f95Connection.current))
 router.put('/f95-connection', f95Action(f95Connection.link,true))
 router.post('/f95-connection/check', f95Action(f95Connection.check,true))
 router.delete('/f95-connection', f95Action(f95Connection.unlink))
+router.post('/f95-browser/:action', wrap(require('../../services/f95Browser').handle))
 
 function requireReadingBrowser(req) {
     const session = req.companionSession
