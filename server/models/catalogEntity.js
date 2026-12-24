@@ -26,6 +26,9 @@ const schema = new mongoose.Schema({
         revision: {type: String, maxlength: 80},
     },
     workState: {type: String, enum: ['identified', 'details-under-review']},
+    // Only the generated cover of a page that still needs identification.
+    // Keep the source separate from verified provider data and personal art.
+    packageCover: {type:String,select:false},
     workIntakeKey: {type:String, select:false},
     workWriteFence: {type:Number, select:false},
     snapshot: mongoose.Schema.Types.Mixed,

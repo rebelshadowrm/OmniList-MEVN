@@ -37,7 +37,7 @@ router.get('/games/search', wrap(async (req, res) => {
     if (req.query.includeAdult !== 'true') query.adult = 'non-adult'
     if (search) query.title = {$regex: search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i'}
     const page = pageNumber(req.query.page)
-    const games = await catalog.Entity.find(query).sort({updatedAt: -1, _id: 1}).skip((page - 1) * 20).limit(21).lean()
+    const games = await catalog.Entity.find(query).select('+packageCover').sort({updatedAt: -1, _id: 1}).skip((page - 1) * 20).limit(21).lean()
     const sources = await catalog.Source.find({entityId: {$in: games.slice(0, 20).map(g => g._id)}}).lean()
     const results = games.slice(0, 20).map(game => catalog.summarize(game, sources.filter(s => String(s.entityId) === String(game._id))))
     // Shared thread search expects an array; browse requests explicitly ask for a page.

@@ -3,7 +3,7 @@ const {createHash, randomUUID} = require('node:crypto')
 const {isDeepStrictEqual} = require('node:util')
 const Catalog = require('./companionCatalog')
 const {trackingDelta} = require('./companionDelta')
-const {queueVndb} = require('./gamePageLookup')
+const {queueVndb,initialLookup} = require('./gamePageLookup')
 const Enrichment = require('./readingEnrichment')
 const ReadingResolution = require('./readingResolution')
 const {saveObservations} = require('./readingObservations')
@@ -524,7 +524,7 @@ async function enrollmentIdentity(owner, row, previews, session, previous) {
     if (!row.allowPublicPlaceholder) throw new ApiError(409,'identity_review_required','Select an existing game or explicitly save a public placeholder.')
     const desktop = media.kind === 'GAME' && installedKey.test(media.localKey ?? '') && !ref
     const entity = await Catalog.ensureSharedPlaceholder(media,intakeKey,session,
-        desktop ? queueVndb(media.title) : undefined)
+        desktop ? await initialLookup(media,session) : undefined)
     if (desktop || media.kind === 'GAME' && !ref && /^website:[a-f0-9-]{36}$/i.test(media.localKey ?? '')) {
         return {entity,gameIntake:intakeKey,resolution:entity.workState === 'details-under-review' ? 'incomplete' : 'identified'}
     }

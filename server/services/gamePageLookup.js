@@ -1,7 +1,7 @@
 // Only Desktop pages explicitly queued at publication are eligible. The
 // existing game worker runs these after normal refresh jobs. Never enumerate
 // account lists, personal interests, file paths or private identities here.
-const {Entity, Source, enabledGameProviders, searchVndb, snapshotPatch} = require('./gameCatalog')
+const {Entity, Source, enabledGameProviders, searchVndb, cachedVndb, snapshotPatch} = require('./gameCatalog')
 const {discoveryText,sourceIdOnly} = require('../utils/gameInput')
 const {gameArtwork} = require('./pageArtwork')
 const {providerWaits} = require('../providers/budget')
@@ -30,6 +30,16 @@ function evaluate(game, {results,more}) {
             ...(metadata.developer && {developer:metadata.developer.slice(0,160)}),
         }))
     return {candidates,verified:confirmed ? first : null}
+}
+
+async function initialLookup(game,session) {
+    const queued=queueVndb(game.title)
+    if (!queued) return
+    const cached=await cachedVndb(game.title,1,session)
+    if (!cached) return queued
+    const {verified,candidates}=evaluate(game,cached)
+    if (verified) return queued
+    return {state:candidates.length ? 'review' : cached.more===false ? 'no-match' : 'incomplete',candidates}
 }
 
 async function runPageLookup(search = searchVndb) {
@@ -78,4 +88,4 @@ async function runPageLookup(search = searchVndb) {
     }
     return true
 }
-module.exports={queueVndb,runPageLookup,evaluate}
+module.exports={queueVndb,initialLookup,runPageLookup,evaluate}

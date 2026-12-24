@@ -69,10 +69,16 @@ async function fetchSource(identity) {
     throw new GameError('This source is link-only', 400, 'unsupported')
 }
 
+async function cachedVndb(search, page = 1, session = null) {
+    const match = await SearchCache.findOne({_id: `${search.toLowerCase()}:${page}`,expiresAt:{$gt:new Date()}})
+        .select('result').session(session).lean()
+    return match?.result
+}
+
 async function searchVndb(search, page = 1) {
     const key = `${search.toLowerCase()}:${page}`
-    const cached = await SearchCache.findOne({_id: key, expiresAt: {$gt: new Date()}}).lean()
-    if (cached) return cached.result
+    const cached = await cachedVndb(search,page)
+    if (cached) return cached
     const data = await budgeted('VNDB', () => createVndbProvider().search(search, page))
     await SearchCache.updateOne({_id: key}, {$set: {result: data, expiresAt: new Date(Date.now() + 15 * 60_000)}}, {upsert: true})
     return data
@@ -131,9 +137,23 @@ async function importGame(provider, input, user, {title} = {}) {
 }
 
 async function requireGame(id) {
-    const game = await Catalog.byId(null,objectId(id),null)
+    const game = await Catalog.byId(null,objectId(id),null,new Set(),query=>query.select('+packageCover'))
     if (!game || !['GAME','VN','AVN',null].includes(game.kind ?? null)) throw new GameError('Game not found', 404, 'not_found')
     return game
+}
+
+// This selection is shared by the Website and the signed-in companion.
+// Never replace a verified page with a cover from somebody's installation.
+function pageCover(game, sources) {
+    const verified = sources.filter(row=>row.lastSuccessAt && row.metadata?.title &&
+        (row.source==='F95'||row.source==='VNDB'))
+    for (const source of ['VNDB','F95']) {
+        const record = verified.find(row=>row.source===source && own.test(row.metadata.image))
+        if (record) return {source,path:record.metadata.image}
+    }
+    if (!verified.length && game.workState==='details-under-review' && own.test(game.packageCover)) {
+        return {source:'package',path:game.packageCover}
+    }
 }
 
 function summarize(game, sources = []) {
@@ -143,11 +163,11 @@ function summarize(game, sources = []) {
         const src = ordered.find(item => item.metadata?.[field])
         return {value: src?.metadata[field] ?? (field === 'title' ? game.title : ''), sourceRecordId: src ? String(src._id) : null}
     }
-    const title = choose('title'), description = choose('description'), image = choose('image')
+    const title = choose('title'), description = choose('description'), image = pageCover(game,sources)
     return {id: String(game._id), catalogEntityId: String(game._id), mediaType: 'GAME', source: 'OMNILIST', entityRef: gameRef(game._id),
         title: {english: title.value, userPreferred: title.value}, description: description.value,
         // Covers with unknown content classification are withheld from general UI.
-        coverImage: {large: game.adult === 'non-adult' ? image.value : ''},
+        coverImage: {large: game.adult === 'non-adult' ? image?.path ?? '' : ''},
         classifications: game.classifications, adult: game.adult,
         workState:sources.some(source => source.lastSuccessAt && source.metadata?.title) ? 'identified' : game.workState ?? 'identified',
         ...(game.gameEngine && {engine:game.gameEngine}),
@@ -217,4 +237,4 @@ async function resolveGamePayload(payload) {
     if (!source) throw new GameError('Import this source before using it in your library or discussions', 404, 'not_found')
     return requireGame(source.entityId)
 }
-module.exports = {Entity, Source, Job, fetchSource, snapshotPatch, materializeSource, importGame, requireGame, summarize, gameDetail, enqueueRefresh, attachSource, searchVndb, resolveGamePayload, enabledGameProviders, rememberGameEvidence, readGameEvidence, cachedF95Titles}
+module.exports = {Entity, Source, Job, fetchSource, snapshotPatch, materializeSource, importGame, requireGame, summarize, gameDetail, enqueueRefresh, attachSource, searchVndb, cachedVndb, resolveGamePayload, enabledGameProviders, rememberGameEvidence, readGameEvidence, cachedF95Titles, pageCover, repairGameImage}

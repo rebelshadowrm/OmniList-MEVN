@@ -58,7 +58,9 @@ test('Desktop refresh batches keep a durable owner receipt through quota, failur
     const start = async ({providerEnabled = true, refreshEnabled = true} = {}) => {
         website = fork(require.resolve('../index'),[],{
             cwd:directory,silent:true,
-            execArgv:['--require',require.resolve('./fixtures/readingBatchReplay.cjs')],
+            // Either worker can win the lease. Both must see the same
+            // loopback F95 fixture, including when the web timer fires.
+            execArgv:['--require',require.resolve('./fixtures/companionLoopback.cjs')],
             env:{SystemRoot:process.env.SystemRoot,PATH:process.env.PATH,TEMP:process.env.TEMP,
                 HOST:'127.0.0.1',PORT:'0',OMNILIST_SITE_ORIGIN:'http://127.0.0.1',MONGODB_URI:uri,
                 ACCESS_TOKEN_SECRET:accessSecret,REFRESH_TOKEN_SECRET:refreshSecret,

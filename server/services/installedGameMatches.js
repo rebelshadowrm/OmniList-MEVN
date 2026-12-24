@@ -4,14 +4,17 @@ const Entity = require('../models/catalogEntity')
 const Source = require('../models/entitySource')
 const {shape, array, invalid, gameKinds} = require('../utils/companionInput')
 const {discoveryText, sourceIdentity} = require('../utils/gameInput')
+const {rememberGameEvidence,searchVndb} = require('./gameCatalog')
+const {queueVndb,evaluate} = require('./gamePageLookup')
 
 const key = value => typeof value === 'string' ? value.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ') : ''
 const generic = /^(?:unknown|unnamed|anonymous|default|default company|defaultcompany|developer|studio|none|n\/a|ren'?py|rpg maker|unity)$/i
 
-function request(raw) {
+function request(raw, optionalCredit=false) {
     const fields = shape(raw, ['title','developer'], 'installed game')
     try {
-        return {title:discoveryText(fields.title,'title',200),developer:discoveryText(fields.developer,'developer',160)}
+        return {title:discoveryText(fields.title,'title',200),
+            developer:optionalCredit && fields.developer===undefined ? '' : discoveryText(fields.developer,'developer',160)}
     } catch {
         invalid('declared title and developer')
     }
@@ -29,10 +32,7 @@ function reference(source, wanted) {
     } catch { return null }
 }
 
-async function read(ownerId, body) {
-    const {games} = shape(body,['games'],'installed games')
-    const inputs = array(games,25,request,'installed games')
-    if (!inputs.length) invalid('installed games')
+async function compare(ownerId, inputs) {
     const titles = [...new Set(inputs.map(g => key(g.title)))]
     // Some older provider-created entities have no titleKeys.
     const pages = await Entity.find({mergedInto:null, provisionalOwner:null,
@@ -59,6 +59,44 @@ async function read(ownerId, body) {
         return ref ? {mediaId:String(page._id),...ref,title:input.title,developer:input.developer} : null
     })
     return {revision:1,ownerId:String(ownerId),matches}
+}
+
+// Called only for new games after local F95 discovery could not establish a
+// match. Existing installations and ordinary comparisons spend no provider slots.
+async function read(ownerId,body) {
+    const {games,afterSearch}=shape(body,['games','afterSearch'],'installed games')
+    if (afterSearch!==undefined && afterSearch!==true) invalid('installed game lookup')
+    const inputs=array(games,25,value=>request(value,afterSearch===true),'installed games')
+    if (!inputs.length) invalid('installed games')
+    const result=await compare(ownerId,inputs)
+    if (!afterSearch) return result
+    const lookups=[]
+    let retryAt=0
+    for (const [index,game] of inputs.entries()) {
+        if (result.matches[index]) {lookups.push({state:'catalog'});continue}
+        if (!queueVndb(game.title)) {lookups.push({state:'skipped'});continue}
+        if (!retryAt) {
+            try {
+                const response=await searchVndb(game.title,1)
+                const {verified,candidates}=evaluate(game,response)
+                if (verified) {
+                    await rememberGameEvidence('VNDB',[verified])
+                    lookups.push({state:'verified',provider:'VNDB',externalId:verified.externalId})
+                } else if (!candidates.length && response.more!==false) {
+                    lookups.push({state:'waiting',retryAt:Math.ceil(Date.now()/1000)+900})
+                } else {
+                    lookups.push({state:candidates.length ? 'review' : 'no-match'})
+                }
+                continue
+            } catch (error) {
+                // An outage is never evidence of a missing title. Let Desktop
+                // release its account lock and retry after the connector cooldown.
+                retryAt=Math.ceil(Date.now()/1000)+Math.max(1,error.retryAfter||60)
+            }
+        }
+        lookups.push({state:'waiting',retryAt})
+    }
+    return {...result,lookups}
 }
 
 module.exports = {read}

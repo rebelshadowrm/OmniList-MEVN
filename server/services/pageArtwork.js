@@ -7,7 +7,7 @@ const prefix = '/api/catalog/artwork/'
 const own = /^\/api\/catalog\/artwork\/[0-9a-f]{64}$/
 const approved = new Set(['s3.anilist.co','s4.anilist.co','image.tmdb.org','covers.openlibrary.org',
     'media.kitsu.io','media.kitsu.app','images.mangaupdates.com','cdn.mangaupdates.com','cdn.myanimelist.net','t.vndb.org','s2.vndb.org',
-    'cdn.mangabaka.dev','img.itch.zone'])
+    'cdn.mangabaka.dev','img.itch.zone','preview.f95zone.to'])
 const maxBytes = 4 * 1024 * 1024
 
 function publicImage(value) {
@@ -28,13 +28,21 @@ function imageType(bytes) {
     if (['ftypavif','ftypavis'].includes(bytes.toString('ascii',4,12))) return 'image/avif'
 }
 
-async function download(source,signal) {
+async function download(source,signal,game) {
     const response = await fetch(source,{signal,credentials:'omit',redirect:'error',headers:{Accept:'image/*'}})
     const expected = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()
-    if (response.status!==200 || Number(response.headers.get('content-length'))>maxBytes ||
+    // Some F95 attachments are animated banners. Store one bounded frame
+    // when the animation does not fit in the normal page archive.
+    const length=Number(response.headers.get('content-length'))
+    const animated=game && expected==='image/gif' && (!length || length>maxBytes)
+    if (response.status!==200 || (!animated && length>maxBytes) ||
         !/^image\/(?:png|jpeg|webp|gif|avif)$/.test(expected)) {
         await response.body?.cancel()
         throw Error('Invalid artwork response')
+    }
+    if (animated) {
+        const frame=await require('./thumbnailImage').gifPreview(response.body,maxBytes)
+        return {bytes:frame,mime:'image/jpeg'}
     }
     const chunks = []
     let size = 0
@@ -55,9 +63,15 @@ async function storeImage(source,{game=false,refresh=false,signal=AbortSignal.ti
         return prefix+old._id
     }
     try {
-        const {bytes,mime} = await download(source,signal)
+        const {bytes,mime} = await download(source,signal,game)
         const hash = createHash('sha256').update(bytes).digest('hex')
         const insert = {bytes,mime,source,storedAt:new Date()}
+        // Build a companion-sized image at the same time as the provider
+        // page. A decoder failure must not discard the archived original.
+        if (game) {
+            const jpeg=await require('./thumbnailImage').thumbnail(bytes).catch(()=>null)
+            if (jpeg) insert.thumbnail=jpeg
+        }
         await Artwork.updateOne({_id:hash},{$setOnInsert:insert,...(!game && {$set:{general:true}})},{upsert:true})
         return prefix+hash
     } catch {
@@ -72,7 +86,12 @@ async function serve(req,res) {
     if (!row.general) {
         // Respect the same cover-visibility boundary as the normal game page.
         const ids = await Source.distinct('entityId',{'metadata.image':prefix+row.id})
-        if (!await Entity.exists({_id:{$in:ids},adult:'non-adult',provisionalOwner:null,mergedInto:null})) return res.sendStatus(404)
+        const visible={adult:'non-adult',provisionalOwner:null,mergedInto:null}
+        if (!await Entity.exists({...visible,_id:{$in:ids}})) {
+            const work=await Entity.findOne({...visible,kind:'GAME',workState:'details-under-review',
+                packageCover:prefix+row.id}).select('_id').lean()
+            if (!work || await Source.exists({entityId:work._id,lastSuccessAt:{$ne:null}})) return res.sendStatus(404)
+        }
     }
     res.set({'Content-Type':row.mime,'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'",
         'Cache-Control':row.general?'public, max-age=31536000, immutable':'private, no-store'}).send(Buffer.from(row.bytes))
@@ -137,4 +156,4 @@ async function gameArtwork(result,refresh=false) {
     const path = await storeImage(source,{game:true,refresh}).catch(()=>null)
     return {...result,metadata:{...result.metadata,image:path||source,imageUnavailable:!path},imageSource:source}
 }
-module.exports = {archiveArtwork,retainedArtwork,gameArtwork,serve,publicImage,own}
+module.exports = {archiveArtwork,retainedArtwork,gameArtwork,serve,publicImage,own,prefix,imageType}

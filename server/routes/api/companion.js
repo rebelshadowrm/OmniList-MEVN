@@ -123,6 +123,13 @@ router.post('/installed-game-matches', wrap(async (req,res) => {
     }
     res.json(await installedGameMatches.read(owner(req),req.body))
 }))
+router.post('/game-thumbnails', wrap(async (req,res) => {
+    requireRevision()
+    if (req.companionSession?.clientId !== 'omnilist-desktop') {
+        throw new ApiError(403,'insufficient_scope','An active Desktop session is required')
+    }
+    res.json(await require('../../services/gameThumbnails').read(owner(req),req.body))
+}))
 router.put('/desktop-inventory', wrap(async (req,res) => {
     requireRevision()
     if (req.companionSession?.clientId !== 'omnilist-desktop') {

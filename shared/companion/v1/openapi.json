@@ -148,22 +148,51 @@
         }
       }
     },
+    "/companion/v1/game-thumbnails": {
+      "post": {
+        "operationId":"readGameThumbnails",
+        "summary": "Read archived game thumbnails for the active Desktop account",
+        "description": "Pairs the current tracking and public media IDs. A needs-package response permits only the originating Desktop account to supply a re-encoded game cover for an unfinished page. Images remain outside the sync stream.",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {
+          "type": "object", "additionalProperties": false, "required": ["rows"],
+          "properties": {"rows": {"type": "array", "minItems": 1, "maxItems": 16, "items": {
+            "type": "object", "additionalProperties": false, "required": ["mediaId","trackingId"],
+            "properties": {
+              "mediaId": {"type":"string","pattern":"^[0-9a-f]{24}$"},
+              "trackingId": {"type":"string","pattern":"^[0-9a-f]{24}$"},
+              "known": {"type":"string","pattern":"^[0-9a-f]{64}$"},
+              "package": {"type":"string","format":"byte","maxLength":131072,"description":"Game-supplied JPEG, 480 by 300 at most. No files or paths."}
+            }
+          }}}
+        }}}},
+        "responses": {
+          "200":{"description":"Ordered rows with state ready, unchanged, needs-package, missing, pending or unavailable. Ready rows include source, revision and base64 JPEG."},
+          "400":{"description":"Invalid request or image"},
+          "403":{"description":"A linked Desktop is required"}
+        }
+      }
+    },
     "/companion/v1/installed-game-matches": {
       "post": {
         "operationId": "matchInstalledGames",
         "summary": "Compare declared game titles and developers with the public catalog",
-        "description": "Approved Desktop sessions only. Returns one result per input, in order. Missing, ambiguous or unverified matches return null. No live provider search or account changes.",
+        "description": "Desktop only. Default comparison uses the catalog alone and requires title and developer. After an unsuccessful F95 search, afterSearch also checks VNDB for games without a catalog match. A missing developer can only produce suggestions. A waiting row must be retried before creating a page.",
         "requestBody": {"required":true,"content":{"application/json":{"schema":{
           "type":"object","required":["games"],"additionalProperties":false,
-          "properties":{"games":{"type":"array","minItems":1,"maxItems":25,"items":{
-            "type":"object","required":["title","developer"],"additionalProperties":false,
+          "properties":{"afterSearch":{"const":true},"games":{"type":"array","minItems":1,"maxItems":25,"items":{
+            "type":"object","required":["title"],"additionalProperties":false,
             "properties":{"title":{"type":"string","maxLength":200},"developer":{"type":"string","maxLength":160}}
           }}}
         }}}},
         "responses": {
           "200": {"description":"Catalog matches for this Desktop account","content":{"application/json":{"schema":{
             "type":"object","required":["revision","ownerId","matches"],
-            "properties":{"revision":{"const":1},"ownerId":{"type":"string"},"matches":{"type":"array","items":{
+            "properties":{"revision":{"const":1},"ownerId":{"type":"string"},
+              "lookups":{"type":"array","items":{"type":"object","required":["state"],"properties":{
+                "state":{"enum":["catalog","verified","waiting","review","no-match","skipped"]},
+                "provider":{"const":"VNDB"},"externalId":{"type":"string"},"retryAt":{"type":"integer"}
+              }}},
+              "matches":{"type":"array","items":{
               "type":["object","null"],"required":["mediaId","provider","externalId","title","developer"],
               "properties":{"mediaId":{"type":"string"},"provider":{"enum":["F95","VNDB"]},
                 "externalId":{"type":"string"},"title":{"type":"string"},"developer":{"type":"string"}}

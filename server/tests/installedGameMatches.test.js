@@ -5,6 +5,43 @@ const Entity = require('../models/catalogEntity')
 const Source = require('../models/entitySource')
 const {sourceIdentity} = require('../utils/gameInput')
 
+test('Desktop checks the catalog then VNDB before creating a work, and does not turn a cooldown into a miss',async()=>{
+    await withSite(async({account,send,restart,calls})=>{
+        const a=await account('fallback-search')
+        await restart(undefined,false,undefined,'blocked',true)
+        const cache=Entity.db.collection('gameSearchCache')
+        const game={title:'Moon Coast',developer:'Lake Studio'}
+        const record={externalId:'v125',metadata:game,fetchedVia:'VNDB',schemaVersion:1}
+        const expiresAt=new Date(Date.now()+60000)
+        const miss={title:'Missing Game'}
+        await cache.insertMany([{_id:'moon coast:1',expiresAt,result:{results:[record],more:false}},
+            {_id:'missing game:1',expiresAt,result:{results:[],more:false}}])
+        const check=async games=>send(api+'/installed-game-matches',a.desktop,{games,afterSearch:true})
+        const before=calls.length
+        const found=await check([game,{title:game.title},miss])
+        assert.deepEqual(found.lookups,[{state:'verified',provider:'VNDB',externalId:'v125'},
+            {state:'review'},{state:'no-match'}])
+        assert.equal(await Entity.countDocuments(),0)
+        const write=async media=>(await send(api+'/imports',a.desktop,{savedWorkRevision:1,existing:'skip',
+            rows:[{media,baseRevision:0,patch:{visibility:'public'}}]})).results[0].outcome.saved
+        const matched=await write({kind:'GAME',externalRefs:[{domain:'GAME',provider:'VNDB',externalId:'v125'}]})
+        assert.equal((await Entity.findById(matched.mediaId)).workState,'identified')
+        const later=await check([game])
+        assert.equal(later.lookups[0].state,'catalog')
+        assert.equal(later.matches[0].mediaId,matched.mediaId)
+        const local=await write({kind:'GAME',title:miss.title,engine:"Ren'Py",allowPublicPlaceholder:true,
+            localKey:'desktop-install:'+'b'.repeat(64)})
+        const page=await Entity.findById(local.mediaId).select('+vndbLookup')
+        assert.equal(page.workState,'details-under-review')
+        assert.equal(page.vndbLookup.state,'no-match')
+        await Entity.db.collection('gameProviderBudgets').insertOne({_id:'VNDB',nextAt:expiresAt})
+        const waiting=await check([{title:'Another Game'}])
+        assert.equal(waiting.lookups[0].state,'waiting')
+        assert.ok(waiting.lookups[0].retryAt>Date.now()/1000)
+        assert.equal(calls.length,before)
+    })
+})
+
 test('Desktop can reuse verified catalog works without F95 login, a live lookup, or ambiguous title matches', async()=>{
     await withSite(async ({account,send})=>{
         const a=await account('catalog-first')

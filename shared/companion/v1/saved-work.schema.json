@@ -544,6 +544,20 @@
           "properties": {"revision": {"const": 1}},
           "required": ["revision"]
         },
+        "gameThumbnails": {
+          "type":"object","additionalProperties":false,
+          "properties":{"revision":{"const":1},"limit":{"const":16},"packageFallback":{"const":true}},
+          "required":["revision","limit","packageFallback"]
+        },
+        "installedGamePages": {
+          "type":"object","additionalProperties":false,
+          "properties":{"revision":{"const":1},"profileEntries":{"type":"boolean"},"catalogMatches":{"type":"boolean"},
+            "combineCopies":{"type":"boolean"},"lookupBeforeCreate":{"type":"boolean"}},
+          "required":["revision"]
+        },
+        "desktopInventory": {"type":"object","properties":{"revision":{"const":1}},"required":["revision"]},
+        "f95Connection": {"type":"object","properties":{"revision":{"const":1}},"required":["revision"]},
+        "gameCleanup": {"type":"object","properties":{"revision":{"const":1}},"required":["revision"]},
         "gameRefresh": {
           "$ref": "#/$defs/gameRefreshCapability"
         },
