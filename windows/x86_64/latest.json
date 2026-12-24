@@ -1,9 +1,9 @@
 {
-  "version": "0.4.40",
+  "version": "0.4.41",
   "platforms": {
     "windows-x86_64": {
-      "url": "https://raw.githubusercontent.com/rebelshadowrm/OmniList-MEVN/841cee4ece14ba7bdd9090573b87355eef8bb14d/windows/x86_64/0.4.40/OmniList-Desktop-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTeFJyV3EvT3VMaWVIQmRsRnBwSS9HTE5pSHlya2FISGJyNFZ3L0grRFkrOUFKY05CT0M4RlNGTExPWk1tNjZIRlFYbmV0Y1NsNGFramowMjA2ak1CZGgxNVl1Qmptd2dVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTQ5MjY3CWZpbGU6T21uaUxpc3QgRGVza3RvcF8wLjQuNDBfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjAuNC40MApiemN1bk4raDk2RDFEL2NvNXFSRnlCZ0piekFVcUZzN0cvdlp2MkNldHV1d0x2TzFTa1hhMGdkOUR6WFYzSUJ5eEQvSG9jOEw3QmE2TXovTmMyTzBEZz09Cg=="
+      "url": "https://raw.githubusercontent.com/rebelshadowrm/OmniList-MEVN/5f2470672d8e0069da87b7ebb0f3febeca3aa413/windows/x86_64/0.4.41/OmniList-Desktop-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTeFJyV3EvT3VMaWRwWXFmS0hKQWFQN1VmSVZycW13WmRlZXZ5blJEZlJvQnJzTFhPUi80bk96Sk5iclY1VDdqNklIUDhsN1pOak5GMzZsTWUxZ1B5MzhReU5vR3FzS3dVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MTUzMDA5CWZpbGU6T21uaUxpc3QgRGVza3RvcF8wLjQuNDFfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjAuNC40MQpsNGZiYkhWdGp6WkhuWlVNVnVmR3g3dnVJcW9hQnlTWC9QaXpDbWVKM3hWVHRlU3JGL2x4L1FwZnFubWRnWXYxdnpOMGRiSWw1OGpmQ0NwQkRmRVpEUT09Cg=="
     }
   }
 }
