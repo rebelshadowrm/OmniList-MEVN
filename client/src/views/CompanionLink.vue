@@ -1,10 +1,15 @@
 <template>
   <section class="companion-link">
-    <h1>Connect an OmniList app</h1>
+    <h1>{{ manageF95 ? 'Manage F95 on OmniList' : 'Connect an OmniList app' }}</h1>
     <p v-if="!initialized" role="status">Checking your website session…</p>
     <template v-else-if="!loggedIn">
-      <p>{{ handoffCode ? 'Sign in to review the connection from your app.' : 'Sign in on this page or create an account to connect your app.' }}</p>
+      <p v-if="manageF95">Sign in to OmniList to manage the F95 member saved on your account.</p>
+      <p v-else>{{ handoffCode ? 'Sign in to review the connection from your app.' : 'Sign in on this page or create an account to connect your app.' }}</p>
       <LoginRegister :redirect-after-login="false" />
+    </template>
+    <template v-else-if="manageF95">
+      <p>Signed in as <strong>{{ user.user?.userName }}</strong>.</p>
+      <F95Connection :owner="user.user?._id" />
     </template>
     <template v-else>
       <p>Signed in as <strong>{{ user.user?.userName }}</strong>.</p>
@@ -41,7 +46,7 @@
 </template>
 
 <script setup>
-import {onBeforeUnmount, onMounted, ref, watch} from 'vue'
+import {computed, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {useRoute, useRouter} from 'vue-router'
 import LoginRegister from './LoginRegister.vue'
 import useUser from '../composables/user'
@@ -49,6 +54,7 @@ import F95Connection from '../components/settings/F95Connection.vue'
 
 const {initializeUser, getIsLoggedIn, getUser} = useUser()
 const route = useRoute(), router = useRouter()
+const manageF95 = computed(() => route.hash === '#f95-connection')
 const loggedIn = getIsLoggedIn(), user = getUser()
 const initialized = ref(false), busy = ref(false), code = ref(''), verifiedCode = ref(''), verification = ref(null)
 const sessions = ref(null), message = ref(''), error = ref('')
@@ -134,8 +140,8 @@ watch(() => route.hash, hash => {
   handoffTimer = setTimeout(clearHandoff, 600_000)
 }, {immediate: true})
 onBeforeUnmount(clearHandoff)
-watch([initialized, loggedIn], ([ready, signedIn]) => {
-  if (ready && signedIn) action(loadSessions)
+watch([initialized, loggedIn, manageF95], ([ready, signedIn, managing]) => {
+  if (ready && signedIn && !managing) action(loadSessions)
   else sessions.value = null
 })
 </script>

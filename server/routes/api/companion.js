@@ -16,6 +16,7 @@ const {requireRevision} = require('../../services/savedWorkCapabilities')
 const service = require('../../services/companion')
 const f95Connection = require('../../services/f95Connection')
 const desktopInventory = require('../../services/desktopInventory')
+const installedGameMatches = require('../../services/installedGameMatches')
 const gameCleanup = require('../../services/gameCleanup')
 const {listInterests,saveInterests} = require('../../services/gameInterests')
 const privateReading = require('../../services/privateReading')
@@ -106,6 +107,13 @@ function requireReadingBrowser(req) {
     return {id: session._id, sessionVersion: req.user.sessionVersion}
 }
 
+router.post('/installed-game-matches', wrap(async (req,res) => {
+    requireRevision()
+    if (req.companionSession?.clientId !== 'omnilist-desktop') {
+        throw new ApiError(403,'insufficient_scope','An active Desktop session is required')
+    }
+    res.json(await installedGameMatches.read(owner(req),req.body))
+}))
 router.put('/desktop-inventory', wrap(async (req,res) => {
     requireRevision()
     if (req.companionSession?.clientId !== 'omnilist-desktop') {

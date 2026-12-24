@@ -4,11 +4,11 @@
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="busy" role="status">Checking your connection…</p>
     <template v-else-if="connection?.memberId">
-      <p>Linked to <strong>F95 member #{{ connection.memberId }}</strong>. Only you can see this connection.</p>
-      <p>Last checked by Desktop {{ new Date(connection.checkedAt).toLocaleString() }}.</p>
-      <p>Desktop uses this account to search for installed games. On a new PC, sign in to the same F95 member when prompted.</p>
+      <p>Your OmniList account remembers <strong>F95 member #{{ connection.memberId }}</strong>. Only you can see this number.</p>
+      <p>Last verified in Desktop {{ new Date(connection.checkedAt).toLocaleString() }}.</p>
+      <p>Desktop checks My List and the catalog first. For missing games it checks your F95 sign-in before searching by title. Sign in again in Desktop if prompted.</p>
       <div v-if="confirming" class="confirm">
-        <p>Disconnect F95 for all your Desktops? This stops future searches. Your games, matches and ratings stay on OmniList.</p>
+        <p>Disconnect F95 on all your devices? Desktop will stop new F95 title searches. Your games, matches and ratings stay on OmniList.</p>
         <button type="button" @click="update(true)">Confirm disconnect</button>
         <button type="button" @click="confirming = false">Cancel</button>
       </div>
@@ -16,8 +16,9 @@
     </template>
     <template v-else-if="connection">
       <p role="status">{{ removed ? 'F95 disconnected.' : 'No F95 account linked.' }}</p>
-      <p>In OmniList Desktop, open <strong>Library → Link F95</strong>. Sign in through the dedicated window and confirm the member shown. Your F95 sign-in stays on that PC.</p>
+      <p>In OmniList Desktop, choose <strong>Sign in to F95</strong> during setup or under <strong>Settings → Account &amp; app</strong>. Confirm your member number once. Your F95 sign-in stays on that PC.</p>
     </template>
+    <p v-if="connection && !confirming">You can use F95 thread links and existing OmniList entries without signing in to F95.</p>
     <button v-if="!busy && !confirming" type="button" @click="update(false)">Refresh F95 connection</button>
   </section>
 </template>
