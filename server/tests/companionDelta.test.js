@@ -1,0 +1,114 @@
+const {test,before,after} = require('node:test')
+const assert = require('node:assert/strict')
+const mongoose = require('mongoose')
+const {randomUUID} = require('node:crypto')
+const {MongoMemoryReplSet} = require('mongodb-memory-server-core')
+const Item = require('../models/mediaListItem')
+const Entity = require('../models/catalogEntity')
+const Source = require('../models/entitySource')
+const {Change,Account,Reference,Receipt} = require('../models/companion')
+const {sync,changeResource} = require('../services/companion')
+const {trackingDelta} = require('../services/companionDelta')
+const id = () => new mongoose.Types.ObjectId()
+let replica
+before(async () => {
+    replica = await MongoMemoryReplSet.create({replSet:{count:1,dbName:'companion_delta_test'}})
+    await mongoose.connect(replica.getUri())
+    await Promise.all([Item,Entity,Source,Change,Account,Reference,Receipt].map(model=>model.init()))
+})
+after(async () => {
+    await mongoose.disconnect()
+    await replica?.stop()
+})
+
+async function add(owner,title,kind='GAME') {
+    const work = await Entity.create({title,kind,identityRevision:1,workState:'identified'})
+    const item = await Item.create({user:owner,mediaType:kind,title,catalogEntityId:work._id,
+        mediaIdentityId:work._id,status:'planning',progressUnit:kind==='GAME'?'percent':'chapters'})
+    return {work,item}
+}
+
+test('unchanged sync loads no tracking or catalog documents, even for the saved-work coverage read', async () => {
+    const owner = id()
+    const {item,work} = await add(owner,'Park')
+    await add(owner,'First Edition','MANGA')
+    await Item.updateOne({_id:item._id},{$set:{rating:8,notes:'Keep this',personalTags:['custom'],
+        installedVersion:{value:'2',channel:'other',sourceRecordId:id()},savedVersion:{value:'1'},
+        playedVersion:{value:'1',platform:'win'},companion:{statusChosen:true}}})
+    const source=await Source.create({entityId:work._id,source:'F95',externalId:'88123',url:'https://example.test/88123',
+        metadata:{title:'Park'},lastSuccessAt:new Date()})
+    const first = await sync(owner,0,100)
+    assert.equal(first.changes.length,2)
+    const reads = []
+    mongoose.set('debug',(collection,op,query)=>{
+        if (op==='find' && [Change,Item,Entity].some(m=>m.collection.name===collection)) reads.push({collection,query})
+    })
+    let next
+    try {
+        next=await sync(String(owner),first.cursor,100,1,1)
+    } finally {mongoose.set('debug',false)}
+    assert.deepEqual(next.changes,[])
+    assert.equal(next.cursor,first.cursor)
+    assert.equal(reads.some(({collection,query})=>collection===Item.collection.name && !query.mediaType),false)
+    assert.equal(reads.some(({collection,query})=>collection===Change.collection.name && query.type==='tracking'),false)
+    assert.equal(reads.some(({collection,query})=>collection===Entity.collection.name && query._id && !query.workState),false)
+    assert.deepEqual(next.gameLinks.byMedia[work.id],['F95'])
+    assert.deepEqual(next.gameLinks.chosenPlans,[item.id])
+    await Source.updateOne({_id:source._id},{$unset:{lastSuccessAt:1}})
+    const noLongerVerified=await sync(owner,first.cursor,100,1,1)
+    assert.deepEqual(noLongerVerified.changes,[])
+    assert.equal(noLongerVerified.gameLinks.byMedia[work.id],undefined)
+    await Source.deleteOne({_id:source._id})
+    const cleared=await sync(owner,first.cursor,100)
+    assert.equal(cleared.changes.length,1)
+    assert.equal(cleared.changes[0].id,item.id)
+    assert.deepEqual(cleared.changes[0].value.media.externalRefs,[])
+    assert.equal(cleared.changes[0].value.rating,8)
+})
+
+test('direct list edits, catalog-only changes, new rows and tombstones resume exactly once across pages',async()=>{
+    const owner=id(), other=id()
+    const a=await add(owner,'A'), b=await add(owner,'B'), c=await add(owner,'C','MANGA')
+    const foreign=await add(other,'Foreign')
+    const previous=await sync(owner,0,100)
+    const baseline=await sync(other,0,100)
+    const d=await add(owner,'D')
+    await Item.collection.updateOne({_id:a.item._id},{$set:{rating:9,status:'playing',progress:13,notes:'personal'}})
+    await Item.deleteOne({_id:b.item._id})
+    await Entity.collection.updateOne({_id:c.work._id},{$set:{title:'New edition'}})
+    await Reference.create({mediaId:c.work._id,provider:'KITSU',domain:'MANGA',externalId:'710',key:'KITSU:MANGA:710'})
+    await Item.collection.updateOne({_id:foreign.item._id},{$set:{rating:3}})
+    const delta=await trackingDelta({owner,session:null})
+    assert.deepEqual(delta.pending.map(String).sort(),[a.item.id,c.item.id,d.item.id].sort())
+    assert.deepEqual(delta.removed.map(row=>String(row.resourceId)),[b.item.id])
+    const page=await sync(owner,previous.cursor,2)
+    assert.equal(page.hasMore,true)
+    const end=await sync(owner,page.cursor,2)
+    assert.equal(end.hasMore,false)
+    const changes=new Map([...page.changes,...end.changes].map(row=>[row.id,row]))
+    assert.equal(changes.size,4)
+    assert.equal(changes.get(a.item.id).value.rating,9)
+    assert.equal(changes.get(b.item.id).deleted,true)
+    assert.equal(changes.get(c.item.id).value.media.title,'New edition')
+    assert.equal(changes.get(c.item.id).value.media.externalRefs[0].provider,'KITSU')
+    assert.equal(changes.get(d.item.id).value.media.title,'D')
+    assert.deepEqual((await sync(owner,end.cursor,2)).changes,[])
+    assert.equal((await sync(other,baseline.cursor,100)).changes[0].value.rating,3)
+    await assert.rejects(sync(owner,end.cursor+1,100),error=>error.code==='cursor_reset')
+})
+
+test('a newer website edit fences a stale Desktop write and relinking cannot bypass an existing tracking',async()=>{
+    const owner=id(), a=await add(owner,'Alpha'), b=await add(owner,'Beta')
+    const initial=await sync(owner,0,100)
+    const before=initial.changes.find(row=>row.id===a.item.id)
+    await Item.collection.updateOne({_id:a.item._id},{$set:{rating:7}})
+    const change=(baseRevision,mediaId)=>changeResource(owner,'USER',randomUUID(),{
+        id:a.item.id,type:'tracking',patch:{rating:4},baseRevision,mediaId,
+    })
+    await assert.rejects(change(before.revision),error=>error.code==='revision_conflict')
+    const updated=await sync(owner,initial.cursor,100)
+    assert.equal(updated.changes[0].value.rating,7)
+    await assert.rejects(change(updated.cursor,b.work.id),error=>error.code==='duplicate_tracking')
+    assert.equal((await Item.findById(a.item._id)).rating,7)
+    assert.deepEqual((await sync(owner,updated.cursor,100)).changes,[])
+})

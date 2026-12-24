@@ -51,7 +51,7 @@ async function combine(owner, device, key, body, {mutate,gameIntakeKey,selected}
     return mutate(owner,key,{groups},'installed-game-copies',async (context,tracking)=>{
         const {session} = context
         async function read(row) {
-            const current = tracking.get(row.trackingId)
+            const current = await tracking.get(row.trackingId)
             const proof = gameIntakeKey(owner,row.localKey)
             const original = await Entity.findOne({workIntakeKey:proof,kind:'GAME',provisionalOwner:null})
                 .select('+workIntakeKey').session(session).lean()

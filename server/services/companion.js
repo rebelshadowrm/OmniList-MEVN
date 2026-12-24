@@ -2,6 +2,7 @@ const mongoose = require('mongoose')
 const {createHash, randomUUID} = require('node:crypto')
 const {isDeepStrictEqual} = require('node:util')
 const Catalog = require('./companionCatalog')
+const {trackingDelta} = require('./companionDelta')
 const {queueVndb} = require('./gamePageLookup')
 const Enrichment = require('./readingEnrichment')
 const ReadingResolution = require('./readingResolution')
@@ -170,16 +171,18 @@ async function redirectCollections(sourceId, targetId, session) {
     }
 }
 
-async function reconcile(context, selection) {
+async function reconcile(context, selection, delta) {
     const {owner, session} = context
-    const items = await Item.find({user:owner,...selection}).select(selected).sort('_id').session(session).lean()
+    const scope = delta ? {_id:{$in:delta.pending}} : selection
+    const items = delta && !delta.pending.length ? [] :
+        await Item.find({user:owner,...scope}).select(selected).sort('_id').session(session).lean()
     if (selection && !items.length) return new Map()
-    const changes = await Change.find({owner, type:'tracking', deleted:false,
-        ...(selection && {resourceId:{$in:items.map(item => item._id)}})}).session(session).lean()
+    const changes = scope && !items.length ? [] : await Change.find({owner, type:'tracking', deleted:false,
+        ...(scope && {resourceId:{$in:items.map(item => item._id)}})}).session(session).lean()
     const previous = new Map(changes.map(change => [String(change.resourceId), change]))
     const projected = new Map()
     const ids = [...new Set(items.map(item => item.catalogEntityId ?? item.mediaIdentityId).filter(Boolean).map(String))]
-    const known = await Entity.find({_id: {$in: ids}, provisionalOwner: {$in: [owner, null]}, mergedInto: null}).session(session).lean()
+    const known = ids.length ? await Entity.find({_id: {$in: ids}, provisionalOwner: {$in: [owner, null]}, mergedInto: null}).session(session).lean() : []
     const identities = new Map(known.map(media => [String(media._id), media]))
     const itemMedia = new Map()
     for (const item of items) {
@@ -201,9 +204,10 @@ async function reconcile(context, selection) {
         projected.set(id, await record(context, 'tracking', item._id, trackingValue(item, catalog.get(itemMedia.get(id))), previous.get(id)))
         previous.delete(id)
     }
-    // Only a full reconciliation can infer deletions or inventory private identities.
+    // A scoped read cannot infer deletion. A delta has separately checked
+    // every live tracking ID against this owner's list in the same snapshot.
     if (selection) return projected
-    for (const entry of previous.values()) await record(context, 'tracking', entry.resourceId, null, entry)
+    for (const entry of delta?.removed ?? previous.values()) await record(context, 'tracking', entry.resourceId, null, entry)
     const identityChanges = await Change.find({owner, type: 'identity', deleted: false}).session(session).lean()
     const previousIdentities = new Map(identityChanges.map(change => [String(change.resourceId), change]))
     for (const media of privateMedia) {
@@ -213,6 +217,20 @@ async function reconcile(context, selection) {
     }
     for (const entry of previousIdentities.values()) await record(context, 'identity', entry.resourceId, null, entry)
     return projected
+}
+
+async function refreshChanges(context) {
+    return reconcile(context, undefined, await trackingDelta(context))
+}
+
+// Mutations need specific records and duplicate checks, not all personal
+// fields for every title. Keep both lookups inside the transaction.
+function activeTracking({owner,session}) {
+    const live = {owner,type:'tracking',deleted:false}
+    return {
+        get: resourceId => Change.findOne({...live,resourceId}).session(session).lean(),
+        byMedia: (...ids) => Change.find({...live,'value.media.id':{$in:ids.filter(Boolean)}}).session(session).lean(),
+    }
 }
 
 function serialize(change) {
@@ -356,9 +374,9 @@ async function mutate(owner, key, payload, mode, apply, authorize, formatResults
             if (receipt.digest !== digest) throw new ApiError(409, 'idempotency_conflict', 'Idempotency key was used for a different request')
             return receipt.response
         }
-        const tracking = await reconcile(context)
-        const results = await apply(context, tracking)
-        const updated = await reconcile(context)
+        await refreshChanges(context)
+        const results = await apply(context, activeTracking(context))
+        const updated = await refreshChanges(context)
         for (const result of results) {
             if (result.revision !== undefined) continue
             const change = (result.type === 'tracking' && updated.get(result.id))
@@ -374,12 +392,6 @@ async function mutate(owner, key, payload, mode, apply, authorize, formatResults
 
 async function importRows(owner, key, {rows, existing}) {
     return mutate(owner, key, {rows, existing}, 'import', async (context, tracking) => {
-        const byMedia = new Map()
-        for (const item of tracking.values()) {
-            const id = item.value.media.id
-            if (!byMedia.has(id)) byMedia.set(id, [])
-            byMedia.get(id).push(item)
-        }
         const seen = new Set()
         const results = []
         for (const [index, row] of rows.entries()) {
@@ -388,7 +400,7 @@ async function importRows(owner, key, {rows, existing}) {
                 const id = String(media._id)
                 if (seen.has(id)) throw new ApiError(409, 'duplicate_row', 'Media identity is repeated in this batch', {mediaId: id})
                 seen.add(id)
-                const matches = byMedia.get(id) ?? []
+                const matches = await tracking.byMedia(id)
                 if (matches.length > 1) throw new ApiError(409, 'duplicate_tracking', 'Multiple legacy records track this identity', {
                     mediaId: id, resourceIds: matches.map(match => String(match.resourceId)),
                 })
@@ -548,7 +560,7 @@ async function importCanonicalGames(owner, key, {rows,existing}) {
         const results = []
         const seen = new Set()
         for (const [index,row] of rows.entries()) {
-            const previous = row.trackingId && tracking.get(row.trackingId)
+            const previous = row.trackingId && await tracking.get(row.trackingId)
             if (row.trackingId && (!previous || previous.sequence !== row.baseRevision)) throw conflict(row.trackingId)
             const decision = await enrollmentIdentity(owner,row,previews,session,previous)
             const media = await Catalog.serialize(decision.entity,session)
@@ -584,8 +596,7 @@ async function importCanonicalGames(owner, key, {rows,existing}) {
             if (seen.has(media.id)) throw new ApiError(409,'duplicate_row','The game appears twice in this batch.',{row:index})
             seen.add(media.id)
             if (!media.provisional) await Catalog.fenceSharedWork(media.id,session)
-            const matches = [...tracking.values()].filter(change =>
-                change.value.media.id === media.id || change.value.media.id === decision.placeholderId)
+            const matches = await tracking.byMedia(media.id,decision.placeholderId)
             const [current] = matches
             if (matches.length > 1 || row.trackingId && row.trackingId !== String(current?.resourceId)) {
                 throw new ApiError(409,'personal_reconciliation_required','Select the current owner tracking entry.',{row:index})
@@ -659,7 +670,7 @@ async function changeResource(owner, role, key, operation) {
             return [{type: 'identity', id: String(media._id), revision: media.identityRevision}]
         }
         if (operation.type === 'collection') return [await editCollection(context, operation)]
-        const current = tracking.get(operation.id)
+        const current = await tracking.get(operation.id)
         if (!current) {
             const deleted = await Change.exists({owner, type: 'tracking', resourceId: operation.id, deleted: true}).session(context.session)
             throw deleted ? conflict(operation.id) : missing()
@@ -675,7 +686,9 @@ async function linkTracking(context, operation, current, tracking, attachRecover
     const target = await Catalog.byId(context.owner, operation.mediaId, context.session)
     if (!target) throw missing()
     const media = await Catalog.serialize(target, context.session)
-    const duplicates = [...tracking.values()].filter(entry => entry.value.media.id === media.id && String(entry.resourceId) !== operation.id)
+    const matches = tracking instanceof Map ? [...tracking.values()].filter(entry => entry.value.media.id === media.id) :
+        await tracking.byMedia(media.id)
+    const duplicates = matches.filter(entry => String(entry.resourceId) !== operation.id)
     if (attachRecovery && duplicates.length < 2) await attachRecovery(media, duplicates[0])
     if (duplicates.length === 1 && attachRecovery) {
         await editTracking(context, {...operation, delete:true}, current)
@@ -828,7 +841,7 @@ async function writeReadingProgress(owner, key, input, device) {
     if (!device && !choosing) throw browserDenied()
     const response = await mutate(owner,key,input,choosing ? 'reading-resume-choice' : 'reading-source-progress',async (context,tracking) => {
         const {session} = context
-        const current = tracking.get(trackingId)
+        const current = await tracking.get(trackingId)
         const filter = {owner,trackingId,sourceKey}
         const row = await ReadingRecovery.findOne(filter).session(session).lean()
         if (!row || !current || !sourceForWork(row,current.value.media.id) || !readingKinds.includes(current.value.media.kind)) throw missing()
@@ -903,16 +916,11 @@ async function saveInventory(owner,key,rows,device) {
     return mutate(owner,key,rows,'reading-inventory',async (context,tracking) => {
         const {session} = context
         const byMedia = new Map()
-        for (const current of tracking.values()) {
-            const matches = byMedia.get(current.value.media.id) ?? []
-            matches.push({type:'tracking',id:String(current.resourceId),revision:current.sequence})
-            byMedia.set(current.value.media.id,matches)
-        }
         const results = []
         for (const {sourceKey,mediaId,resolution,capture,personal} of rows) {
             const stored = await ReadingRecovery.findOne({owner,sourceKey}).session(session).lean()
             if (stored) {
-                const current = tracking.get(String(stored.trackingId))
+                const current = await tracking.get(String(stored.trackingId))
                 if (!current || !sourceForWork(stored,current.value.media.id) ||
                     mediaId && current.value.media.id !== mediaId || !isDeepStrictEqual(stored.capture,capture)) {
                     throw new ApiError(409,'reading_inventory_changed','Review the existing recovery record before changing it')
@@ -924,7 +932,8 @@ async function saveInventory(owner,key,rows,device) {
                 mediaId ? await Catalog.byId(null,mediaId,session) : await Catalog.importIdentity(owner,{kind:'MANGA',title:capture.title,localKey:'browser-inventory:'+sourceKey},session)
             if (!entity || !readingKinds.includes(entity.kind)) throw missing()
             const media = await Catalog.serialize(entity,session)
-            const matches = byMedia.get(media.id) ?? []
+            const matches = byMedia.get(media.id) ?? (await tracking.byMedia(media.id))
+                .map(row=>({type:'tracking',id:String(row.resourceId),revision:row.sequence}))
             if (matches.length > 1) throw new ApiError(409,'duplicate_tracking','Review duplicate Website entries before importing reading recovery')
             let result = matches[0]
             if (!result) {
@@ -987,7 +996,7 @@ async function listInventoryEnrichment(owner,device) {
 async function changeInventoryEnrichment(owner,key,input,device) {
     return mutate(owner,key,input,'reading-enrichment',async (context,tracking) => {
         const {session} = context
-        const current = tracking.get(input.id)
+        const current = await tracking.get(input.id)
         if (!current) throw missing()
         const recovery = await inventoryPlaceholder(owner,input.id,current.value.media.id,session)
         const saved = recovery.enrichment ?? {}
@@ -1083,7 +1092,7 @@ async function saveReviewedReading(owner, key, operation, device) {
             edition = await Catalog.serialize(await Catalog.importIdentity(owner,media,session),session)
         }
         if (!readingKinds.includes(edition.kind)) invalid('reading kind')
-        const matches = [...tracking.values()].filter(item => item.value.media.id === edition.id)
+        const matches = await tracking.byMedia(edition.id)
         if (matches.length > 1) throw new ApiError(409,'duplicate_tracking','Resolve duplicate website entries before saving a reader link')
         const current = matches[0]
         if (current && current.value.resumeChapter !== resume.chapter) {
@@ -1117,7 +1126,7 @@ async function saveExactResume(owner, key, operation, device) {
     const {id, baseRevision, sourceRevision, resume} = operation
     const response = await mutate(owner,key,operation,'exact-reading-resume',async (context, tracking) => {
         const {session} = context
-        const current = tracking.get(id)
+        const current = await tracking.get(id)
         if (!current || !readingKinds.includes(current.value.media.kind)) throw missing()
         if (current.sequence !== baseRevision) throw conflict(id)
         if (resume && resume.chapter !== current.value.resumeChapter) {
@@ -1166,7 +1175,7 @@ async function gameLinkCoverage({owner,session}) {
 
 async function sync(owner, after, limit, savedWorkRevision, gameLinks) {
     return transaction(owner, async context => {
-        await reconcile(context)
+        await refreshChanges(context)
         if (after > context.sequence) throw new ApiError(409, 'cursor_reset', 'Cursor is ahead of this account. Start a fresh sync.')
         const rows = await Change.find({owner, sequence: {$gt: after}}).sort('sequence').limit(limit + 1).session(context.session).lean()
         const hasMore = rows.length > limit
