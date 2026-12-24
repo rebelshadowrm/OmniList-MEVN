@@ -17,6 +17,67 @@ const correct = saved => ({...target(saved),media:{id:saved.mediaId,kind:'GAME',
     patch:{visibility:'public',status:'playing'}})
 const complete = (saved,provider,externalId) => ({...target(saved),patch:{},media:{kind:'GAME',completeGamePage:true,
     externalRefs:[{domain:'GAME',provider,externalId}]}})
+
+test('a verified F95 source supplements the same Desktop VNDB page without editing the list item',async()=>{
+    await withSite(async({account,restart,send})=>{
+        const {sourceIdentity}=require('../utils/gameInput')
+        const {rememberGameEvidence}=require('../services/gameCatalog')
+        const Item=require('../models/mediaListItem')
+        await restart(undefined,false,'http://127.0.0.1:1')
+        const a=await account('supplement-owner'), b=await account('supplement-other')
+        const write=(entry,status=200,token=a.desktop,key=randomUUID())=>send(api+'/imports',token,body(entry),status,key)
+        const title='Harbor: Summer',developer='Example Works'
+        const installed=(await write(game('c',title))).results[0].outcome.saved
+        const vndb=sourceIdentity('VNDB','v9010')
+        await Source.create({...vndb,entityId:installed.mediaId,lastSuccessAt:new Date(),metadata:{title,developer}})
+        await Entity.updateOne({_id:installed.mediaId},{$set:{workState:'identified',vndbLookup:{state:'verified'}},
+            $unset:{'overrides.title':1},$inc:{identityRevision:1}})
+        const current=async()=> (await send(api+'/sync',a.desktop)).changes.find(c=>c.id===installed.trackingId)
+        const before=await current()
+        const f95=sourceIdentity('F95','91230')
+        const row={trackingId:installed.trackingId,baseRevision:before.revision,patch:{},
+            media:{kind:'GAME',addF95Source:true,externalRefs:[{provider:'F95',domain:'GAME',externalId:f95.externalId}]}}
+        const cache=patch=>rememberGameEvidence('F95',[{externalId:f95.externalId,metadata:{
+            title,developer,threadUrl:f95.url,threadId:f95.externalId,...patch}}])
+        const original=()=>Item.findById(installed.trackingId).select('+companion +notes +savedVersion +installedVersion').lean()
+        const prior=await original()
+        await write({...row,patch:{rating:1}},400)
+        await write({...row,media:{...row.media,completeGamePage:true}},400)
+        await write({...row,media:{...row.media,developer}},400)
+        await write(row,403,a.browser)
+        await write(row,403,a.website)
+        await write(row,409,b.desktop)
+        await write(row,409)
+        for(const bad of [{developer:'Someone else'},{title:title+' 2'},{threadId:'1934'}]){
+            await cache(bad)
+            await write(row,409)
+        }
+        await cache({})
+        await write({...row,baseRevision:before.revision+1},409)
+        const twin=await Entity.create({kind:'GAME',title,developer,workState:'identified'})
+        await write(row,409)
+        await Entity.deleteOne({_id:twin._id})
+        const other=await Source.create({...f95,entityId:twin._id,lastSuccessAt:new Date(),metadata:{title,developer}})
+        await write(row,409)
+        await Source.deleteOne({_id:other._id})
+        assert.equal(await Source.countDocuments({entityId:installed.mediaId}),1)
+        const key=randomUUID()
+        const result=await write(row,200,a.desktop,key)
+        assert.deepEqual(await write(row,200,a.desktop,key),result)
+        const after=result.results[0].outcome.saved
+        assert.equal(after.trackingId,installed.trackingId)
+        assert.equal(after.mediaId,installed.mediaId)
+        assert.ok(after.trackingRevision>before.revision)
+        assert.deepEqual(after.tracking,installed.tracking)
+        assert.deepEqual(after.providerRefs.map(r=>[r.provider,r.externalId]).sort(),[['F95','91230'],['VNDB','v9010']])
+        assert.deepEqual(await original(),prior)
+        const remote=await current()
+        assert.equal(remote.value.media.id,installed.mediaId)
+        assert.equal(remote.value.media.externalRefs.length,2)
+        assert.equal(await Source.countDocuments({entityId:installed.mediaId}),2)
+        await write({...row,baseRevision:remote.revision},409)
+    })
+})
 const noDeviceDetails = value => assert.doesNotMatch(JSON.stringify(value),
     /installed|private saved|owner notes|gameIntake|desktop-install|provisionalOwner|localKey|workIntakeKey|save_location|[a-f\d]{64}/i)
 

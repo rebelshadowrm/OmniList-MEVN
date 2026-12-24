@@ -493,6 +493,10 @@ async function publishInstalledEntry(owner, row, previous, session) {
 }
 
 async function enrollmentIdentity(owner, row, previews, session, previous) {
+    if (row.addF95Source) {
+        const [ref] = row.media.externalRefs
+        return require('./installedGameMatches').addF95Source(owner,previous,ref,previews.get(ref.key),session)
+    }
     if (previous?.value.media.provisional && row.media.id && row.patch.visibility === 'public') {
         return publishInstalledEntry(owner,row,previous,session)
     }
@@ -553,7 +557,7 @@ async function saveGameSourceClaims(owner, trackingId, refs, session) {
 }
 
 async function importCanonicalGames(owner, key, {rows,existing}) {
-    if (existing !== 'skip' && rows.some(row => row.privatePage || row.completeGamePage)) invalid('installed game import mode')
+    if (existing !== 'skip' && rows.some(row => row.privatePage || row.completeGamePage || row.addF95Source)) invalid('installed game import mode')
     const previews = await Receipt.exists({owner,key}) ? new Map() : await gameDiscovery(rows)
     return mutate(owner,key,{rows,existing},'saved-work-game-import',async (context,tracking) => {
         const {session} = context
@@ -603,7 +607,11 @@ async function importCanonicalGames(owner, key, {rows,existing}) {
             }
             const skip = Boolean(current && existing === 'skip' && row.baseRevision === 0)
             let trackingId
-            if (skip) {
+            if (row.addF95Source) {
+                // Only the public provider set changed. Leave the list item,
+                // including explicit status, progress and rating, untouched.
+                trackingId = row.trackingId
+            } else if (skip) {
                 trackingId = String(current.resourceId)
                 if (current.value.media.id !== media.id) {
                     await Catalog.fenceSharedWork(current.value.media.id,session)

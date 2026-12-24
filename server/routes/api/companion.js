@@ -353,6 +353,9 @@ router.post('/imports', wrap(async (req, res) => {
         requireRevision()
         const rows = array(body.rows,100,enrollmentRow,'game enrollment rows')
         if (!rows.length) invalid('game enrollment rows')
+        if (rows.some(row => row.addF95Source) && req.companionSession?.clientId !== 'omnilist-desktop') {
+            throw new ApiError(403,'insufficient_scope','An active Desktop session is required')
+        }
         const existing = choice(body.existing ?? 'skip',['skip','update'],'existing')
         return res.json(await service.importCanonicalGames(owner(req),requestKey,{rows,existing}))
     }
