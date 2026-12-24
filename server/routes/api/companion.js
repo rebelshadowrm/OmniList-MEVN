@@ -14,6 +14,7 @@ const {sourceKey:readingSourceKey, observation:readingObservation} = require('..
 const {enrollmentRow} = require('../../utils/gameEnrollmentInput')
 const {requireRevision} = require('../../services/savedWorkCapabilities')
 const service = require('../../services/companion')
+const f95Connection = require('../../services/f95Connection')
 const desktopInventory = require('../../services/desktopInventory')
 const gameCleanup = require('../../services/gameCleanup')
 const {listInterests,saveInterests} = require('../../services/gameInterests')
@@ -84,6 +85,20 @@ router.get('/catalog/identities/:id', wrap(async (req, res) => {
     if (!media) throw new ApiError(404, 'not_found', 'Media identity not found')
     res.json(await Catalog.serialize(media, null))
 }))
+
+function f95Action(action, desktopOnly=false) {
+    return wrap(async (req, res) => {
+        const device = req.companionSession
+        if ((device || desktopOnly) && device?.clientId !== 'omnilist-desktop') {
+            throw new ApiError(403,'insufficient_scope','An approved Desktop is required')
+        }
+        res.json(await action(owner(req),req.body))
+    })
+}
+router.get('/f95-connection', f95Action(f95Connection.current))
+router.put('/f95-connection', f95Action(f95Connection.link,true))
+router.post('/f95-connection/check', f95Action(f95Connection.check,true))
+router.delete('/f95-connection', f95Action(f95Connection.unlink))
 
 function requireReadingBrowser(req) {
     const session = req.companionSession

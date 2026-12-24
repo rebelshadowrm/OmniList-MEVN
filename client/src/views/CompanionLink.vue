@@ -35,6 +35,7 @@
         </li>
       </ul>
       <button :disabled="busy" @click="action(loadSessions)">Refresh connected apps</button>
+      <F95Connection v-if="!verification && !handoffCode" :owner="user.user?._id" />
     </template>
   </section>
 </template>
@@ -44,6 +45,7 @@ import {onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {useRoute, useRouter} from 'vue-router'
 import LoginRegister from './LoginRegister.vue'
 import useUser from '../composables/user'
+import F95Connection from '../components/settings/F95Connection.vue'
 
 const {initializeUser, getIsLoggedIn, getUser} = useUser()
 const route = useRoute(), router = useRouter()

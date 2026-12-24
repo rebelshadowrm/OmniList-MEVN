@@ -90,6 +90,14 @@
         }
       }
     },
+    "/companion/v1/f95-connection": {
+      "get": {"operationId":"readF95Connection","summary":"Read the owner’s F95 connection","description":"The Website and linked Desktops can see the current private preference. Browser grants have no access.","responses":{"200":{"description":"Private connection for the signed-in owner","content":{"application/json":{"schema":{"$ref":"#/components/schemas/F95Connection"}}}},"401":{"$ref":"#/components/responses/Error401"},"403":{"$ref":"#/components/responses/Error403"}}},
+      "put": {"operationId":"linkF95Connection","summary":"Link a confirmed F95 member to an unlinked account","description":"Only an approved Desktop may submit a member observed in its dedicated F95 browser. The link provides no F95 credentials or authorization to OmniList.","requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/F95Observation"}}}},"responses":{"200":{"description":"Private connection for the signed-in owner","content":{"application/json":{"schema":{"$ref":"#/components/schemas/F95Connection"}}}},"400":{"$ref":"#/components/responses/Error400"},"401":{"$ref":"#/components/responses/Error401"},"403":{"$ref":"#/components/responses/Error403"},"409":{"$ref":"#/components/responses/Error409"}}},
+      "delete": {"operationId":"disconnectF95","summary":"Disconnect the linked F95 member","description":"Removes the member link for all Desktops and advances its revision. Existing game entries are preserved.","requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/F95Disconnect"}}}},"responses":{"200":{"description":"Private connection for the signed-in owner","content":{"application/json":{"schema":{"$ref":"#/components/schemas/F95Connection"}}}},"400":{"$ref":"#/components/responses/Error400"},"401":{"$ref":"#/components/responses/Error401"},"403":{"$ref":"#/components/responses/Error403"},"409":{"$ref":"#/components/responses/Error409"}}}
+    },
+    "/companion/v1/f95-connection/check": {
+      "post": {"operationId":"checkF95Connection","summary":"Verify that this PC’s member and revision still match","description":"Only an approved Desktop may submit a member observed in its dedicated F95 browser. The link provides no F95 credentials or authorization to OmniList.","requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/F95Observation"}}}},"responses":{"200":{"description":"Private connection for the signed-in owner","content":{"application/json":{"schema":{"$ref":"#/components/schemas/F95Connection"}}}},"400":{"$ref":"#/components/responses/Error400"},"401":{"$ref":"#/components/responses/Error401"},"403":{"$ref":"#/components/responses/Error403"},"409":{"$ref":"#/components/responses/Error409"}}}
+    },
     "/companion/v1/game-interests": {
       "get": {
         "operationId": "readGameInterests",
@@ -1261,6 +1269,9 @@
       }
     },
     "schemas": {
+      "F95Disconnect": {"type":"object","required":["revision"],"additionalProperties":false,"properties":{"revision":{"type":"integer","minimum":0}}},
+      "F95Observation": {"type":"object","required":["revision","memberId"],"additionalProperties":false,"properties":{"revision":{"type":"integer","minimum":0},"memberId":{"type":"string","pattern":"^[1-9][0-9]{0,15}$"}}},
+      "F95Connection": {"type":"object","required":["ownerId","revision","memberId","checkedAt","linkedAt"],"additionalProperties":false,"properties":{"ownerId":{"type":"string"},"revision":{"type":"integer","minimum":0},"memberId":{"type":["string","null"],"pattern":"^[1-9][0-9]{0,15}$"},"checkedAt":{"type":["string","null"],"format":"date-time"},"linkedAt":{"type":["string","null"],"format":"date-time"}}},
       "ReadingInventorySource": {
         "type": "object",
         "additionalProperties": false,

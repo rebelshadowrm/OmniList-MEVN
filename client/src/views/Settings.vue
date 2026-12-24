@@ -29,6 +29,7 @@
           :value="homePreferences"
           :message="homePreferenceMessage"
           @save="saveHomePreferences"/>
+      <F95Connection :owner="currentUser?._id" class="settings-section list-transfer-section" />
       <div v-if="currentUser?._id" class="settings-section list-transfer-section">
         <p><RouterLink to="/library">My library</RouterLink> · <RouterLink to="/link">Connected apps</RouterLink></p>
         <SettingsListTransferPanel />
@@ -38,6 +39,7 @@
 </template>
 
 <script>
+import F95Connection from '../components/settings/F95Connection.vue'
 import SettingsListTransferPanel from '../components/settings/SettingsListTransferPanel.vue'
 import ColorPicker from "../components/theme/ColorPicker.vue"
 import HomePreferencePanel from "../components/home/HomePreferencePanel.vue"
@@ -58,6 +60,7 @@ export default {
   components: {
     ColorPicker,
     SettingsListTransferPanel,
+    F95Connection,
     HomePreferencePanel,
     SettingsAccountPanel,
     SettingsProfilePanel,
