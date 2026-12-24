@@ -121,7 +121,8 @@ async function create(owner, input, session, {legacyListItemId, workState, workI
     if ((input.publication?.officialSources || input.publication?.references) && !input.shared) invalid('publication links on a provisional identity')
     if (input.shared && input.localKey) invalid('localKey on a shared identity')
     const [media] = await Entity.create([{
-        kind: input.kind, title: input.title, aliases: input.aliases, developer: input.developer,
+        kind: input.kind, title: input.title, aliases: input.aliases, developer: input.developer, gameEngine: input.engine,
+        vndbLookup:input.vndbLookup,
         ...(input.shared && gameKinds.includes(input.kind) && !input.externalRefs?.length && {overrides: {title: input.title}}),
         classifications: ['VN', 'AVN'].includes(input.kind) ? [input.kind] : [],
         adult: input.kind === 'AVN' ? 'adult' : 'unknown',
@@ -252,11 +253,11 @@ async function searchSharedComics(titles, session, {includeAllChoices = false} =
     return {matches:[...(await describeAll(visible,session)).values()],truncated:!includeAllChoices && matches.length>20}
 }
 
-async function ensureSharedPlaceholder(input, intakeKey, session) {
+async function ensureSharedPlaceholder(input, intakeKey, session, vndbLookup) {
     const existing = await Entity.findOne({workIntakeKey:intakeKey}).session(session).lean()
     if (existing) return existing.mergedInto ? byId(null, existing.mergedInto, session) : existing
-    const {kind,title,aliases,publication} = input
-    return create(null, {kind,title,aliases,publication,shared:true}, session,
+    const {kind,title,aliases,publication,developer,engine} = input
+    return create(null, {kind,title,aliases,publication,developer,engine,vndbLookup,shared:true}, session,
         {workState:'details-under-review', workIntakeKey:intakeKey})
 }
 

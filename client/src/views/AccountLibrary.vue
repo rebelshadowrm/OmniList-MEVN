@@ -9,9 +9,10 @@
     <p v-if="message" role="status">{{ message }}</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <form v-if="ready && !focused" @submit.prevent="add">
-      <label for="account-game-title">Add a private game by title</label>
+      <label for="account-game-title">Add a game by title</label>
       <input id="account-game-title" v-model.trim="title" maxlength="200" required :disabled="busy">
-      <button :disabled="busy">Add game</button>
+      <button :disabled="busy">Create public game page</button>
+      <small>Use the game’s published title. New pages are marked Details needed.</small>
     </form>
     <template v-if="ready && focused">
       <RouterLink to="/library">Show my full library</RouterLink>
@@ -28,11 +29,12 @@
       <li v-for="row in visibleRows" :key="row.id">
         <h2>
           <RouterLink v-if="detailPath(row.value.media)" :to="detailPath(row.value.media)">{{ row.value.media.title }}</RouterLink>
-          <RouterLink v-else-if="!focused && privateGame(row)" :to="'/library#tracking-' + row.id">{{ row.value.media.title }}</RouterLink>
+          <RouterLink v-else-if="!focused && needsGameDetails(row)" :to="'/library#tracking-' + row.id">{{ row.value.media.title }}</RouterLink>
           <template v-else>{{ row.value.media.title }}</template>
         </h2>
-        <template v-if="privateGame(row)">
-          <p>Private game · Details needed · No verified F95 or VNDB link</p>
+        <template v-if="needsGameDetails(row)">
+          <p>Details needed · Catalog information is incomplete.</p>
+          <RouterLink v-if="!focused" :to="'/library#tracking-' + row.id">Check an F95 or VNDB match</RouterLink>
           <p v-if="row.value.installedVersion">Installed version {{ row.value.installedVersion.value }}</p>
           <InstalledGameReview v-if="focused" :key="row.id + '-' + row.revision" :row="row" :disabled="busy"
                                @linked="load" />
@@ -77,7 +79,7 @@ const route = useRoute()
 // selects only a row already returned by this owner's authenticated sync.
 const focused = computed(() => /^#tracking-([a-f0-9]{24})$/.exec(route.hash)?.[1])
 const account = getUser()
-const privateGame = row => row.value.media.provisional && row.value.media.kind === 'GAME' &&
+const needsGameDetails = row => row.value.media.kind === 'GAME' &&
   row.value.media.workState === 'details-under-review'
 const profileLink = computed(() => {
   const name = account.value.user?.userName
@@ -134,8 +136,9 @@ function add() {
     const name = title.value
     // Use a single opaque key for retries of the same explicit action in this view.
     if (pendingAdd?.name !== name) pendingAdd = {name, key: 'website:' + crypto.randomUUID(), config: options()}
-    await api.post('/api/companion/v1/imports', {existing: 'skip', rows: [{
-      media: {kind: 'GAME', title: name, localKey: pendingAdd.key}, baseRevision: 0, patch: {},
+    await api.post('/api/companion/v1/imports', {savedWorkRevision: 1, existing: 'skip', rows: [{
+      media: {kind: 'GAME', title: name, localKey: pendingAdd.key, allowPublicPlaceholder: true},
+      baseRevision: 0, patch: {visibility:'public'},
     }]}, pendingAdd.config)
     pendingAdd = null
     title.value = ''

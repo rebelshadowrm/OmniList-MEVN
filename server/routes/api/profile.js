@@ -74,7 +74,7 @@ router.get('/:username', async (req, res) => {
     const installed = new Set(privateGames.map(work => String(work._id)))
     const gameIds = [...new Set(publicGames.map(row => row.catalogEntityId).filter(Boolean).map(String))]
     const [editions, sources] = gameIds.length ? await Promise.all([
-        Entity.find({_id:{$in:gameIds}, provisionalOwner:null, mergedInto:null}).select('kind classifications workState').lean(),
+        Entity.find({_id:{$in:gameIds}, provisionalOwner:null, mergedInto:null}).select('kind classifications workState title overrides.title').lean(),
         Source.find({entityId:{$in:gameIds}}).select('entityId metadata.genres metadata.tags metadata.title source lastSuccessAt').lean(),
     ]) : [[], []]
     const byId = new Map(editions.map(edition => [String(edition._id), edition]))
@@ -108,7 +108,7 @@ router.get('/:username', async (req, res) => {
         const workId = row.catalogEntityId ??
             (sharedKinds.get(String(row.mediaIdentityId)) === mediaType ? row.mediaIdentityId : null)
         return [{
-            _id:row._id, title:row.title, mediaType, status:row.status, rating:row.rating,
+            _id:row._id, title:privateEntry ? row.title : game?.overrides?.title || game?.title || row.title, mediaType, status:row.status, rating:row.rating,
             ...(isOwner && (game || privateGame) && {gameLinks:{
                 privatePage:Boolean(privateGame), review:Boolean(privateGame || game?.workState === 'details-under-review'),
                 f95:verified.get(id)?.has('F95') ?? false, vndb:verified.get(id)?.has('VNDB') ?? false,

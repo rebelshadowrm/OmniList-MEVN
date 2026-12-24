@@ -5,6 +5,14 @@ const schema = new mongoose.Schema({
     adult: {type: String, enum: ['unknown', 'adult', 'non-adult'], default: 'unknown'},
     title: {type: String, required: true, maxlength: 500},
     developer: {type: String, maxlength: 160},
+    gameEngine: {type:String, maxlength:40},
+    // Candidate names are only for the maintainer's review. Ordinary game
+    // and profile responses expose verified metadata, never search results.
+    vndbLookup: {type:new mongoose.Schema({
+        state:{type:String,enum:['queued','waiting','review','no-match','incomplete','verified','skipped']},
+        nextAt:Date, attempts:Number,
+        candidates:[{_id:false,externalId:String,title:String,developer:String}],
+    },{_id:false}),select:false},
     overrides: {title: String, description: String},
     mergedInto: {type: mongoose.Schema.Types.ObjectId, ref: 'CatalogEntity'},
     provisionalOwner: mongoose.Schema.Types.ObjectId,

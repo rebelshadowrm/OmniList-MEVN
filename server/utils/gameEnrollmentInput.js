@@ -18,12 +18,17 @@ function event(value) {
 
 function enrollmentRow(value) {
     const row = shape(value, ['media','trackingId','baseRevision','patch','history'], 'game enrollment row')
-    const {allowPublicPlaceholder, allowPrivatePlaceholder, aliases, ...valueMedia} = shape(row.media,
-        ['id','kind','title','aliases','developer','externalRefs','localKey','allowPublicPlaceholder','allowPrivatePlaceholder'], 'game identity')
+    const {allowPublicPlaceholder, allowPrivatePlaceholder, completeGamePage, aliases, engine, ...valueMedia} = shape(row.media,
+        ['id','kind','title','aliases','developer','engine','externalRefs','localKey','allowPublicPlaceholder','allowPrivatePlaceholder','completeGamePage'], 'game identity')
     const media = identity(valueMedia)
     if (media.kind && !gameKinds.includes(media.kind)) invalid('game media kind')
     if (media.title) media.title = publicText(media.title, 500)
     if (media.developer) media.developer = publicText(media.developer,160)
+    if (engine !== undefined) {
+        if (media.kind !== 'GAME' || media.externalRefs || allowPrivatePlaceholder || completeGamePage ||
+            !(media.id && row.trackingId || allowPublicPlaceholder && /^desktop-install:[a-f0-9]{64}$/.test(media.localKey))) invalid('game engine')
+        media.engine = choice(engine,["Ren'Py","Unity","RPG Maker","Godot","KiriKiri","Unreal","Electron"],'game engine')
+    }
     if (aliases !== undefined) media.aliases = publicAliases(aliases, media.title).map(title => ({title, language:'und'}))
     if (allowPrivatePlaceholder !== undefined && allowPrivatePlaceholder !== true) invalid('private game page')
     if (allowPrivatePlaceholder) {
@@ -34,6 +39,15 @@ function enrollmentRow(value) {
             media.externalRefs?.length === 1 && ref.domain === 'GAME' && ['F95','VNDB'].includes(ref.provider)
         if (allowPublicPlaceholder !== undefined || media.kind !== 'GAME' || media.id || media.aliases || media.developer ||
             !create && !promote || promote && (Object.keys(row.patch ?? {}).length || row.history !== undefined)) invalid('private game page')
+    }
+    if (completeGamePage !== undefined) {
+        const ref = media.externalRefs?.[0]
+        if (completeGamePage !== true || !row.trackingId || !row.baseRevision || media.kind !== 'GAME' ||
+            media.id || media.title || media.localKey || media.developer || media.aliases || allowPublicPlaceholder !== undefined ||
+            allowPrivatePlaceholder !== undefined || media.externalRefs?.length !== 1 || ref.domain !== 'GAME' ||
+            !['F95','VNDB'].includes(ref.provider) || Object.keys(row.patch ?? {}).length || row.history !== undefined) {
+            invalid('complete game page')
+        }
     }
     if (!media.id && !media.externalRefs?.length && !(media.localKey && (allowPublicPlaceholder || allowPrivatePlaceholder))) invalid('exact game identity or reviewed placeholder key')
     if (allowPublicPlaceholder !== undefined && typeof allowPublicPlaceholder !== 'boolean') invalid('public placeholder permission')
@@ -54,6 +68,7 @@ function enrollmentRow(value) {
     if (new Set(history.map(value => value.eventKey)).size !== history.length) invalid('distinct game history event keys')
     return {media, allowPublicPlaceholder:allowPublicPlaceholder === true, patch, history, baseRevision:revision(row.baseRevision),
         ...(allowPrivatePlaceholder && {privatePage:true}),
+        ...(completeGamePage && {completeGamePage:true}),
         ...(row.trackingId !== undefined && {trackingId:id(row.trackingId,'tracking ID')})}
 }
 

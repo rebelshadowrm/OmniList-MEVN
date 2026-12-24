@@ -34,9 +34,8 @@
               v-for="(part, index) in titleParts(row.title)" :key="index"><wbr v-if="index">{{ part }}</template></component>
           <div v-if="compact || showStatus">
             <small>{{ rowSummary(row) }}</small>
-            <small v-if="profileOwnerId && row.gameLinks">
-              · {{ row.gameLinks.review ? 'Details needed · ' : '' }}{{ row.gameLinks.f95 ? 'F95' : 'No F95' }}
-              · {{ row.gameLinks.vndb ? 'VNDB' : 'No VNDB' }}
+            <small v-if="profileOwnerId && row.gameLinks?.review">
+              · Details needed · <RouterLink :to="'/library#tracking-' + row._id">Check a match</RouterLink>
             </small>
           </div>
         </td>

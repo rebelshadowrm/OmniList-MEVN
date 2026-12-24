@@ -64,7 +64,7 @@ async function link() {
   const {id,revision} = props.row
   try {
     const {data} = await api.post('/api/companion/v1/imports',{savedWorkRevision:1,existing:'skip',rows:[{
-      trackingId:id,baseRevision:revision,patch:{},media:{kind:'GAME',allowPrivatePlaceholder:true,
+      trackingId:id,baseRevision:revision,patch:{},media:{kind:'GAME',completeGamePage:true,
         externalRefs:[{domain:'GAME',provider:provider.value,externalId:externalId.value}]},
     }]},{signal:life.signal,headers:{'Idempotency-Key':crypto.randomUUID()}})
     const outcome = data.results?.[0]?.outcome

@@ -3,6 +3,7 @@ const {Job, Source, Entity, fetchSource, snapshotPatch} = require('./gameCatalog
 const {available, lastGood, recentRunLimit} = require('./gameRefreshQueue')
 const {providerWaits} = require('../providers/budget')
 const {gameArtwork} = require('./pageArtwork')
+const {runPageLookup} = require('./gamePageLookup')
 
 const ownsLease = ownership => ({...ownership, leaseUntil:{$gt:new Date()}})
 
@@ -84,7 +85,7 @@ function startRefreshWorker() {
     async function tick() {
         let worked = false
         try {
-            worked = await runRefreshJob()
+            worked = await runRefreshJob() || await runPageLookup()
         } catch (error) {
             console.error('Game refresh queue unavailable', error.code ?? 'unknown')
         }

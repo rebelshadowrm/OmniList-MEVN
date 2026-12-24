@@ -53,10 +53,17 @@
         <option value="10">Exactly 10</option>
       </select>
       <template v-if="ownerId && gameMedium">
-        <label for="profile-game-links">Game links</label>
+        <label for="profile-game-links">Game pages</label>
         <select id="profile-game-links" :value="links" @change="setFilter('links', $event.target.value)">
-          <option v-for="[key,label] in linkOptions" :key="key" :value="key">{{ label }} ({{ linkCount(key) }})</option>
+          <option v-for="[key,label] in linkOptions" :key="key" :value="key">{{ label }} ({{ linkCount(key, source) }})</option>
         </select>
+        <details :open="source !== 'all'">
+          <summary>Diagnostics</summary>
+          <label for="profile-game-source">Verified page sources</label>
+          <select id="profile-game-source" :value="source" @change="setFilter('source', $event.target.value)">
+            <option v-for="[key,label] in sourceOptions" :key="key" :value="key">{{ label }} ({{ linkCount(links,key) }})</option>
+          </select>
+        </details>
       </template>
       <GenreFilterSelect v-if="medium !== 'all' && genreOptions.length" :key="medium"
                          label="Tags and genres" placeholder="Search visible tags and genres"
@@ -111,13 +118,14 @@ function groupId(status) {
   return statusGroups.find(([, , statuses]) => statuses.includes(status))?.[0] ?? 'other'
 }
 
-const linkOptions = [['all','All games'],['review','Details needed'],['no-f95','Missing F95'],
-  ['no-vndb','Missing VNDB'],['neither','Neither linked'],['both','Both linked']]
+const linkOptions = [['all','All games'],['complete','Linked with data'],['review','Linked without data']]
+const sourceOptions = [['all','Any source'],['f95','Only F95'],['vndb','Only VNDB'],['both','F95 and VNDB'],
+  ['neither','Neither provider'],['no-f95','Missing F95'],['no-vndb','Missing VNDB']]
 function matchesLinks(row, key) {
   const info = row.gameLinks
   if (key === 'all') return true
   if (!info) return false
-  return {review:info.review, 'no-f95':!info.f95, 'no-vndb':!info.vndb,
+  return {complete:!info.review, review:info.review, f95:info.f95 && !info.vndb, vndb:info.vndb && !info.f95, 'no-f95':!info.f95, 'no-vndb':!info.vndb,
     neither:!info.f95 && !info.vndb, both:info.f95 && info.vndb}[key]
 }
 
@@ -137,7 +145,7 @@ export default {
     failed: Boolean,
     compact: Boolean,
   },
-  data: () => ({genres: [], readingViews, readingView:'all', limit:100, linkOptions}),
+  data: () => ({genres: [], readingViews, readingView:'all', limit:100, linkOptions, sourceOptions}),
   computed: {
     readingRows() {
       if (!this.ownerId) return []
@@ -163,6 +171,11 @@ export default {
       const key = this.$route.query.links
       return this.ownerId && this.gameMedium && linkOptions.some(([id]) => id === key) ? key : 'all'
     },
+    source() {
+      // Keep old links to the provider filters working.
+      const key = this.$route.query.source ?? this.$route.query.links
+      return this.ownerId && this.gameMedium && sourceOptions.some(([id]) => id === key) ? key : 'all'
+    },
     sort() {
       const value = this.$route.query.sort
       return allowedSorts.includes(value) ? value : 'title'
@@ -182,11 +195,14 @@ export default {
       return this.medium === 'all' ? [] : [...new Set(this.scopedRows.flatMap(row => row.genres ?? []))]
     },
     matching() {
+      return this.filteredByRating.filter(row => matchesLinks(row, this.links) && matchesLinks(row,this.source))
+    },
+    filteredByRating() {
       const tags = this.genres.filter(tag => this.genreOptions.includes(tag))
       return this.scopedRows.filter(row => {
         const score = Number(row.rating)
         const ratingMatches = this.rating === 'any' || (this.rating === '9-plus' ? score >= 9 && score <= 10 : score === Number(this.rating))
-        return matchesLinks(row, this.links) && ratingMatches && tags.every(tag => row.genres?.includes(tag))
+        return ratingMatches && tags.every(tag => row.genres?.includes(tag))
       })
     },
     statusTabs() {
@@ -224,17 +240,21 @@ export default {
     status() { this.limit = 100 },
     rating() { this.limit = 100 },
     links() { this.limit = 100 },
+    source() { this.limit = 100 },
     genres() { this.limit = 100 },
     medium() { this.genres = [] },
     rows() { this.genres = [] },
   },
   methods: {
-    linkCount(key) { return this.scopedRows.filter(row => matchesLinks(row,key)).length },
+    linkCount(links,source) {
+      return this.filteredByRating.filter(row => (this.status === 'all' || groupId(row.status) === this.status)
+        && matchesLinks(row,links) && matchesLinks(row,source)).length
+    },
     sortBy(key) {
       this.setFilter('sort', this.sort === key ? alternateSort[key] : key)
     },
     setFilter(key, value) {
-      const filters = {medium: this.medium, sort: this.sort, rating: this.rating, status: this.status, links:this.links, [key]: value}
+      const filters = {medium: this.medium, sort: this.sort, rating: this.rating, status: this.status, links:this.links, source:this.source, [key]: value}
       if (key === 'medium') filters.status = 'all'
       this.$router.replace({query: {
         section: 'list',
@@ -243,6 +263,7 @@ export default {
         ...(filters.status !== 'all' && {status: filters.status}),
         ...(filters.rating !== 'any' && {rating: filters.rating}),
         ...(['game','vn','avn'].includes(filters.medium) && filters.links && filters.links !== 'all' && {links:filters.links}),
+        ...(['game','vn','avn'].includes(filters.medium) && filters.source !== 'all' && {source:filters.source}),
       }})
     },
     toggleGenre(genre) {

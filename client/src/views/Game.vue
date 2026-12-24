@@ -4,11 +4,13 @@
     <p v-if="error" role="alert">{{ error }}</p><p v-if="message" role="status">{{ message }}</p>
     <p v-if="loading">Loading game…</p>
     <template v-if="game">
-      <p v-if="game.workState === 'details-under-review'" role="status">Details under review</p>
+      <p v-if="game.workState === 'details-under-review'" role="status">Details needed · This game is listed while its catalog information is being completed.</p>
       <header class="game-heading"><div><h1>{{ game.title.userPreferred }}</h1><p>{{ game.classifications.join(' · ') || 'Unclassified game' }} · OmniList {{ game.id }}</p></div><button :disabled="loading || busy" @click="load">Reload</button></header>
       <img v-if="game.adult === 'non-adult' && game.coverImage?.large?.startsWith('/api/catalog/artwork/')"
            class="game-cover" :src="game.coverImage.large" :alt="game.title.userPreferred">
-      <p class="game-description">{{ game.description || 'No description has been fetched yet.' }}</p>
+      <p v-if="game.developer || game.engine">{{ [game.developer,game.engine].filter(Boolean).join(' · ') }}</p>
+      <p v-if="game.aliases?.length">Also known as {{ game.aliases.join(' · ') }}</p>
+      <p class="game-description">{{ game.description || 'No description has been added yet.' }}</p>
       <p>OmniList rating: {{ game.communityRating.count ? `${game.communityRating.average.toFixed(1)} / 10 (${game.communityRating.count} ratings)` : 'Not rated yet' }}</p>
       <section class="game-panel">
         <div class="game-heading"><h2>Sources</h2><button v-if="loggedIn" :disabled="busy" @click="refresh">Check for updates</button></div>
@@ -59,10 +61,20 @@
         <form class="game-state" @submit.prevent="classify">
           <label><input v-model="editor.classifications" type="checkbox" value="VN"> Visual novel</label><label><input v-model="editor.classifications" type="checkbox" value="AVN"> Adult visual novel</label>
           <label>Content classification<select v-model="editor.adult"><option value="unknown">Unknown</option><option value="adult">Adult</option><option value="non-adult">Non-adult</option></select></label>
-          <label>Title override<input v-model="editor.title" maxlength="500" placeholder="Use source title"></label><button :disabled="busy">Save catalog changes</button>
+          <label>Title override<input v-model="editor.title" maxlength="500" placeholder="Use source title"></label>
+          <label>Description override<textarea v-model="editor.description" maxlength="30000" rows="4" placeholder="Use source description"></textarea></label>
+          <label v-if="game.workState === 'details-under-review'"><input type="checkbox" v-model="editor.reviewComplete"> Mark catalog details complete</label>
+          <button :disabled="busy">Save catalog changes</button>
         </form>
         <h3>Pending source suggestions</h3><p v-if="!suggestions.length">No pending suggestions.</p>
-        <ul><li v-for="suggestion in suggestions" :key="suggestion._id"><a :href="suggestion.url" target="_blank" rel="noopener noreferrer">{{ suggestion.source }} {{ suggestion.externalId }}</a> <button :disabled="busy" @click="acceptSuggestion(suggestion)">Attach this source</button></li></ul>
+        <ul>
+          <li v-for="suggestion in suggestions" :key="suggestion._id">
+            <a :href="suggestion.url" target="_blank" rel="noopener noreferrer">{{ suggestion.source }} {{ suggestion.externalId }}</a>
+            <span v-if="suggestion.title"> · {{ suggestion.title }}<template v-if="suggestion.developer"> · {{ suggestion.developer }}</template></span>
+            <router-link v-if="suggestion.otherGameId" :to="'/games/' + suggestion.otherGameId">Compare existing page</router-link>
+            <button v-else :disabled="busy" @click="acceptSuggestion(suggestion)">Attach this source</button>
+          </li>
+        </ul>
       </section>
       <MediaDiscussions section="discussions" :discussions="discussions" :subject="game.title.userPreferred" :subject-id="game.id" :entity-ref="game.entityRef" media-type="GAME" source="OMNILIST" :is-authenticated="loggedIn" />
       <MediaReviews section="reviews" :reviews="reviews" :subject="game.title.userPreferred" :subject-id="game.id" :entity-ref="game.entityRef" media-type="GAME" source="OMNILIST" :is-authenticated="loggedIn" />
@@ -100,7 +112,9 @@ export default {
       try {
         const game = await GameService.detail(id)
         if (run !== this.loadRun) return
-        this.game = game; this.editor = {classifications: [...game.classifications], adult: game.adult, title: game.provenance.title.manual ? game.title.userPreferred : ''}
+        this.game = game; this.editor = {classifications: [...game.classifications], adult: game.adult,
+          title: game.provenance.title.manual ? game.title.userPreferred : '',
+          description: game.provenance.description.manual ? game.description : '', reviewComplete:false}
         this.favorite = (this.session?.user?.userProfile?.favorites?.mediaFavorites ?? []).some(item => item.media?.entityRef?.key === game.entityRef.key)
         const results = await Promise.allSettled([ThreadService.getDiscussionsByMedia('GAME', id), ThreadService.getReviewsByMedia('GAME', id), this.loggedIn ? GameService.state(id) : null, this.isAdmin ? GameService.suggestions(id) : [], this.loggedIn ? GameService.favoriteState(id) : {favorite: false}])
         if (run !== this.loadRun) return

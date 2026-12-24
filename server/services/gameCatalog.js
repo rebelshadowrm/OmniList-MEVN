@@ -131,6 +131,9 @@ function summarize(game, sources = []) {
         coverImage: {large: game.adult === 'non-adult' ? image.value : ''},
         classifications: game.classifications, adult: game.adult,
         workState:sources.some(source => source.lastSuccessAt && source.metadata?.title) ? 'identified' : game.workState ?? 'identified',
+        ...(game.gameEngine && {engine:game.gameEngine}),
+        ...(game.developer && {developer:game.developer}),
+        ...(game.aliases?.length && {aliases:game.aliases.map(alias => alias.title).filter(Boolean)}),
         provenance: {title, description},
         progressTotal: 100, progressUnit: 'percent', format: 'GAME', sources: sources.map(item => ({
             id: String(item._id), source: item.source, externalId: item.externalId, url: item.url, relation: item.relation,

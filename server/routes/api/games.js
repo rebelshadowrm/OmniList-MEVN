@@ -4,6 +4,7 @@ const User = require('../../models/user/user')
 const Suggestion = require('../../models/gameSourceSuggestion')
 const {GameError, text, sourceIdentity} = require('../../utils/gameInput')
 const catalog = require('../../services/gameCatalog')
+const {catalogTitleKeys} = require('../../services/companionCatalog')
 const {workTracking} = require('../../services/companion')
 const {publicText} = require('../../utils/readingTitle')
 const router = express.Router()
@@ -62,8 +63,20 @@ router.post('/games/:entityId/refresh', authenticateToken, wrap(async (req, res)
     res.status(202).json({jobs: jobs.map(j => ({sourceRecordId: j._id, state: j.state, nextAt: j.nextAt})), message: jobs.length ? 'Refresh queued. Reload shortly to see results.' : 'No refreshable source is configured.'})
 }))
 router.get('/games/:entityId/source-suggestions', authenticateToken, admin, wrap(async (req, res) => {
-    await catalog.requireGame(req.params.entityId)
-    res.json(await Suggestion.find({entityId: req.params.entityId, state: 'pending'}).lean())
+    const game = await catalog.requireGame(req.params.entityId)
+    const manual = await Suggestion.find({entityId: game._id, state: 'pending'}).lean()
+    if (game.workState !== 'details-under-review') return res.json(manual)
+    const lookup = await catalog.Entity.findById(game._id).select('+vndbLookup').lean()
+    const generated = []
+    for (const candidate of lookup?.vndbLookup?.candidates ?? []) {
+        const identity = sourceIdentity('VNDB',candidate.externalId)
+        if (manual.some(row => row.source === 'VNDB' && row.externalId === candidate.externalId)) continue
+        const existing = await catalog.Source.findOne({source:'VNDB', externalId:candidate.externalId}).select('entityId').lean()
+        if (String(existing?.entityId) === String(game._id)) continue
+        generated.push({_id:'lookup-'+candidate.externalId,...identity,...candidate,
+            ...(existing && {otherGameId:String(existing.entityId)})})
+    }
+    res.json([...manual,...generated])
 }))
 router.post('/games/:entityId/source-suggestions', authenticateToken, wrap(async (req, res) => {
     await require('../../providers/budget').reserve(`GAME_WRITE:${owner(req)}`)
@@ -78,7 +91,7 @@ router.post('/games/:entityId/sources', authenticateToken, admin, wrap(async (re
     res.status(201).json(await catalog.gameDetail(req.params.entityId))
 }))
 router.patch('/games/:entityId', authenticateToken, admin, wrap(async (req, res) => {
-    await catalog.requireGame(req.params.entityId)
+    const previous = await catalog.requireGame(req.params.entityId)
     const patch = {}
     if (req.body.classifications !== undefined) {
         if (!Array.isArray(req.body.classifications) || req.body.classifications.some(c => !['VN', 'AVN'].includes(c))) throw new GameError('Invalid classifications')
@@ -91,15 +104,21 @@ router.patch('/games/:entityId', authenticateToken, admin, wrap(async (req, res)
     for (const key of ['title', 'description']) if (req.body[key] !== undefined) patch[`overrides.${key}`] = text(req.body[key], key === 'title' ? 500 : 30000)
     if (patch['overrides.title']) patch.title = patch['overrides.title']
     if (patch.classifications?.includes('AVN')) patch.adult = 'adult'
-    const previous = await catalog.Entity.findById(req.params.entityId).lean()
+    if (req.body.reviewComplete === true && previous.workState === 'details-under-review') {
+        if (!(patch['overrides.title'] ?? previous.title)?.trim() || !(patch['overrides.description'] ?? previous.overrides?.description)?.trim()) {
+            throw new GameError('Enter a title and description before marking the details complete.')
+        }
+        patch.workState = 'identified'
+    }
     if ((patch.classifications ?? previous.classifications).includes('AVN') && patch.adult === 'non-adult') throw new GameError('An adult visual novel cannot be classified as non-adult')
     if (patch['overrides.title'] === '') {
         const sources = await catalog.Source.find({entityId: previous._id}).lean()
-        const fallback = sources[0] ? `${sources[0].source} ${sources[0].externalId}` : 'Untitled game'
+        const fallback = sources[0] ? `${sources[0].source} ${sources[0].externalId}` : previous.title
         patch.title = catalog.summarize({...previous, title: fallback, overrides: {...previous.overrides, title: ''}}, sources).title.userPreferred
     }
+    if (patch.title) patch.titleKeys = catalogTitleKeys('GAME',patch.title,previous.aliases)
     if (Object.keys(patch).length) {
-        await catalog.Entity.updateOne({_id: req.params.entityId}, {$set: patch, $inc: {identityRevision: 1}}, {runValidators: true})
+        await catalog.Entity.updateOne({_id: previous._id,mergedInto:null}, {$set: patch, $inc: {identityRevision: 1}}, {runValidators: true})
     }
     res.json(await catalog.gameDetail(req.params.entityId))
 }))

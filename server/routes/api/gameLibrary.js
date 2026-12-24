@@ -19,8 +19,8 @@ router.use(authenticateToken)
 router.use((req, res, next) => { res.set('Cache-Control', 'private, no-store'); next() })
 router.use((req, res, next) => /^[a-f\d]{24}$/i.test(String(owner(req) ?? '')) ? next() : res.sendStatus(401))
 router.get('/games/:entityId/favorite', wrap(async (req, res) => {
-    await requireGame(req.params.entityId)
-    res.json({favorite: !!await User.exists({_id: owner(req), 'userProfile.favorites.mediaFavorites.media.entityRef.key': gameRef(req.params.entityId).key})})
+    const game = await requireGame(req.params.entityId)
+    res.json({favorite: !!await User.exists({_id: owner(req), 'userProfile.favorites.mediaFavorites.media.entityRef.key': gameRef(game._id).key})})
 }))
 router.get('/games/:entityId', wrap(async (req, res) => {
     const game = await requireGame(req.params.entityId)
@@ -34,6 +34,7 @@ router.put('/games/:entityId', wrap(async (req, res) => {
         throw new GameError('Invalid game tracking fields')
     }
     const patch = libraryPatch(body, sources.map(s => s._id))
+    if (patch.status !== undefined) patch['companion.statusChosen'] = true
     if (body.following !== undefined) {
         if (typeof body.following !== 'boolean') throw new GameError('Following must be a boolean')
         patch['companion.following'] = body.following

@@ -27,7 +27,7 @@ async function withSite(run) {
             await ended
         }
     }
-    async function restart(providers = 'KITSU,MANGAUPDATES', recovered = false, indexer, archiveMode) {
+    async function restart(providers = 'KITSU,MANGAUPDATES', recovered = false, indexer, archiveMode, vndb = false) {
         if(indexer)assert.match(indexer,/^http:\/\/127\.0\.0\.1:\d+$/)
         await stop()
         child = fork(require.resolve('../../index'),[],{
@@ -39,6 +39,7 @@ async function withSite(run) {
                 ACCESS_TOKEN_SECRET:secret,REFRESH_TOKEN_SECRET:randomUUID(),
                 ...(archiveMode && {OMNI_PAGE_FIXTURE:archiveMode,TMDB_API_KEY:'fixture'}),
                 ...(archiveMode==='repair' && {OMNILIST_SAVED_WORK_V1_ENABLED:'1'}),
+                ...(vndb && {OMNILIST_GAME_ENROLLMENT_PROVIDERS:'VNDB'}),
                 ...(indexer && {F95_PROVIDER:'self-hosted',F95_INDEXER_URL:indexer,OMNILIST_GAME_ENROLLMENT_PROVIDERS:'F95'}),
                 OMNILIST_READING_BATCH_PROVIDERS:providers,...(recovered && {FIXTURE_RECOVERED:'1'})},
         })
@@ -54,7 +55,7 @@ async function withSite(run) {
             'Idempotency-Key':key,...(token && {Authorization:'Bearer ' + token})},
             body:JSON.stringify(body),signal:AbortSignal.timeout(45000)})
         const value = await result.json()
-        assert.equal(result.status,status,method + ' ' + path + ' ' + (value.code ?? '') + ' ' + (value.message ?? ''))
+        assert.equal(result.status,status,method + ' ' + path + ' ' + (value?.code ?? '') + ' ' + (value?.message ?? ''))
         return value
     }
     async function loseStageResponse(token,body,key) {

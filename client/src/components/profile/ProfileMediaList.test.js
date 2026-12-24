@@ -34,11 +34,23 @@ test('game coverage counts and owner-only private detail links follow the source
       f95:Boolean(i&1),vndb:Boolean(i&2),review:i===0,privatePage:i===0,
     },
   }))
-  for (const [links, wanted] of [['neither',[0]],['review',[0]],['no-f95',[0,2]],['no-vndb',[0,1]],['both',[3]]]) {
+  for (const [links, wanted] of [['neither',[0]],['review',[0]],['complete',[1,2,3]],['f95',[1]],['vndb',[2]],['no-f95',[0,2]],['no-vndb',[0,1]],['both',[3]]]) {
     const page = await listPage({ownerId:'owner',rows}, {medium:'game',links})
     rows.forEach(({title},i) => expect(page.includes(title)).toBe(wanted.includes(i)))
     expect(page.includes('/library#tracking-' + rows[0]._id)).toBe(wanted.includes(0))
   }
+  const publicGame = {...rows[0],externalId:rows[0]._id,gameLinks:{...rows[0].gameLinks,privatePage:false}}
+  const publicPage = await listPage({ownerId:'owner',rows:[publicGame]}, {medium:'game',links:'review'})
+  expect(publicPage).toContain('/games/' + publicGame.externalId)
+  expect(publicPage).toContain('Check a match')
+  const visitor = await listPage({rows:[{...publicGame,gameLinks:undefined}]}, {medium:'game'})
+  expect(visitor).toContain('/games/' + publicGame.externalId)
+  expect(visitor).not.toContain('Check a match')
+  const complete = await listPage({ownerId:'owner',rows}, {medium:'game',links:'complete',source:'vndb'})
+  expect(complete).toContain('VNDB only')
+  expect(complete).not.toContain('F95 only')
+  expect(complete).not.toContain('Needs details')
+  expect(complete).not.toContain('Both present')
   expect(await listPage({rows}, {medium:'game'})).not.toContain('/library#tracking-')
 })
 
