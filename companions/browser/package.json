@@ -1,0 +1,18 @@
+{
+  "name": "omnilist-browser-companion",
+  "version": "1.0.2",
+  "description": "Local-first OmniList Chromium extension",
+  "private": true,
+  "scripts": {
+    "test": "node --test tests/core.test.mjs",
+    "test:vivaldi": "node tests/headless-milestone.mjs",
+    "test:vivaldi-signin": "node tests/headless-signin.mjs && node tests/headless-signin.mjs --pregrant",
+    "test:mevn": "node tests/mevn.mjs",
+    "test:backlog-consumers": "node tests/backlog-contracts.mjs",
+    "test:unpacked-update": "node tests/unpacked-update.mjs"
+  },
+  "type": "module",
+  "devDependencies": {
+    "fake-indexeddb": "^6.2.8"
+  }
+}

@@ -1,0 +1,112 @@
+{
+  "method": "POST",
+  "path": "/api/companion/catalog/resolve",
+  "request": {
+    "items": [
+      {
+        "key": "game:f95:932401",
+        "provider": "F95",
+        "providerId": "932401"
+      },
+      {
+        "key": "game:itch:fixture-studio/harbor-light",
+        "provider": "ITCHIO",
+        "providerId": "fixture-studio/harbor-light"
+      },
+      {
+        "key": "desktop-vndb",
+        "provider": "vndb",
+        "providerId": "v932401"
+      },
+      {
+        "key": "desktop-itch",
+        "provider": "itch",
+        "providerId": "fixture-studio/harbor-light"
+      },
+      {
+        "key": "plural-title",
+        "title": "HARBOR LIGHT!",
+        "developer": "Fixture Studio"
+      },
+      {
+        "key": "translated-alias",
+        "title": "灯りの港",
+        "developer": "Fixture Studio"
+      },
+      {
+        "key": "unlisted",
+        "title": "Synthetic title absent from the catalog"
+      }
+    ]
+  },
+  "response": {
+    "items": [
+      {
+        "key": "game:f95:932401",
+        "state": "exact",
+        "omniListId": "665000000000000000000001"
+      },
+      {
+        "key": "game:itch:fixture-studio/harbor-light",
+        "state": "exact",
+        "omniListId": "665000000000000000000001"
+      },
+      {
+        "key": "desktop-vndb",
+        "state": "exact",
+        "omniListId": "665000000000000000000001"
+      },
+      {
+        "key": "desktop-itch",
+        "state": "exact",
+        "omniListId": "665000000000000000000001"
+      },
+      {
+        "key": "plural-title",
+        "state": "candidates",
+        "candidates": [
+          {
+            "omniListId": "665000000000000000000001",
+            "title": "Harbor Lights",
+            "developer": "Fixture Studio",
+            "reasons": [
+              "title_variant",
+              "developer"
+            ]
+          },
+          {
+            "omniListId": "665000000000000000000002",
+            "title": "Harbor Light",
+            "developer": "Other Studio",
+            "reasons": [
+              "title"
+            ]
+          }
+        ]
+      },
+      {
+        "key": "translated-alias",
+        "state": "candidates",
+        "candidates": [
+          {
+            "omniListId": "665000000000000000000001",
+            "title": "Harbor Lights",
+            "developer": "Fixture Studio",
+            "reasons": [
+              "alias",
+              "developer"
+            ]
+          }
+        ]
+      },
+      {
+        "key": "unlisted",
+        "state": "unmatched"
+      }
+    ]
+  },
+  "portableManifest": {
+    "schemaVersion": 1,
+    "omniListId": "665000000000000000000001"
+  }
+}

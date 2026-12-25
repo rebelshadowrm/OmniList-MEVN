@@ -1,0 +1,79 @@
+{
+  "format": "omnilist.game-discovery",
+  "version": 1,
+  "exportedAt": "2026-12-16T19:11:33.908Z",
+  "records": [
+    {
+      "id": "83b34eeb-1d32-5c90-89e8-cde354c813be",
+      "title": "Harbor Light",
+      "aliases": [],
+      "sources": [
+        {
+          "provider": "F95",
+          "externalId": "99101"
+        }
+      ],
+      "discoveredAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "0f662497-ac56-5203-86aa-e38f6021436b",
+      "title": "Harbor Light",
+      "aliases": [],
+      "sources": [
+        {
+          "provider": "ITCHIO",
+          "externalId": "fixture-studio/harbor-light"
+        }
+      ],
+      "discoveredAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "eb9002b4-42d0-5b37-8d52-80f7125c7a71",
+      "title": "Harbor Light",
+      "aliases": [],
+      "sources": [
+        {
+          "provider": "F95",
+          "externalId": "99104"
+        }
+      ],
+      "discoveredAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "947fee55-42f5-54bd-883e-e3dd61ce4b2d",
+      "title": "Voyage Season 1",
+      "aliases": [],
+      "sources": [
+        {
+          "provider": "F95",
+          "externalId": "99105"
+        }
+      ],
+      "discoveredAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "80383599-e004-5fd8-80a8-b4cdad32a7e4",
+      "title": "Voyage Season 2",
+      "aliases": [],
+      "sources": [
+        {
+          "provider": "F95",
+          "externalId": "99106"
+        }
+      ],
+      "discoveredAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "cffb4d5e-c427-53a3-8421-52bba4446f21",
+      "title": "Wanderer",
+      "aliases": [],
+      "sources": [
+        {
+          "provider": "F95",
+          "externalId": "99107"
+        }
+      ],
+      "discoveredAt": "2026-01-01T00:00:00.000Z"
+    }
+  ]
+}

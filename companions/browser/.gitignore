@@ -1,0 +1,4 @@
+node_modules/
+*.omnilist.json
+.test-profile/
+/artifacts/
