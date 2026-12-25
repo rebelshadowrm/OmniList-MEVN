@@ -71,7 +71,7 @@ try {
     finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer) }
     @{version = $Version; bundle = @{createUpdaterArtifacts = $true; resources = $resources}; plugins = @{updater = @{pubkey = $publicKey}}} |
         ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $config -Encoding ascii
-    & npm.cmd run tauri -- build --bundles nsis --config $config -- --bin omnilist-desktop --locked
+    & npm.cmd run tauri -- build --bundles nsis --config $config -- --bins --locked
     if ($LASTEXITCODE -ne 0) { throw 'Windows release build failed.' }
     $installer = Join-Path (Join-Path $repo 'src-tauri/target/release/bundle/nsis') $installerName
     if ((Get-Item -LiteralPath "$installer.sig").Length -eq 0) { throw 'Missing Tauri signature.' }
