@@ -39,7 +39,7 @@ function verifiedGameSource(row) {
 function gamePageDetails(game, sources = [], {addVn = false, extraAliases = []} = {}) {
     const verified = sources.filter(row => verifiedGameSource(row) &&
         (!game._id || !row.entityId || String(row.entityId) === String(game._id)))
-        .sort((a,b) => Number(b.source === 'VNDB') - Number(a.source === 'VNDB') ||
+        .sort((a,b) => Number(b.source === 'F95') - Number(a.source === 'F95') ||
             a.externalId.localeCompare(b.externalId))
     function choose(field) {
         const manual = field === 'description' ? reviewedDescription(game) : clean(game.overrides?.[field])
@@ -151,7 +151,7 @@ function gameTitleExpression(work = '$work', providers = '$providers') {
     ]}}}})
     return {$cond:[manualGameTitle(work),trimmed(work+'.overrides.title'),
         {$let:{vars:{vn:first('VNDB'),thread:first('F95')},in:{$trim:{input:{
-            $ifNull:['$$vn.title','$$thread.title',trimmed(work+'.title')],
+            $ifNull:['$$thread.title','$$vn.title',trimmed(work+'.title')],
         }}}}}]}
 }
 

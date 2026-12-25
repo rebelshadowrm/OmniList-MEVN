@@ -25,7 +25,7 @@ const thread = { ...f95,_id:'thread',lastSuccessAt:stamp,error:{code:'unavailabl
 const work = {...vn,_id:'work',lastSuccessAt:stamp,metadata:{title:'Rain Garden',aliases:['Raingarden']}}
 
 test('identity, page requirements and releases have distinct evidence, including legacy and failed refreshes',()=>{
-    const game = {_id:'111111111111111111111111',title:'RG',workState:'identified',classifications:['AVN'],
+    const game = {_id:'111111111111111111111111',kind:'GAME',title:'RG',workState:'identified',classifications:['AVN'],
         aliases:[{title:'Rain',language:'en'}],titleKeys:['rg','historic lookup']}
     for (const bad of [{...thread,lastSuccessAt:null},{...thread,url:'https://example.test'},
         {...thread,metadata:{...thread.metadata,threadId:'9877'}},
@@ -39,15 +39,22 @@ test('identity, page requirements and releases have distinct evidence, including
     assert.deepEqual(gamePageDetails(game,[work]).missing,['description'])
     assert.equal(summarize(game,[work]).workState,'details-under-review')
     assert.equal(gamePageDetails({...game,title:'F95 9876',overrides:{description:'Approved text'}}).workState,'details-under-review')
-    const both = gamePageDetails(game,[thread,work])
+    const secondary = {...work,entityId:game._id,metadata:{...work.metadata,description:'VNDB summary',image:stored}}
+    const preferredImage = '/api/catalog/artwork/'+'2'.repeat(64)
+    const primary = {...thread,entityId:game._id,metadata:{...thread.metadata,image:preferredImage}}
+    const visibleGame = {...game,adult:'non-adult'}
+    assert.equal(summarize(visibleGame,[secondary,primary]).coverImage.large,preferredImage)
+    assert.equal(summarize(visibleGame,[secondary,{...primary,metadata:{...thread.metadata,image:''}}]).coverImage.large,stored)
+    assert.equal(gamePageDetails(game,[{...primary,metadata:{...thread.metadata,description:''}},secondary]).description,'VNDB summary')
+    const both = gamePageDetails(game,[secondary,primary])
     assert.equal(both.workState,'identified')
-    assert.deepEqual(both.provenance,{title:{value:'Rain Garden',sourceRecordId:'work'},
+    assert.deepEqual(both.provenance,{title:{value:'Rain House',sourceRecordId:'thread'},
         description:{value:'Public summary',sourceRecordId:'thread'}})
     assert.equal(both.developer,'Blue Studio')
     assert.deepEqual(both.classifications,['AVN'])
     assert.deepEqual(gamePageDetails(game,[thread,work],{addVn:true}).classifications,['AVN','VN'])
-    assert.deepEqual(both.aliases,[{title:'Rain',language:'en'},{title:'RG'},{title:'Raingarden'},{title:'Rain House'}])
-    assert.deepEqual(both.titleKeys,['rg','historic lookup','rain garden','rain','raingarden','rain house'])
+    assert.deepEqual(both.aliases,[{title:'Rain',language:'en'},{title:'RG'},{title:'Rain Garden'},{title:'Raingarden'}])
+    assert.deepEqual(both.titleKeys,['rg','historic lookup','rain house','rain','rain garden','raingarden'])
     assert.deepEqual(gamePagePatch({...game,...both},[thread,work]),{})
     assert.throws(()=>snapshotPatch({...work,externalId:'v800'},work.metadata,vn),{code:'schema_mismatch'})
     assert.throws(()=>snapshotPatch({...work,url:'https://example.test'},work.metadata,vn),{code:'schema_mismatch'})

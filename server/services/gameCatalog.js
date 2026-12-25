@@ -221,7 +221,7 @@ async function requireCurrentGame(id) {
 function pageCover(game, sources) {
     const verified = sources.filter(row=>verifiedGameSource(row) &&
         (!game._id || String(row.entityId)===String(game._id)))
-    for (const source of ['VNDB','F95']) {
+    for (const source of ['F95','VNDB']) {
         const record = verified.find(row=>row.source===source && own.test(row.metadata.image))
         if (record) return {source,path:record.metadata.image}
     }
