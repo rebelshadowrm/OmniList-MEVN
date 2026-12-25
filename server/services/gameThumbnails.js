@@ -5,6 +5,7 @@ const {Artwork}=require('../models/pageArchive')
 const {Entity,Source,pageCover,repairGameImage}=require('./gameCatalog')
 const {own,prefix,imageType,publicImage}=require('./pageArtwork')
 const {thumbnail}=require('./thumbnailImage')
+const {verifiedGameSource}=require('./gamePageDetails')
 
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex')
 const limit=16
@@ -75,7 +76,8 @@ async function read(ownerId,body) {
         Item.find({user:ownerId,mediaType:'GAME',_id:{$in:input.map(i=>i.trackingId)},catalogEntityId:{$in:ids}})
             .select('catalogEntityId +mediaIdentityId +companion').lean(),
         Entity.find({...active,_id:{$in:ids}}).select('kind workState +packageCover +workIntakeKey +vndbLookup').lean(),
-        Source.find({entityId:{$in:ids}}).select('entityId source lastSuccessAt metadata.title metadata.image +artworkRetryAt').lean(),
+        Source.find({entityId:{$in:ids}}).select('entityId source externalId url lastSuccessAt metadata.title '+
+            'metadata.threadId metadata.threadUrl metadata.image +artworkRetryAt').lean(),
     ])
     const worklist=[],repairs=[]
     for (const [index,request] of input.entries()) {
@@ -94,7 +96,7 @@ async function read(ownerId,body) {
             worklist.push({index,request,work,entry,jpeg})
         }
         else {
-            const repair=records.find(row=>row.lastSuccessAt && ['F95','VNDB'].includes(row.source) &&
+            const repair=records.find(row=>verifiedGameSource(row) &&
                 !own.test(row.metadata?.image) && publicImage(row.metadata?.image) &&
                 (!row.artworkRetryAt || +row.artworkRetryAt<=Date.now()))
             if (repair) repairs.push(repair)

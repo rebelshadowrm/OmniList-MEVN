@@ -26,7 +26,8 @@ const schema = new mongoose.Schema({
         revision: {type: String, maxlength: 80},
     },
     workState: {type: String, enum: ['identified', 'details-under-review']},
-    // Only the generated cover of a page that still needs identification.
+    // Generated while the page needed information. Editorial text alone
+    // does not replace the cover. Verified provider art takes precedence.
     // Keep the source separate from verified provider data and personal art.
     packageCover: {type:String,select:false},
     workIntakeKey: {type:String, select:false},

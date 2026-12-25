@@ -37,7 +37,7 @@ test('Desktop game pages are private, repeatable and upgrade in place only with 
         assert.doesNotMatch(JSON.stringify(initial),/desktop-install|private notes/)
         const game = await Entity.create({kind:'GAME',title:'Named Game',workState:'identified'})
         const source = await Source.create({entityId:game._id,source:'F95',externalId:'13015',url:'https://f95zone.to/threads/13015/',
-            metadata:{title:'Named Game',threadId:'13015',threadUrl:'https://f95zone.to/threads/13015/'}})
+            metadata:{title:'Named Game',description:'A verified and described game.',threadId:'13015',threadUrl:'https://f95zone.to/threads/13015/'}})
         const promote = (entry,revision = entry.trackingRevision) => ({trackingId:entry.trackingId,baseRevision:revision,patch:{},
             media:{kind:'GAME',allowPrivatePlaceholder:true,externalRefs:[{domain:'GAME',provider:'F95',externalId:'13015'}]}})
         await write(a.website,body(promote(left)),409)

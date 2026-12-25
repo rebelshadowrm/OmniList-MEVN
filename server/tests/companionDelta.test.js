@@ -37,8 +37,8 @@ test('unchanged sync loads no tracking or catalog documents, even for the saved-
     await Item.updateOne({_id:item._id},{$set:{rating:8,notes:'Keep this',personalTags:['custom'],
         installedVersion:{value:'2',channel:'other',sourceRecordId:id()},savedVersion:{value:'1'},
         playedVersion:{value:'1',platform:'win'},companion:{statusChosen:true}}})
-    const source=await Source.create({entityId:work._id,source:'F95',externalId:'88123',url:'https://example.test/88123',
-        metadata:{title:'Park'},lastSuccessAt:new Date()})
+    const source=await Source.create({entityId:work._id,source:'F95',externalId:'88123',url:'https://f95zone.to/threads/88123/',
+        metadata:{title:'Park',threadId:'88123',threadUrl:'https://f95zone.to/threads/88123/'}, lastSuccessAt:new Date()})
     const first = await sync(owner,0,100)
     assert.equal(first.changes.length,2)
     const reads = []
@@ -56,6 +56,10 @@ test('unchanged sync loads no tracking or catalog documents, even for the saved-
     assert.equal(reads.some(({collection,query})=>collection===Entity.collection.name && query._id && !query.workState),false)
     assert.deepEqual(next.gameLinks.byMedia[work.id],['F95'])
     assert.deepEqual(next.gameLinks.chosenPlans,[item.id])
+    await Source.updateOne({_id:source._id},{$set:{'metadata.threadId':'88124'}})
+    const wrongIdentity=await sync(owner,first.cursor,100,1,1)
+    assert.equal(wrongIdentity.gameLinks.byMedia[work.id],undefined)
+    await Source.updateOne({_id:source._id},{$set:{'metadata.threadId':'88123'}})
     await Source.updateOne({_id:source._id},{$unset:{lastSuccessAt:1}})
     const noLongerVerified=await sync(owner,first.cursor,100,1,1)
     assert.deepEqual(noLongerVerified.changes,[])
@@ -138,8 +142,68 @@ test('interest pages deduplicate across the cursor, respect private ownership an
     assert.equal(second.rows[1].verified,false)
     assert.equal(second.rows[1].trackingId,null)
     assert.deepEqual((await listInterests(owner,known.id)).rows.map(r=>r.externalId),['81102'])
+    assert.equal(first.thread,undefined)
+    for (const thread of ['81001','81101','81102']) {
+        const one=await listInterests(owner,undefined,thread)
+        assert.equal(one.thread,thread)
+        assert.equal(one.next,null)
+        assert.deepEqual(one.rows,[...first.rows,...second.rows].filter(row=>row.externalId===thread))
+    }
+    const absent=await listInterests(owner,undefined,'81201')
+    assert.equal(absent.thread,'81201')
+    assert.deepEqual(absent.rows,[])
+    await assert.rejects(listInterests(owner,known.id,'81102'))
+    for(const malformed of ['0','',{},['81101'],'81101.0',' 81101','8110100000000000'])
+        await assert.rejects(listInterests(owner,undefined,malformed))
     assert.equal((await Account.findById(owner)).fence,7)
     assert.equal(await Observation.countDocuments({user:owner}),50)
+})
+
+test('Desktop interest readback needs fewer requests and keeps legacy paging, private scope and a byte limit',async t=>{
+    const owner=id(), other=id()
+    const start=212401
+    const rows=(who,n,padding='')=>Array.from({length:n},(_,i)=>({
+        user:who,provider:'F95',key:'capture-'+i,threadId:String(start+i),
+        kind:'discovered',state:'watchlist',title:'Game '+i,
+        ...(padding&&{card:{capture:{description:padding}}}),
+    }))
+    await Observation.insertMany(rows(owner,263))
+    await Observation.insertMany(rows(other,2))
+    let count=0
+    mongoose.set('debug',()=>{count++})
+    async function all(limit) {
+        const before=count, begin=performance.now()
+        const data=[]
+        let after, requests=0
+        do {
+            const page=await listInterests(owner,after,undefined,limit)
+            data.push(...page.rows)
+            assert.ok(++requests<10)
+            after=page.next
+        } while(after)
+        t.diagnostic(JSON.stringify({limit:limit??'legacy',requests,queries:count-before,ms:Math.round(performance.now()-begin)}))
+        return {requests,data}
+    }
+    try {
+        const legacy=await all()
+        const current=await all('250')
+        assert.equal(legacy.requests,6)
+        assert.equal(current.requests,2)
+        assert.deepEqual(current.data,legacy.data)
+        assert.equal(current.data.length,263)
+        assert.equal(new Set(current.data.map(row=>row.id)).size,263)
+    } finally {mongoose.set('debug',false)}
+    for(const limit of ['0','51','250.0','100000','+250',['250'],{}])
+        await assert.rejects(listInterests(owner,undefined,undefined,limit))
+    const dense=id()
+    await Observation.insertMany(rows(dense,250,'語'.repeat(2900)))
+    const first=await listInterests(dense,undefined,undefined,'250')
+    assert.ok(first.rows.length>0&&first.rows.length<250)
+    assert.ok(Buffer.byteLength(JSON.stringify(first))<2*1024*1024)
+    assert.equal(first.next,first.rows.at(-1).id)
+    const second=await listInterests(dense,first.next,undefined,'250')
+    assert.equal(second.next,null)
+    assert.equal(new Set([...first.rows,...second.rows].map(r=>r.id)).size,250)
 })
 
 test('a newer website edit fences a stale Desktop write and relinking cannot bypass an existing tracking',async()=>{

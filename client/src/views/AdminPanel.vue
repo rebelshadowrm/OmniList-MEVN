@@ -17,7 +17,7 @@
       <AdminThreadReports v-if="section === 'thread-reports'"/>
       <AdminCommentReports v-if="section === 'comment-reports'"/>
       <AdminReadingReview v-if="isAdmin && section === 'reading-review'"/>
-      <AdminWorkReview v-if="isAdmin && section === 'work-review'"/>
+      <AdminWorkReview v-if="isAdmin && section === 'work-review'" :key="reviewId" :review-id="reviewId"/>
     </div>
   </section>
 </template>
@@ -40,7 +40,14 @@ export default {
     AdminWorkReview
   },
   computed: {
-    isAdmin() { return useUser().getUser().value.user?.role === 'ADMIN' }
+    isAdmin() { return useUser().getUser().value.user?.role === 'ADMIN' },
+    reviewId() {
+      const id = this.$route.query.review
+      return typeof id === 'string' && /^[a-f\d]{24}$/i.test(id) ? id.toLowerCase() : ''
+    }
+  },
+  watch: {
+    reviewId: {immediate:true, handler(id) { if (id && this.isAdmin) this.section = 'work-review' }},
   },
   data() {
     return {

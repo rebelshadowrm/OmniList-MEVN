@@ -1,5 +1,5 @@
 const {randomUUID} = require('node:crypto')
-const {Job, Source, Entity, fetchSource, snapshotPatch} = require('./gameCatalog')
+const {Job, Source, fetchSource, saveGameSnapshot, refreshGamePage} = require('./gameCatalog')
 const {available, lastGood, recentRunLimit} = require('./gameRefreshQueue')
 const {providerWaits} = require('../providers/budget')
 const {gameArtwork} = require('./pageArtwork')
@@ -35,22 +35,12 @@ async function runRefreshJob() {
     try {
         const result = await gameArtwork(await fetchSource(source),true)
         if (!await Job.exists(ownsLease(ownership))) return true
-        const snapshot = snapshotPatch(result,source.metadata)
-        const current = await Source.findByIdAndUpdate(source._id,{$set:snapshot},{new:true}).lean()
+        const current = await saveGameSnapshot(source,result)
         if (!current) {
             await finish(ownership,'missing-source',null)
             return true
         }
-        // An exact successful refresh repairs a formerly link-only game.
-        if (current.metadata?.title && (current.source!=='F95' || current.metadata.threadId===current.externalId)) {
-            await Entity.updateOne({_id:current.entityId,workState:'details-under-review',provisionalOwner:null,mergedInto:null},
-                {$set:{workState:'identified'}})
-        }
-        // Searchable title follows the preferred VNDB record, or the F95-only title.
-        if (source.source === 'VNDB' || !await Source.exists({entityId:current.entityId,source:'VNDB'})) {
-            await Entity.updateOne({_id:current.entityId,$or:[{'overrides.title':{$exists:false}},{'overrides.title':''}]},
-                {$set:{title:result.metadata.title}})
-        }
+        await refreshGamePage(current.entityId)
         await finish(ownership,'refreshed',current)
     } catch (error) {
         if (!await Job.exists(ownsLease(ownership))) return true

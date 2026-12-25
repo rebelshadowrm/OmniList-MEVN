@@ -25,7 +25,10 @@ test('Desktop checks the catalog then VNDB before creating a work, and does not 
         const write=async media=>(await send(api+'/imports',a.desktop,{savedWorkRevision:1,existing:'skip',
             rows:[{media,baseRevision:0,patch:{visibility:'public'}}]})).results[0].outcome.saved
         const matched=await write({kind:'GAME',externalRefs:[{domain:'GAME',provider:'VNDB',externalId:'v125'}]})
-        assert.equal((await Entity.findById(matched.mediaId)).workState,'identified')
+        // The VNDB identity is verified and reusable, the description is still absent.
+        assert.equal((await Entity.findById(matched.mediaId)).workState,'details-under-review')
+        assert.equal(matched.workState,'details-under-review')
+        assert.equal(matched.providerRefs[0].externalId,'v125')
         const later=await check([game])
         assert.equal(later.lookups[0].state,'catalog')
         assert.equal(later.matches[0].mediaId,matched.mediaId)

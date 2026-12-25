@@ -1,0 +1,519 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const {randomUUID} = require('node:crypto')
+const {withSite,api} = require('./fixtures/recoverySite.cjs')
+const {sourceIdentity} = require('../utils/gameInput')
+const {rememberGameEvidence} = require('../services/gameCatalog')
+const Entity = require('../models/catalogEntity')
+const Source = require('../models/entitySource')
+const Item = require('../models/mediaListItem')
+const {GameSourceClaim,Receipt} = require('../models/companion')
+
+const history = api + '/installed-game-enrichments'
+const localKey = char => 'desktop-install:'+char.repeat(64)
+const body = (...rows) => ({savedWorkRevision:1,existing:'skip',rows})
+const create = (char,title,legacy=false) => ({baseRevision:0,media:{kind:'GAME',title,localKey:localKey(char),
+    ...(legacy ? {allowPrivatePlaceholder:true} : {allowPublicPlaceholder:true,engine:'Unity'})},
+    patch:{visibility:legacy?'private':'public',rating:8,progress:38,status:'playing',notes:'Keep this note',
+        installedVersion:{value:'Install 1.2'},lastSavedVersion:{value:'Saved version'}}})
+const target = saved => ({trackingId:saved.trackingId,baseRevision:saved.trackingRevision})
+const attach = (saved,externalId,installedMatch,provider='F95') => ({...target(saved),patch:{},
+    media:{kind:'GAME',completeGamePage:true,externalRefs:[{provider,externalId,domain:'GAME'}],
+        ...(installedMatch && {installedMatch})}})
+const credit = (item,char,title,developer='Ocean Works') =>
+    ({pageId:item.mediaId,localKey:localKey(char),title,developer})
+const cache = (id,title,patch={}) => rememberGameEvidence('F95',[{externalId:id,metadata:{title,
+    threadId:id,threadUrl:sourceIdentity('F95',id).url,developer:'Ocean Works',description:'A story at sea.',...patch}}])
+const read = item => Item.findById(item.trackingId).select('+notes +installedVersion +savedVersion +companion +mediaIdentityId').lean()
+const result = value => value.results[0].outcome.saved
+
+test('a public placeholder retry cannot reassign a Desktop page by combining intake and another identity',async()=>{
+    await withSite(async({account,send,restart})=>{
+        await restart(undefined,false,'http://127.0.0.1:1')
+        const a=await account('mixed-intake')
+        const write=(row,status=200)=>send(api+'/imports',a.desktop,body(row),status,randomUUID())
+        const first=result(await write(create('1','Harbor')))
+        const other=await Entity.create({kind:'GAME',title:'Harbor',workState:'identified'})
+        const source=sourceIdentity('F95','95330')
+        await Source.create({...source,entityId:other._id,lastSuccessAt:new Date(),
+            metadata:{title:'Harbor',threadId:source.externalId,threadUrl:source.url}})
+        const before=await read(first)
+        for (const identity of [{id:String(other._id)},{externalRefs:[{domain:'GAME',provider:'F95',externalId:source.externalId}]}]) {
+            const mixed={kind:'GAME',title:'Harbor',allowPublicPlaceholder:true,localKey:localKey('1'),...identity}
+            await write({baseRevision:0,media:mixed,patch:{}},400)
+            await write({...target(first),media:mixed,patch:{rating:0}},400)
+        }
+        assert.deepEqual(await read(first),before)
+        assert.equal((await write(create('1','Harbor'))).results[0].state,'skipped')
+        assert.equal(await Item.countDocuments({user:a.owner}),1)
+        assert.equal((await Entity.findById(first.mediaId).lean()).mergedInto,undefined)
+    })
+})
+
+test('Website saves, another list owner and concurrent source edits fence an enrolled game',async()=>{
+    await withSite(async({account,send,restart,getOrigin})=>{
+        await restart(undefined,false,'http://127.0.0.1:1')
+        const a=await account('enrolled-member'),b=await account('enrolled-follower')
+        const write=(row,status=200)=>send(api+'/imports',a.desktop,body(row),status,randomUUID())
+        const {requireGame,writeEnrolledGame} = require('../services/gameCatalog')
+        const page=result(await write(create('3','River Path')))
+        const url='/api/library/games/'+page.mediaId
+        const current=async()=>{
+            const changes=(await send(api+'/sync',a.desktop)).changes
+            return changes.find(c=>c.id===page.trackingId)
+        }
+        const edit=(who,patch)=>send(url,who.website,patch,200,randomUUID(),'PUT')
+        const edited=await edit(a,{rating:9})
+        assert.equal(edited.rating,9)
+        assert.equal(edited.notes,'Keep this note')
+        const updated=await current()
+        assert.equal(updated.value.rating,9)
+        const proof=credit(page,'3','River Path')
+        await cache('95702','River Path')
+        await write(attach(page,'95702',proof),409)
+        const fresh=attach({...page,trackingRevision:updated.revision},'95702',proof)
+        const game=await requireGame(page.mediaId,{includeIntake:true})
+        assert.ok(game.workIntakeKey)
+        const before=await read(page)
+        const theirs=await edit(b,{rating:5})
+        assert.equal(theirs.rating,5)
+        await write(fresh,409)
+        assert.deepEqual(await read(page),before)
+        const remove=await fetch(getOrigin()+url,{method:'DELETE',headers:{Authorization:'Bearer '+b.website}})
+        assert.equal(remove.status,204)
+        assert.equal(await Item.countDocuments({catalogEntityId:page.mediaId}),1)
+        const accepted=result(await write(fresh))
+        assert.equal(accepted.tracking.rating,9)
+        assert.equal(accepted.mediaId,page.mediaId)
+        let entered=false
+        await assert.rejects(writeEnrolledGame(game,async()=>{entered=true}),{code:'concurrent_change'})
+        assert.equal(entered,false)
+        assert.deepEqual(await read(page),before)
+        assert.equal(await Source.countDocuments({entityId:page.mediaId}),1)
+    })
+})
+
+test('publisher prefix on an exact engine acronym never admits another credit, sequel or missing proof',async()=>{
+    await withSite(async({account,send,restart})=>{
+        await restart(undefined,false,'http://127.0.0.1:1')
+        const a=await account('short-code')
+        const save=(row,status=200)=>send(api+'/imports',a.desktop,body(row),status,randomUUID())
+        const original=create('6','MMAS')
+        original.media.developer='Firefly'
+        const page=result(await save(original))
+        for(const [id,title,developer] of [
+            ['93510','Meet Me At Sunset','OtherFirefly'],
+            ['93511','Meet Me At Sunset II','TeamFirefly'],
+            ['93512','Meet Me At Sunrise','TeamFireflies']]) {
+            await cache(id,title,{developer})
+            await save(attach(page,id,credit(page,'6',title,developer)),409)
+        }
+        const title='Meet Me At Sunset'
+        await cache('93513',title,{developer:'TeamFirefly'})
+        await save(attach(page,'93513'),409)
+        const filled=result(await save(attach(page,'93513',credit(page,'6',title,'TeamFirefly'))))
+        assert.equal(filled.mediaId,page.mediaId)
+        const details=await send(api+'/catalog/public/'+page.mediaId,null)
+        assert.equal(details.title,title)
+        assert.equal(details.developer,'TeamFirefly')
+        assert.equal(await Source.countDocuments({}),1)
+    })
+})
+
+test('a repeated decimal package name requires separate project evidence and preserves the original title',async()=>{
+    await withSite(async({account,send,restart})=>{
+        await restart(undefined,false,'http://127.0.0.1:1')
+        const a=await account('decimal-name')
+        const save=(row,status=200)=>send(api+'/imports',a.desktop,body(row),status,randomUUID())
+        const title='Garden Lanterns'
+        await cache('93313',title,{currentVersion:'v1.3'})
+        const match=(page,char)=>attach(page,'93313',{...credit(page,char,title),projectAlias:true})
+        for(const [k,name] of [['1','Garden Lanterns 81'],['2','Garden Lanterns 2 .81'],
+            ['3','Garden Lanterns Epilogue .81'],['4','Garden Lanterns .81b'],['5','Garden Lanterns .8']]) {
+            const page=result(await save(create(k,name)))
+            await save(match(page,k),409)
+        }
+        const original=result(await save(create('6',title+' .81')))
+        await save(attach(original,'93313',credit(original,'6',title)),409)
+        const page=result(await save(match(original,'6')))
+        assert.equal(page.mediaId,original.mediaId)
+        assert.equal(page.trackingId,original.trackingId)
+        const updated=await send(api+'/catalog/public/'+page.mediaId,null)
+        assert.equal(updated.title,title)
+        assert.ok(updated.aliases.some(a=>a.title===title+' .81'))
+    })
+})
+
+test('only an entire trailing by-credit corroborated by the provider and package can resolve a title',async()=>{
+    await withSite(async({account,send,restart})=>{
+        await restart(undefined,false,'http://127.0.0.1:1')
+        const a=await account('credit-holder')
+        const save=(row,status=200)=>send(api+'/imports',a.desktop,body(row),status,randomUUID())
+        const title='Harbor by Day'
+        await cache('93312',title)
+        const match=(page,char)=>attach(page,'93312',credit(page,char,title))
+        for (const [k,name] of [['1','Harbor by Day by Ocean'],['2','Harbor by Day II by Ocean Works'],
+            ['3','Harbor by Day by Ocean Works Deluxe'],['4','Harbor by Day by Somebody Else']]) {
+            const page=result(await save(create(k,name)))
+            await save(match(page,k),409)
+        }
+        const original=result(await save(create('5','Harbor by Day by OCEAN WORKS')))
+        await save(attach(original,'93312'),409)
+        await save(attach(original,'93312',credit(original,'5',title,'Ocean Works Games')),409)
+        const page=result(await save(match(original,'5')))
+        assert.equal(page.mediaId,original.mediaId)
+        assert.equal(page.trackingId,original.trackingId)
+        assert.equal((await send(api+'/catalog/public/'+page.mediaId,null)).title,title)
+        assert.equal(await Source.countDocuments({}),1)
+    })
+})
+
+test('attach an independently checked package in place, retain private tracking, reopen and restore only that source',async()=>{
+    await withSite(async({account,send,restart})=>{
+        const boot = () => restart(undefined,false,'http://127.0.0.1:1')
+        await boot()
+        const a=await account('in-place-member'),b=await account('in-place-other')
+        const write=(row,status=200,key=randomUUID(),who=a.desktop)=>send(api+'/imports',who,body(row),status,key)
+        const old=result(await write(create('1','HBD-a',true)))
+        const promoted=result(await write({...target(old),media:{id:old.mediaId,kind:'GAME',engine:'Unity'},patch:{visibility:'public'}}))
+        assert.equal(promoted.mediaId,old.mediaId)
+        assert.equal(promoted.mediaRevision,2)
+        const before=await read(promoted)
+        const title='Harbor by Day'
+        const match=credit(promoted,'1',title)
+        const entry=attach(promoted,'92531',match)
+        const key=randomUUID()
+        await write(entry,409)
+        await cache('92531',title)
+        await write(entry,403,randomUUID(),a.website)
+        await write(entry,403,randomUUID(),a.browser)
+        await write(entry,409,randomUUID(),b.desktop)
+        await write({...entry,patch:{progress:0}},400)
+        await write({...entry,history:[]},400)
+        await write(attach(promoted,'92531',{...match,location:'private'}),400)
+        await write(attach(promoted,'92531',{...match,developer:'Unrelated'}),409)
+        await write(attach(promoted,'92531',{...match,localKey:localKey('2')}),409)
+        await write(attach(promoted,'92531',{...match,pageId:b.owner}),409)
+        await write(attach(promoted,'92531'),409)
+        assert.equal(await Source.countDocuments({}),0)
+        const written=await write(entry,200,key)
+        const updated=result(written)
+        assert.equal(updated.mediaId,old.mediaId)
+        assert.equal(updated.trackingId,old.trackingId)
+        assert.ok(updated.trackingRevision > promoted.trackingRevision)
+        assert.equal(updated.workState,'identified')
+        assert.equal(updated.tracking.rating,8)
+        assert.equal(updated.tracking.notes,'Keep this note')
+        assert.deepEqual(await read(promoted),before)
+        assert.equal(await Entity.countDocuments({}),1)
+        assert.equal(await Entity.countDocuments({mergedInto:{$ne:null}}),0)
+        assert.equal(await Source.countDocuments({entityId:old.mediaId}),1)
+        const publicPage=await send(api+'/catalog/public/'+old.mediaId,null)
+        assert.equal(publicPage.title,title)
+        assert.ok(publicPage.aliases.some(a=>a.title==='HBD-a'))
+        assert.equal(publicPage.workState,'identified')
+        assert.doesNotMatch(JSON.stringify(publicPage),/desktop-install|gameIntake|OceanAccess|Saved version|92531\//)
+        const sync=await send(api+'/sync?savedWorkRevision=1&gameLinks=1',a.desktop)
+        assert.deepEqual(sync.gameLinks.byMedia[old.mediaId],['F95'])
+        await boot()
+        assert.deepEqual(await write(entry,200,key),written)
+        await write(entry,409)
+        const unchanged=result(await write(create('1','HBD-a')))
+        assert.equal(unchanged.mediaId,old.mediaId)
+        assert.equal(unchanged.trackingRevision,updated.trackingRevision)
+        assert.equal(unchanged.trackingId,old.trackingId)
+        await send(history,a.website,undefined,403)
+        assert.equal((await send(history,b.desktop)).entries.length,0)
+        const recent=await send(history,a.desktop)
+        assert.equal(recent.entries.length,1)
+        assert.equal(recent.entries[0].receipt,key)
+        assert.doesNotMatch(JSON.stringify(recent),/desktop-install|before|after|notes|packageCover|localKey/)
+        const input={receipt:key,...target(updated)}
+        const undo=(payload=input,status=200,requestKey=randomUUID(),who=a.desktop)=>
+            send(history+'/undo',who,payload,status,requestKey)
+        await undo(input,403,randomUUID(),a.browser)
+        await undo(input,409,randomUUID(),b.desktop)
+        await undo({...input,baseRevision:promoted.trackingRevision},409)
+        // Poll timing and a transient connector error do not represent edits.
+        await Source.updateOne({externalId:'92531'},{$set:{lastAttemptAt:new Date(),error:{code:'temporary'}}})
+        const one=api+'/game-interests?thread=92531'
+        const card=await send(one,a.desktop)
+        assert.equal(card.thread,'92531')
+        assert.equal(card.rows[0].mediaId,old.mediaId)
+        assert.equal(card.rows[0].trackingId,old.trackingId)
+        assert.deepEqual((await send(one,b.desktop)).rows,[])
+        await send(one+'&thread=92532',a.desktop,undefined,400)
+        await send(one+'&after='+old.trackingId,a.desktop,undefined,400)
+        const undoKey=randomUUID()
+        const restored=await undo(input,200,undoKey)
+        const missing=await send(one,a.desktop)
+        assert.equal(missing.thread,'92531')
+        assert.equal(missing.next,null)
+        assert.deepEqual(missing.rows,[])
+        assert.deepEqual(await undo(input,200,undoKey),restored)
+        await undo(input,409)
+        assert.equal((await send(history,a.desktop)).entries.length,0)
+        const final=restored.results[0].saved
+        assert.equal(final.mediaId,old.mediaId)
+        assert.equal(final.trackingId,old.trackingId)
+        assert.equal(final.workState,'details-under-review')
+        assert.equal(final.providerRefs.length,0)
+        assert.equal(await Source.countDocuments({}),0)
+        assert.equal(await GameSourceClaim.countDocuments({}),0)
+        assert.equal(await Entity.countDocuments({}),1)
+        assert.equal((await send(api+'/catalog/public/'+old.mediaId,null)).title,'HBD-a')
+        assert.deepEqual(await read(promoted),before)
+        await write(attach(final,'92531',match),409)
+        assert.equal(await Source.countDocuments({}),0)
+        await cache('92711',title)
+        const corrected=result(await write(attach(final,'92711',match)))
+        assert.equal(corrected.mediaId,old.mediaId)
+        assert.equal(corrected.providerRefs[0].externalId,'92711')
+    })
+})
+
+
+test('incomplete source stays linked, duplicate ownership and sequels are held, undo will not clobber later edits',async()=>{
+    await withSite(async({account,send,restart})=>{
+        await restart(undefined,false,'http://127.0.0.1:1')
+        const a=await account('in-place-owner')
+        const write=(payload,status=200,key=randomUUID())=>send(api+'/imports',a.desktop,payload,status,key)
+        const created=await write(body(create('1','Autumn Lake'),create('2','Autumn Lake 2'),
+            create('3','Autumn Lake'),create('4','Late Night'),create('5','Late Night Epilogue')))
+        const [first,sequel,duplicate,other,epilogue]=created.results.map(r=>r.outcome.saved)
+        await cache('91231','Autumn Lake',{description:''})
+        await cache('91232','Late Night')
+        // A provider ID alone on an older client cannot prove which installation belongs here.
+        await write(body(attach(first,'91231')),409)
+        const proven=attach(first,'91231',credit(first,'1','Autumn Lake'))
+        const pair=body(proven,attach(other,'91232',credit(other,'4','Late Night')))
+        await write(body(attach(other,'91231',{...credit(other,'4','Autumn Lake'),projectAlias:true})),409)
+        await write(body(attach(sequel,'91231',credit(sequel,'2','Autumn Lake'))),409)
+        await write(body(attach(epilogue,'91232',credit(epilogue,'5','Late Night'))),409)
+        await write(body(proven,attach(duplicate,'91231',credit(duplicate,'3','Autumn Lake'))),409)
+        assert.equal(await Source.countDocuments({}),0)
+        const k=randomUUID()
+        const [answer,replayed]=await Promise.all([write(pair,200,k),write(pair,200,k)])
+        assert.deepEqual(answer,replayed)
+        const [minimal,full]=answer.results.map(r=>r.outcome.saved)
+        assert.equal(minimal.workState,'details-under-review')
+        assert.equal(full.workState,'identified')
+        assert.equal(minimal.providerRefs[0].externalId,'91231')
+        assert.equal((await send(api+'/catalog/public/'+first.mediaId,null)).workState,'details-under-review')
+        const sync=await send(api+'/sync?savedWorkRevision=1&gameLinks=1',a.desktop)
+        assert.deepEqual(sync.gameLinks.byMedia[first.mediaId],['F95'])
+        assert.deepEqual(sync.gameLinks.byMedia[other.mediaId],['F95'])
+        assert.equal((await send(history,a.desktop)).entries.length,2)
+        await write(body(attach(duplicate,'91231',credit(duplicate,'3','Autumn Lake'))),409)
+        const originalItem=await read(minimal)
+        await Entity.updateOne({_id:first.mediaId},{$set:{'overrides.title':'Editorial title'},$inc:{identityRevision:1}})
+        await send(history+'/undo',a.desktop,{receipt:k,...target(minimal)},409)
+        assert.equal((await Entity.findById(first.mediaId).lean()).overrides.title,'Editorial title')
+        assert.deepEqual(await read(minimal),originalItem)
+        await Source.updateOne({externalId:'91232'},{$set:{'metadata.description':'Corrected by a maintainer.'}})
+        await send(history+'/undo',a.desktop,{receipt:k,...target(full)},409)
+        assert.equal(await Source.countDocuments({}),2)
+        assert.equal(await Receipt.countDocuments({owner:a.owner,key:k}),1)
+        assert.equal(await Entity.countDocuments({mergedInto:{$ne:null}}),0)
+        assert.equal(await Entity.countDocuments({}),5)
+    })
+})
+
+test('an exact VNDB discovery fills the enrolled public page and a manual title is never implicitly reset',async()=>{
+    await withSite(async({account,send,restart})=>{
+        await restart(undefined,false,undefined,undefined,true)
+        const a=await account('in-place-vndb')
+        const write=(input,status=200,key=randomUUID())=>send(api+'/imports',a.desktop,body(input),status,key)
+        const title='Cold Shore'
+        const first=result(await write(create('a',title)))
+        const second=result(await write(create('b','Calm Shore')))
+        await Entity.updateOne({_id:second.mediaId},{$set:{'overrides.title':'Calm Shore'},$inc:{identityRevision:1}})
+        const sync=await send(api+'/sync',a.desktop)
+        const latest=sync.changes.find(row=>row.id===second.trackingId)
+        await rememberGameEvidence('VNDB',[
+            {externalId:'v50815',metadata:{title,developer:'Waves',description:'A cold day.',aliases:['The Cold Shore']}},
+            {externalId:'v50816',metadata:{title:'Calm Shore',description:'A quiet day.'}},
+        ])
+        await write(attach({...second,trackingRevision:latest.revision},'v50816',undefined,'VNDB'),409)
+        await write(attach(first,'v50815',undefined,'VNDB'),409)
+        const choose={...credit(first,'a',title,'Waves'),ownerChoice:true}
+        const pick=proof=>attach(first,'v50815',proof,'VNDB')
+        await write(pick(choose),409)
+        const Cache=require('mongoose').model('GameSearchCache')
+        const snapshot=async (title,externalId,developer,expiresAt=new Date(Date.now()+60_000))=>{
+            const result={more:false,results:[{externalId,metadata:{title,developer}}]}
+            await Cache.updateOne({_id:title.toLowerCase()+':1'},{$set:{result,expiresAt}},{upsert:true})
+        }
+        await snapshot('Calm Shore','v50816','Waves')
+        await rememberGameEvidence('VNDB',[{externalId:'v50816',metadata:{title:'Calm Shore',developer:'Waves'}}])
+        await write(attach({...second,trackingRevision:latest.revision},'v50816',
+            {...credit(second,'b','Calm Shore','Waves'),ownerChoice:true},'VNDB'),409)
+        await snapshot(title,'v50815','Waves',new Date(0))
+        await write(pick(choose),409)
+        await snapshot(title,'v50815','Wrong credit')
+        await write(pick(choose),409)
+        await snapshot(title,'v50816','Waves')
+        await write(pick(choose),409)
+        await snapshot(title,'v50815','Waves')
+        await write(pick({...choose,localKey:localKey('b')}),409)
+        await write(pick({...choose,developer:'Wrong credit'}),409)
+        await write(pick({...choose,ownerChoice:false}),400)
+        await write(pick({...choose,projectAlias:true}),400)
+        await write(pick({...choose,ownerChoice:undefined}),400)
+        await write(attach(first,'94200',choose),400)
+        await send(api+'/imports',a.browser,body(pick(choose)),403,randomUUID())
+        const key=randomUUID()
+        const linked=result(await write(pick(choose),200,key))
+        assert.equal(linked.mediaId,first.mediaId)
+        assert.equal(linked.trackingId,first.trackingId)
+        assert.equal(linked.workState,'identified')
+        const detail=await send(api+'/catalog/public/'+first.mediaId,null)
+        assert.ok(detail.aliases.some(a=>a.title==='The Cold Shore'))
+        assert.equal(detail.externalRefs[0].externalId,'v50815')
+        assert.equal(detail.developer,'Waves')
+        assert.equal(await Source.countDocuments({}),1)
+        const saved=(await send(history+'/undo',a.desktop,{receipt:key,...target(linked)},200,randomUUID())).results[0].saved
+        assert.equal(saved.mediaId,first.mediaId)
+        assert.equal(saved.trackingId,first.trackingId)
+        assert.equal(saved.tracking.rating,8)
+        const after=await Entity.findById(first.mediaId).select('+vndbLookup').lean()
+        assert.equal(after.vndbLookup?.state,'review')
+        assert.equal(after.vndbLookup?.nextAt,undefined)
+        await write(attach(saved,'v50815',choose,'VNDB'),409)
+        assert.equal(await Source.countDocuments({}),0)
+    })
+})
+
+test('a Unity project requires a separately verified full F95 title and the complete enrolled publisher',async()=>{
+    await withSite(async({account,send,restart})=>{
+        await restart(undefined,false,'http://127.0.0.1:1')
+        const a=await account('unity-project')
+        const save=(row,status=200,key=randomUUID())=>send(api+'/imports',a.desktop,body(row),status,key)
+        const title='Lantern Harbor Stories',developer='Garden Shore Games'
+        const original=result(await save(create('1','Lantern',true)))
+        const page=result(await save({...target(original),media:{id:original.mediaId,kind:'GAME',
+            developer:'GardenShoreGames',engine:'Unity'},patch:{visibility:'public'}}))
+        const before=await read(page)
+        const proof={...credit(page,'1',title,developer),projectAlias:true}
+        const id='93600'
+        await cache(id,title,{developer})
+        for(const change of [{projectAlias:undefined},{developer:'GardenShoreGames'},{title:'Lantern Harbor: Stories'},
+            {developer:'Garden Shore'},{title:title.toLowerCase()},{localKey:localKey('2')},{pageId:a.owner}]) {
+            await save(attach(page,id,{...proof,...change}),409)
+        }
+        let n=93601
+        for(const [label,author=developer] of [
+            ['Lantern Harbor'],['Lanterns Harbor Stories'],['Other Lantern Harbor Stories'],['Lantern Harbor Stories 2'],
+            ['Lantern Harbor Stories iii'],['Lantern Harbor Stories Deluxe'],['Lantern Harbor Stories Chapter Two'],
+            ['Lantern Harbor Stories Epilogue'],['Lantern Harbor Stories Remastered'],['Lantern Harbor: Stories'],
+            [title,'Garden-Shore Games'],[title,'Garden Shore'],[title,'Another Garden Shore Games']]) {
+            const other=String(n++)
+            await cache(other,label,{developer:author})
+            await save(attach(page,other,{...proof,title:label,developer:author}),409)
+        }
+        for(const [char,engine,author] of [['2','Godot','GardenShoreGames'],['3',undefined,'GardenShoreGames'],
+            ['4','Unity',undefined],['5','Unity','GardenShore']]) {
+            const row=create(char,'Lantern')
+            Object.assign(row.media,{engine,developer:author})
+            const other=result(await save(row))
+            await save(attach(other,id,{...credit(other,char,title,developer),projectAlias:true}),409)
+        }
+        for(const [char,short,full,publisher] of [
+            ['6','Pines','Pines Harbor Stories',developer],
+            ['7','Project','Project Harbor Stories',developer],
+            ['8','Lantern',title,'Default Company'],
+            ['9','Lantern',title,'Leaf Art'],
+        ]) {
+            const row=create(char,short)
+            row.media.developer=publisher.replaceAll(' ','')
+            const item=result(await save(row))
+            const other=String(n++)
+            await cache(other,full,{developer:publisher})
+            await save(attach(item,other,{...credit(item,char,full,publisher),projectAlias:true}),409)
+        }
+        assert.equal(await Source.countDocuments({}),0)
+        const receipt=randomUUID()
+        const promoted=result(await save(attach(page,id,proof),200,receipt))
+        assert.equal(promoted.mediaId,page.mediaId)
+        assert.equal(promoted.trackingId,page.trackingId)
+        assert.deepEqual(await read(page),before)
+        const updated=await send(api+'/catalog/public/'+page.mediaId,null)
+        assert.equal(updated.title,title)
+        assert.equal(updated.developer,developer)
+        assert.ok(updated.aliases.some(a=>a.title==='Lantern'))
+        await send(history+'/undo',a.desktop,{receipt,...target(promoted)},200,randomUUID())
+        const restored=await send(api+'/catalog/public/'+page.mediaId,null)
+        assert.equal(restored.title,'Lantern')
+        assert.equal(restored.developer,'GardenShoreGames')
+        assert.deepEqual(await read(page),before)
+        assert.equal(await Source.countDocuments({}),0)
+    })
+})
+
+test('a confirmed Ren’Py package can restore a possessive character name only with a verified source',async()=>{
+    await withSite(async({account,send,restart})=>{
+        await restart(undefined,false,'http://127.0.0.1:1')
+        const a=await account('declared-name')
+        const save=(row,status=200,key=randomUUID())=>send(api+'/imports',a.desktop,body(row),status,key)
+        const title="Mira O'Lake's Silent Harbor",developer='Green Studio',short='Silent Harbor'
+        const original=result(await save(create('1',short,true)))
+        const page=result(await save({...target(original),media:{id:original.mediaId,kind:'GAME',
+            engine:"Ren'Py"},patch:{visibility:'public'}}))
+        const before=await read(page)
+        const id='93700'
+        const proof={...credit(page,'1',title,developer),projectAlias:true}
+        // A client-supplied title and flag cannot substitute for provider verification.
+        await save(attach(page,id,proof),409)
+        await cache(id,title,{developer})
+        for(const change of [{projectAlias:undefined},{developer:'Green'},{developer:'GreenStudio'},
+            {developer:'Green studio'},{title:"Mira OLake's Silent Harbor"},{title:"Mira O'Lake’s Silent Harbor"},
+            {title:short},{localKey:localKey('2')},{pageId:a.owner}]) {
+            await save(attach(page,id,{...proof,...change}),409)
+        }
+        let n=93701
+        for(const [label,author=developer] of [
+            ["Mira's Silent Harbor"],["Mira Lake Silent Harbor"],["Mira Lakes Silent Harbor"],
+            ["Mira Lake’s Silent Harbor"],["Mira O'Lake's silent Harbor"],["Mira O'Lake's Quiet Harbor"],
+            ["Mira Lake's Silent Harbor Deluxe"],["Mira Lake's Silent Harbor 2"],
+            ["Mira Stardust Lake's Silent Harbor"],["mira Lake's Silent Harbor"],["Mira McLAKE's Silent Harbor"],
+            ["Mira Chapter's Silent Harbor"],["Season Two's Silent Harbor"],["The Studio's Silent Harbor"],
+            [title,'Unknown'],[title,'Anonymous'],[title,'Uncredited']]) {
+            const other=String(n++)
+            await cache(other,label,{developer:author})
+            await save(attach(page,other,{...proof,title:label,developer:author}),409)
+        }
+        for(const [char,engine,name,creditName] of [['2','Unity',short],['3',undefined,short],
+            ['4',"Ren'Py",short,'Green'],['5',"Ren'Py",'Silent harbor'],['6',"Ren'Py",'Harbor']]) {
+            const row=create(char,name)
+            Object.assign(row.media,{engine,developer:creditName})
+            const item=result(await save(row))
+            await save(attach(item,id,{...credit(item,char,title,developer),projectAlias:true}),409)
+        }
+        assert.equal(await Source.countDocuments({}),0)
+        const receipt=randomUUID()
+        const promoted=result(await save(attach(page,id,proof),200,receipt))
+        assert.equal(promoted.mediaId,page.mediaId)
+        assert.equal(promoted.trackingId,page.trackingId)
+        assert.deepEqual(await read(page),before)
+        const updated=await send(api+'/catalog/public/'+page.mediaId,null)
+        assert.equal(updated.title,title)
+        assert.equal(updated.developer,developer)
+        assert.ok(updated.aliases.some(a=>a.title===short))
+        assert.doesNotMatch(JSON.stringify(updated),/projectAlias|desktop-install|gameIntake/)
+        await send(history+'/undo',a.desktop,{receipt,...target(promoted)},200,randomUUID())
+        const restored=await send(api+'/catalog/public/'+page.mediaId,null)
+        assert.equal(restored.title,short)
+        assert.ok(!restored.developer)
+        assert.deepEqual(await read(page),before)
+        assert.equal(await Source.countDocuments({}),0)
+        // A leading article still uses the existing exact title rule, without alias proof.
+        const row=create('7','Northern Harbor')
+        row.media.engine="Ren'Py"
+        const item=result(await save(row))
+        const article='The Northern Harbor'
+        await cache('93760',article,{developer})
+        const filled=result(await save(attach(item,'93760',credit(item,'7',article,developer))))
+        assert.equal(filled.mediaId,item.mediaId)
+        assert.equal((await send(api+'/catalog/public/'+item.mediaId,null)).title,article)
+    })
+})

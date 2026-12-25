@@ -6,6 +6,7 @@ const Source = require('../../models/entitySource')
 const Entity = require('../../models/catalogEntity')
 const authenticate = require('../../security/authenticateToken')
 const {visibleGameRecords} = require('../../utils/gameVisibility')
+const {gamePageDetails,gameDescriptionProjection,reviewedDescriptionExpression,verifiedGameSource} = require('../../services/gamePageDetails')
 
 const router = express.Router()
 const imageHosts = new Set(['s4.anilist.co', 's3.anilist.co', 'image.tmdb.org', 'covers.openlibrary.org'])
@@ -72,23 +73,36 @@ router.get('/:username', async (req, res) => {
     const privateGames = privateIds.length ? await Entity.find({_id:{$in:privateIds},kind:'GAME',provisionalOwner:profile._id,
         mergedInto:null,workState:'details-under-review',localKey:/^desktop-install:[a-f0-9]{64}$/}).select('_id').lean() : []
     const installed = new Set(privateGames.map(work => String(work._id)))
-    const gameIds = [...new Set(publicGames.map(row => row.catalogEntityId).filter(Boolean).map(String))]
+    const gameIds = [...new Map(publicGames.filter(row => row.catalogEntityId)
+        .map(row => [String(row.catalogEntityId),row.catalogEntityId])).values()]
     const [editions, sources] = gameIds.length ? await Promise.all([
-        Entity.find({_id:{$in:gameIds}, provisionalOwner:null, mergedInto:null}).select('kind classifications workState title overrides.title').lean(),
-        Source.find({entityId:{$in:gameIds}}).select('entityId metadata.genres metadata.tags metadata.title source lastSuccessAt').lean(),
+        Entity.aggregate([{$match:{_id:{$in:gameIds},provisionalOwner:null,mergedInto:null}},
+            {$project:{kind:1,classifications:1,workState:1,title:1,identityRevision:1,workIntakeKey:1,
+                'overrides.title':1,'overrides.description':gameDescriptionProjection(reviewedDescriptionExpression('$$ROOT'))}}]),
+        Source.aggregate([{$match:{entityId:{$in:gameIds}}},
+            {$project:{entityId:1,source:1,externalId:1,url:1,lastSuccessAt:1,'metadata.title':1,
+                'metadata.genres':1,'metadata.tags':1,'metadata.threadId':1,'metadata.threadUrl':1,
+                'metadata.description':gameDescriptionProjection('$metadata.description')}}]),
     ]) : [[], []]
-    const byId = new Map(editions.map(edition => [String(edition._id), edition]))
+    const sourcesByGame = new Map()
     const gameTags = new Map()
     const verified = new Map()
     for (const source of sources) {
         const id = String(source.entityId)
-        if (source.lastSuccessAt && typeof source.metadata?.title === 'string' && source.metadata.title.trim()) {
+        if (!sourcesByGame.has(id)) sourcesByGame.set(id,[])
+        sourcesByGame.get(id).push(source)
+        if (verifiedGameSource(source)) {
             if (!verified.has(id)) verified.set(id,new Set())
             verified.get(id).add(source.source)
         }
         const tags = ['genres', 'tags'].flatMap(key => Array.isArray(source.metadata?.[key]) ? source.metadata[key] : [])
         gameTags.set(id, [...(gameTags.get(id) ?? []), ...facets(tags)])
     }
+    const byId = new Map(editions.map(edition => {
+        const id = String(edition._id)
+        const {title,workState,classifications} = gamePageDetails(edition,sourcesByGame.get(id))
+        return [id,{kind:edition.kind,title,workState,classifications}]
+    }))
     const reading = isOwner ? await places.overview(profile._id,rows) : new Map()
     const gameRows = new Set(games)
     const entries = rows.flatMap(row => {
@@ -108,7 +122,7 @@ router.get('/:username', async (req, res) => {
         const workId = row.catalogEntityId ??
             (sharedKinds.get(String(row.mediaIdentityId)) === mediaType ? row.mediaIdentityId : null)
         return [{
-            _id:row._id, title:privateEntry ? row.title : game?.overrides?.title || game?.title || row.title, mediaType, status:row.status, rating:row.rating,
+            _id:row._id, title:privateEntry ? row.title : game?.title || row.title, mediaType, status:row.status, rating:row.rating,
             ...(isOwner && (game || privateGame) && {gameLinks:{
                 privatePage:Boolean(privateGame), review:Boolean(privateGame || game?.workState === 'details-under-review'),
                 f95:verified.get(id)?.has('F95') ?? false, vndb:verified.get(id)?.has('VNDB') ?? false,

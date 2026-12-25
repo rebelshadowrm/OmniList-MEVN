@@ -1,6 +1,7 @@
 // Only the approved Desktop knows the original installation keys. Never
 // accept a pair of catalog IDs, a shared title or a folder name as authority.
 const Catalog = require('./companionCatalog')
+const {hasPageActivity} = require('./gameDuplicates')
 const Device = require('../models/companionDevice')
 const Entity = require('../models/catalogEntity')
 const Item = require('../models/mediaListItem')
@@ -54,7 +55,7 @@ async function combine(owner, device, key, body, {mutate,gameIntakeKey,selected}
             const current = await tracking.get(row.trackingId)
             const proof = gameIntakeKey(owner,row.localKey)
             const original = await Entity.findOne({workIntakeKey:proof,kind:'GAME',provisionalOwner:null})
-                .select('+workIntakeKey').session(session).lean()
+                .select('+workIntakeKey +packageCover').session(session).lean()
             if (!original) return null
             if (!current) {
                 // After a lost response the old tracking row is absent. A zero
@@ -89,9 +90,9 @@ async function combine(owner, device, key, body, {mutate,gameIntakeKey,selected}
                 }
                 const {original,media,item} = source
                 if (original.mergedInto || media.id === keep.media.id || media.workState !== 'details-under-review' ||
-                    media.externalRefs.length || !untouched(item,keep.item) || original.snapshot || original.publication ||
+                    media.externalRefs.length || !untouched(item,keep.item) || original.snapshot || original.publication || original.packageCover ||
                     original.aliases?.length || original.classifications?.length || original.adult !== 'unknown' ||
-                    original.overrides?.description || original.overrides?.title !== original.title ||
+                    original.overrides?.description || original.overrides?.title && original.overrides.title !== original.title ||
                     original.metadataSnapshot?.attribution || original.identityRevision > 2 ||
                     text(original.title) !== text(keep.original.title) ||
                     original.gameEngine && original.gameEngine !== keep.original.gameEngine ||
@@ -99,7 +100,8 @@ async function combine(owner, device, key, body, {mutate,gameIntakeKey,selected}
                 if (await Item.exists({_id:{$ne:item._id},$or:[{catalogEntityId:media.id},{mediaIdentityId:media.id}]}).session(session) ||
                     await Collection.exists({mediaIds:media.id}).session(session) ||
                     await GameHistory.exists({trackingId:item._id}).session(session) ||
-                    await GameSourceClaim.exists({trackingId:item._id}).session(session)) return null
+                    await GameSourceClaim.exists({trackingId:item._id}).session(session) ||
+                    await hasPageActivity(original._id,session)) return null
                 pending.push(source)
             }
             return pending

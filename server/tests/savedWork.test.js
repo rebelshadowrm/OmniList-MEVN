@@ -315,6 +315,13 @@ test('ordinary adds and file imports keep shared work pages and personal trackin
         const resolved = (await request(importPath,restored,denied)).results[0].outcome
         assert.equal(resolved.resolution,'identified')
         assert.equal(resolved.saved.trackingId,blocked.saved.trackingId)
+        assert.equal(resolved.saved.mediaId,blocked.saved.mediaId,'a recovered connector must fill the original page')
+        const recoveredPage = await request('/catalog/games/'+waiting.saved.mediaId)
+        assert.equal(recoveredPage.id,waiting.saved.mediaId)
+        assert.equal(recoveredPage.sources[0].externalId,claimed.externalId)
+        const repeated = (await request(importPath,restored,denied)).results[0].outcome.saved
+        assert.equal(repeated.mediaId,resolved.saved.mediaId)
+        assert.equal(repeated.trackingRevision,resolved.saved.trackingRevision)
         assert.equal(resolved.saved.tracking.rating,9)
         assert.equal(resolved.saved.tracking.installedVersion.value,'1.0')
         assert.deepEqual((await request(claimPath,restored)).claims,[{...claimed,verification:'verified'}])

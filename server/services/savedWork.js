@@ -193,6 +193,15 @@ async function searchWebsiteSnapshots(domain,term,options={}) {
 }
 
 async function workSnapshot(media,work,{full=false,refresh=false}={}) {
+    if (['GAME','VN','AVN'].includes(work.kind)) {
+        const {gamePageDetails} = require('./gamePageDetails')
+        const sources = await require('../models/entitySource').find({entityId:media._id}).lean()
+        const {description} = gamePageDetails(media,sources)
+        const snapshot = {...media.snapshot}
+        if (description) snapshot.description = description
+        else delete snapshot.description
+        return snapshot
+    }
     const ref=work.externalRefs.find(row=>row.provider===supported[row.domain]) ??
         work.externalRefs.find(row=>require('./readingPage').supported(row.provider))
     if (!ref) return media.snapshot??{}

@@ -76,8 +76,18 @@ test('Desktop gets current page art only for its own games and can fill only its
         await Entity.updateOne({_id:one.mediaId},{$set:{adult:'non-adult'}})
         assert.equal((await game()).coverImage.large,original.packageCover)
         await get(original.packageCover,200)
+        // Editorial text can complete this page before any provider identifies it.
+        await Entity.updateOne({_id:one.mediaId},{$set:{workState:'identified','overrides.description':'Hand written'}})
+        assert.equal((await game()).workState,'identified')
+        assert.equal((await game()).coverImage.large,original.packageCover)
+        await get(original.packageCover,200)
         const [same]=await read([{...one,known:made.revision}])
         assert.deepEqual(same,{mediaId:one.mediaId,revision:made.revision,state:'unchanged',source:'package'})
+        const incomplete=await Source.create({...sourceIdentity('F95','44411'),entityId:one.mediaId,
+            lastSuccessAt:new Date(),metadata:{title:'Incomplete snapshot',threadId:'44412'}})
+        assert.equal((await game()).coverImage.large,original.packageCover)
+        await get(original.packageCover,200)
+        await Source.deleteOne({_id:incomplete._id})
         const bigger=await sharp({create:{width:501,height:150,channels:3,background:'#442121'}}).jpeg().toBuffer()
         await read([{...two,package:bigger.toString('base64')}],a.desktop,400)
         const avif=await picture().avif().toBuffer(),art=prefix+hash(avif)
@@ -106,3 +116,62 @@ test('Desktop gets current page art only for its own games and can fill only its
         assert.equal((await read([one],b.desktop))[0].state,'unavailable')
     })
 })
+
+test('claims, cleanup, both covers and sync require the same archived provider identity',()=>withSite(async({account,send})=>{
+    const who=await account('source-owner')
+    const ref=sourceIdentity('F95','87301')
+    const game=await Entity.create({title:'River View',kind:'GAME',workState:'identified',identityRevision:1,adult:'non-adult'})
+    const jpeg=await picture().jpeg().toBuffer(),image=prefix+hash(jpeg)
+    await Artwork.create({_id:hash(jpeg),bytes:jpeg,thumbnail:jpeg,mime:'image/jpeg',storedAt:new Date()})
+    const metadata={title:game.title,developer:'Grove Studio',threadId:ref.externalId,threadUrl:ref.url,
+        image,currentVersion:'1.0',description:'A complete provider summary.'}
+    const source=await Source.create({...ref,entityId:game._id,lastSuccessAt:new Date(),metadata})
+    const externalRefs=[{provider:'F95',domain:'GAME',externalId:ref.externalId}]
+    const enrolled=(await send(api+'/imports',who.desktop,{savedWorkRevision:1,existing:'skip',rows:[
+        {baseRevision:0,media:{kind:'GAME',externalRefs},patch:{rating:8,visibility:'public'}}]})).results[0].outcome.saved
+    const {mediaId,trackingId}=enrolled
+    assert.equal(mediaId,String(game._id))
+    const cleanup=async()=>(await send(api+'/game-cleanup-evidence',who.browser,{threads:[ref.externalId]})).rows[0]
+    const check=async valid=>{
+        const sync=await send(api+'/sync?savedWorkRevision=1&gameLinks=1',who.desktop)
+        assert.deepEqual(sync.gameLinks.byMedia[mediaId] ?? [],valid?['F95']:[])
+        const {claims}=await send(api+'/tracking/'+trackingId+'/game-source-claims',who.desktop)
+        assert.deepEqual(claims,[{...externalRefs[0],verification:valid?'verified':'unverified'}])
+        const state=await cleanup()
+        assert.equal(state.state,valid?'tracked':'unverified')
+        if (valid) assert.equal(state.pageReady,true)
+        const [row]=(await send(thumb,who.desktop,{rows:[{mediaId,trackingId}]})).rows
+        assert.equal(row.state,valid?'ready':'missing')
+        assert.equal(row.source,valid?'F95':undefined)
+        assert.equal((await send('/api/catalog/games/'+mediaId,null)).coverImage.large,valid?image:'')
+    }
+    await check(true)
+    const change=patch=>Source.updateOne({_id:source._id},{$set:{metadata:{...metadata,...patch}}})
+    for (const patch of [{title:'F95 87301'},{title:'Unidentified game 1234'},{threadId:'87302'},
+        {threadUrl:sourceIdentity('F95','87302').url}]) {
+        await change(patch)
+        await check(false)
+    }
+    await Entity.updateOne({_id:game._id},{$set:{'overrides.description':'An edited summary.'}})
+    await change({description:'---'})
+    const partial=await cleanup()
+    assert.equal(partial.pageReady,false)
+    assert.deepEqual(partial.missing,['description'])
+    await Entity.updateOne({_id:game._id},{$unset:{'overrides.description':1},$set:{workState:'details-under-review'}})
+    assert.equal((await cleanup()).state,'unverified')
+    const claims=async()=>(await send(api+'/tracking/'+trackingId+'/game-source-claims',who.desktop)).claims
+    assert.equal((await claims())[0].verification,'verified')
+    await Entity.updateOne({_id:game._id},{$set:{workState:'identified'}})
+    await change({})
+    await check(true)
+
+    const other=new Entity()._id
+    await Item.updateOne({_id:trackingId},{$set:{mediaIdentityId:other}})
+    assert.equal((await claims())[0].verification,'unverified')
+    assert.equal((await cleanup()).state,'unverified')
+    const reader=await account('conflicting-reader')
+    await Item.create({title:game.title,mediaType:'GAME',user:reader.owner,source:'OMNILIST',
+        catalogEntityId:other,mediaIdentityId:game._id})
+    const checkReader=await send(api+'/game-cleanup-evidence',reader.browser,{threads:[ref.externalId]})
+    assert.equal(checkReader.rows[0].state,'unverified')
+}))

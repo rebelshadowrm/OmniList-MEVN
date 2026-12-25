@@ -3,6 +3,7 @@ const Source = require('../models/entitySource')
 const {Reference} = require('../models/companion')
 const {canonicalEntityRef, catalogRef, catalogRefKeys, entityRefFromPayload} = require('../utils/entityRef')
 const {sourceIdentity} = require('../utils/gameInput')
+const {gameDescriptionProjection,gamePageDetails} = require('./gamePageDetails')
 const ReadingTitle = require('../utils/readingTitle')
 const {ApiError, invalid, gameKinds, kinds, readingKinds} = require('../utils/companionInput')
 
@@ -21,7 +22,7 @@ function gameSource(ref) {
 
 async function byId(owner, id, session, seen = new Set(), limit = query => query) {
     if (seen.has(String(id)) || seen.size >= 20) throw new ApiError(409, 'identity_conflict', 'Invalid catalog redirect')
-    const media = await limit(Entity.findOne({_id: id, ...visible(owner)}).session(session).lean())
+    const media = await limit(Entity.findOne({_id: id, ...visible(owner)}).select('+workIntakeKey').session(session).lean())
     if (!media?.mergedInto) return media
     seen.add(String(id))
     return byId(owner, media.mergedInto, session, seen, limit)
@@ -64,22 +65,39 @@ async function describeAll(entities, session) {
         .select('mediaId provider domain externalId').sort({key: 1}).session(session).lean()
     for (const {mediaId, provider, domain, externalId} of refs) references.get(String(mediaId)).push({provider, domain, externalId})
     const games = entities.filter(media => !media.provisionalOwner && gameKinds.includes(media.kind ?? 'GAME'))
+    const pages = new Map()
     if (games.length) {
-        const sources = await Source.find({entityId: {$in: games.map(media => media._id)}})
-            .select('entityId source externalId').sort({source: 1, externalId: 1}).session(session).lean()
-        for (const {entityId, source, externalId} of sources) {
-            references.get(String(entityId)).push({provider: source, domain: 'GAME', externalId})
+        const sources = await Source.aggregate([
+            {$match:{entityId:{$in:games.map(game=>game._id)}}},
+            {$project:{entityId:1,source:1,externalId:1,url:1,lastSuccessAt:1,'metadata.title':1,
+                'metadata.threadId':1,'metadata.threadUrl':1,
+                'metadata.description':gameDescriptionProjection('$metadata.description')}},
+            {$sort:{source:1,externalId:1}},
+        ]).session(session ?? null)
+        const byPage = new Map()
+        for (const row of sources) {
+            const id = String(row.entityId)
+            if (!byPage.has(id)) byPage.set(id,[])
+            byPage.get(id).push(row)
+            references.get(id).push({provider:row.source,domain:'GAME',externalId:row.externalId})
+        }
+        for (const game of games) {
+            const id = String(game._id)
+            pages.set(id,gamePageDetails(game,byPage.get(id)))
         }
     }
     return new Map(entities.map(media => [String(media._id), {
-        id: String(media._id), kind: media.kind ?? 'GAME', title: media.overrides?.title || media.title,
+        id: String(media._id), kind: media.kind ?? 'GAME',
+        title: pages.get(String(media._id))?.title || media.overrides?.title || media.title,
         provisional: Boolean(media.provisionalOwner), revision: media.identityRevision ?? 0,
-        ...(media.workState && {workState:media.workState}),
+        ...((pages.has(String(media._id)) || media.workState) && {workState:pages.get(String(media._id))?.workState ?? media.workState}),
         ...(media.metadataSnapshot?.attribution && {metadataSnapshot: {
             attribution: media.metadataSnapshot.attribution,
             ...(media.metadataSnapshot.revision && {revision: media.metadataSnapshot.revision}),
         }}),
-        aliases: (media.aliases ?? []).map(({title, language}) => ({title, language})),
+        // Mongo omits undefined keys. Emit the same object on every read so a
+        // source alias cannot manufacture a new tracking revision on retry.
+        aliases: (media.aliases ?? []).map(({title, language}) => ({title,...(language !== undefined && {language})})),
         ...(media.developer && {developer: media.developer}),
         classifications: media.classifications ?? [],
         externalRefs: [...new Map(references.get(String(media._id)).map(ref => {
@@ -123,7 +141,7 @@ async function create(owner, input, session, {legacyListItemId, workState, workI
     const [media] = await Entity.create([{
         kind: input.kind, title: input.title, aliases: input.aliases, developer: input.developer, gameEngine: input.engine,
         vndbLookup:input.vndbLookup,
-        ...(input.shared && gameKinds.includes(input.kind) && !input.externalRefs?.length && {overrides: {title: input.title}}),
+        ...(input.shared && !workIntakeKey && gameKinds.includes(input.kind) && !input.externalRefs?.length && {overrides: {title: input.title}}),
         classifications: ['VN', 'AVN'].includes(input.kind) ? [input.kind] : [],
         adult: input.kind === 'AVN' ? 'adult' : 'unknown',
         titleKeys: catalogTitleKeys(input.kind,input.title,input.aliases),

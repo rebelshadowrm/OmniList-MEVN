@@ -116,6 +116,24 @@ router.post('/installed-game-copies', wrap(async (req,res) => {
     const device = {id:req.companionSession._id,sessionVersion:req.user.sessionVersion}
     res.json(await service.combineInstalledGames(owner(req),device,key(req.get('Idempotency-Key')),req.body))
 }))
+function requireDesktop(req) {
+    requireRevision()
+    if (req.companionSession?.clientId !== 'omnilist-desktop') {
+        throw new ApiError(403,'insufficient_scope','An active Desktop session is required')
+    }
+}
+router.get('/installed-game-enrichments', wrap(async (req,res) => {
+    requireDesktop(req)
+    res.json(await service.recentInstalledPages(owner(req),req.query.before === undefined ? undefined : id(req.query.before,'page cursor')))
+}))
+router.post('/installed-game-enrichments/undo', wrap(async (req,res) => {
+    requireDesktop(req)
+    const {receipt,trackingId,baseRevision} = shape(req.body,['receipt','trackingId','baseRevision'],'undo game enrichment')
+    const device = {id:req.companionSession._id,sessionVersion:req.user.sessionVersion}
+    res.json(await service.undoInstalledPage(owner(req),device,key(req.get('Idempotency-Key')),{
+        receipt:key(receipt),trackingId:id(trackingId,'tracking ID'),baseRevision:revision(baseRevision),
+    }))
+}))
 router.post('/installed-game-matches', wrap(async (req,res) => {
     requireRevision()
     if (req.companionSession?.clientId !== 'omnilist-desktop') {
@@ -335,7 +353,7 @@ router.post('/game-interests/filters', wrap(async (req,res)=>{
 router.get('/game-interests', wrap(async (req,res) => {
     requireRevision()
     const after = req.query.after === undefined ? undefined : id(req.query.after,'interest cursor')
-    res.json(await listInterests(owner(req),after))
+    res.json(await listInterests(owner(req),after,req.query.thread,req.query.limit))
 }))
 router.post('/game-interests', wrap(async (req,res) => {
     requireRevision()
@@ -353,11 +371,10 @@ router.post('/imports', wrap(async (req, res) => {
         requireRevision()
         const rows = array(body.rows,100,enrollmentRow,'game enrollment rows')
         if (!rows.length) invalid('game enrollment rows')
-        if (rows.some(row => row.addF95Source) && req.companionSession?.clientId !== 'omnilist-desktop') {
-            throw new ApiError(403,'insufficient_scope','An active Desktop session is required')
-        }
+        if (rows.some(row => row.addF95Source || row.completeGamePage)) requireDesktop(req)
         const existing = choice(body.existing ?? 'skip',['skip','update'],'existing')
-        return res.json(await service.importCanonicalGames(owner(req),requestKey,{rows,existing}))
+        const device = req.companionSession && {id:req.companionSession._id,sessionVersion:req.user.sessionVersion}
+        return res.json(await service.importCanonicalGames(owner(req),requestKey,{rows,existing},device))
     }
     const rows = array(body.rows, 100, value => {
         const row = shape(value, ['media', 'baseRevision', 'patch'], 'import row')

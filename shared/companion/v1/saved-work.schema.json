@@ -520,7 +520,7 @@
         "gameInterests": {
           "type": "object",
           "additionalProperties": false,
-          "properties": {"revision": {"const": 1}, "privateDetails": {"const": true}, "lookup":{"enum":["disabled","checker-cache","self-hosted"]}},
+          "properties": {"revision": {"const": 1}, "privateDetails": {"const": true}, "lookup":{"enum":["disabled","checker-cache","self-hosted"]}, "pageSize":{"const":250}},
           "required": ["revision"]
         },
         "privateReading": {
@@ -552,7 +552,9 @@
         "installedGamePages": {
           "type":"object","additionalProperties":false,
           "properties":{"revision":{"const":1},"profileEntries":{"type":"boolean"},"catalogMatches":{"type":"boolean"},
-            "combineCopies":{"type":"boolean"},"lookupBeforeCreate":{"type":"boolean"}},
+            "combineCopies":{"type":"boolean"},"lookupBeforeCreate":{"type":"boolean"},
+            "addF95Source":{"type":"boolean"},"enrichInPlace":{"type":"boolean"},"undoEnrichment":{"type":"boolean"},
+            "reviewVndb":{"type":"boolean"}},
           "required":["revision"]
         },
         "desktopInventory": {"type":"object","properties":{"revision":{"const":1}},"required":["revision"]},
@@ -1017,6 +1019,40 @@
         "baseEvidenceRevision"
       ]
     },
+    "installedMatch": {
+      "type":"object","additionalProperties":false,"required":["pageId","localKey","title","developer"],
+      "properties":{
+        "pageId":{"$ref":"#/$defs/id"},
+        "localKey":{"type":"string","pattern":"^desktop-install:[a-f0-9]{64}$"},
+        "title":{"type":"string","minLength":1,"maxLength":500},
+        "developer":{"type":"string","minLength":1,"maxLength":160},
+        "projectAlias":{"const":true},
+        "ownerChoice":{"const":true}
+      },
+      "not":{"required":["projectAlias","ownerChoice"]}
+    },
+    "pageReceiptKey": {"type":"string","pattern":"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$"},
+    "installedPageHistory": {
+      "type":"object","additionalProperties":false,"required":["revision","ownerId","entries"],
+      "properties":{
+        "revision":{"const":1},"ownerId":{"$ref":"#/$defs/id"},"before":{"$ref":"#/$defs/id"},
+        "entries":{"type":"array","maxItems":2500,"items":{
+          "type":"object","additionalProperties":false,
+          "required":["receipt","trackingId","mediaId","title","provider","externalId","trackingRevision"],
+          "properties":{
+            "receipt":{"$ref":"#/$defs/pageReceiptKey"},"trackingId":{"$ref":"#/$defs/id"},
+            "mediaId":{"$ref":"#/$defs/id"},"title":{"type":"string","minLength":1,"maxLength":500},
+            "provider":{"enum":["F95","VNDB"]},"externalId":{"type":"string","minLength":1,"maxLength":180},
+            "trackingRevision":{"type":"integer","minimum":1}
+          }
+        }}
+      }
+    },
+    "undoInstalledPage": {
+      "type":"object","additionalProperties":false,"required":["receipt","trackingId","baseRevision"],
+      "properties":{"receipt":{"$ref":"#/$defs/pageReceiptKey"},"trackingId":{"$ref":"#/$defs/id"},
+                    "baseRevision":{"type":"integer","minimum":1}}
+    },
     "gameRow": {
       "type": "object",
       "additionalProperties": false,
@@ -1066,7 +1102,11 @@
             },
             "allowPublicPlaceholder": {
               "type": "boolean"
-            }
+            },
+            "engine":{"enum":["Ren'Py","Unity","RPG Maker","Godot","KiriKiri","Unreal","Electron"]},
+            "completeGamePage":{"const":true},
+            "addF95Source":{"const":true},
+            "installedMatch":{"$ref":"#/$defs/installedMatch"}
           },
           "required": [],
           "anyOf": [
@@ -1101,6 +1141,41 @@
             }
           ],
           "allOf": [
+            {
+              "if":{"required":["localKey"],"properties":{"localKey":{"type":"string","pattern":"^desktop-install:"}}},
+              "then":{"properties":{"id":false,"externalRefs":false}}
+            },
+            {
+              "if":{"required":["completeGamePage"]},
+              "then":{"required":["installedMatch"]}
+            },
+            {
+              "if":{"anyOf":[{"required":["installedMatch"]},{"required":["addF95Source"]}]},
+              "then":{
+                "oneOf":[{"required":["completeGamePage"]},{"required":["addF95Source"]}],
+                "if":{"required":["installedMatch"],"properties":{"installedMatch":{"type":"object","required":["ownerChoice"]}}},
+                "then":{
+                  "required":["completeGamePage"],
+                  "properties":{"externalRefs":{"type":"array","items":{"type":"object","properties":{"provider":{"const":"VNDB"}}}}}
+                },
+                "else":{
+                  "properties":{"externalRefs":{"type":"array","items":{"type":"object","properties":{"provider":{"const":"F95"}}}}},
+                  "if":{"required":["installedMatch"]},"then":{"required":["completeGamePage"]}
+                }
+              }
+            },
+            {
+              "if":{"anyOf":[{"required":["completeGamePage"]},{"required":["addF95Source"]}]},
+              "then":{
+                "required":["kind","externalRefs"],
+                "properties":{
+                  "kind":{"const":"GAME"},"id":false,"title":false,"aliases":false,"developer":false,
+                  "engine":false,"localKey":false,"allowPublicPlaceholder":false,
+                  "externalRefs":{"type":"array","minItems":1,"maxItems":1,
+                    "items":{"type":"object","properties":{"domain":{"const":"GAME"},"provider":{"enum":["F95","VNDB"]}}}}
+                }
+              }
+            },
             {
               "if": {
                 "properties": {
@@ -1142,7 +1217,11 @@
         "media",
         "baseRevision",
         "patch"
-      ]
+      ],
+      "if":{"properties":{"media":{"type":"object","anyOf":[{"required":["completeGamePage"]},{"required":["addF95Source"]}]}}},
+      "then":{"required":["trackingId"],"properties":{
+        "baseRevision":{"type":"integer","minimum":1},"patch":{"type":"object","maxProperties":0},"history":false
+      }}
     },
     "gameImport": {
       "type": "object",
@@ -1517,9 +1596,10 @@
       "type": "object", "additionalProperties": false,
       "properties": {
         "ownerId": {"$ref": "#/$defs/id"},
+        "thread": {"type": "string", "pattern": "^[1-9][0-9]{0,14}$"},
         "next": {"anyOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]},
         "rows": {
-          "type": "array", "maxItems": 100,
+          "type": "array", "maxItems": 250,
           "items": {
             "type": "object", "additionalProperties": false,
             "properties": {
@@ -1560,8 +1640,9 @@
         }
       },
       "required": ["ownerId", "rows"],
-      "if": {"required": ["next"]},
-      "then": {"properties": {"rows": {"type": "array", "maxItems": 50}}}
+      "if": {"required":["thread"]},
+      "then": {"required":["next"], "properties":{"next":{"type":"null"},"rows":{"type":"array","maxItems":1}}},
+      "else": {"if":{"required":["next"]},"else":{"properties":{"rows":{"type":"array","maxItems":100}}}}
     },
     "ownerGameSourceClaims": {
       "type": "object",

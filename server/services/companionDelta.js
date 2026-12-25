@@ -7,6 +7,7 @@ const Item = require('../models/mediaListItem')
 const Entity = require('../models/catalogEntity')
 const Source = require('../models/entitySource')
 const {gameKinds} = require('../utils/companionInput')
+const {gameEvidenceProjection,gameWorkStateExpression,gameTitleExpression} = require('./gamePageDetails')
 const {defaults} = require('../utils/listTransferFormats')
 
 const or = (field, fallback = null) => ({$ifNull:[field, fallback]})
@@ -62,10 +63,11 @@ const sameMedia = [
     eq('$work._id','$mediaIdentityId'),
     eq(or('$work.mergedInto'),null),
     eq('$old.media.kind',kind),
-    eq('$old.media.title',choose(eq(or('$work.overrides.title',''),''),'$work.title','$work.overrides.title')),
+    eq('$old.media.title',choose(publicGame,gameTitleExpression(),
+        choose(eq(or('$work.overrides.title',''),''),'$work.title','$work.overrides.title'))),
     eq('$old.media.provisional',{$ne:[or('$work.provisionalOwner'),null]}),
     eq('$old.media.revision',or('$work.identityRevision',0)),
-    same('$old.media.workState','$work.workState'),
+    same('$old.media.workState',choose(publicGame,gameWorkStateExpression(),'$work.workState')),
     same('$old.media.metadataSnapshot.attribution','$work.metadataSnapshot.attribution'),
     same('$old.media.metadataSnapshot.revision','$work.metadataSnapshot.revision'),
     eq('$old.media.aliases',or('$work.aliases',[])),
@@ -74,7 +76,8 @@ const sameMedia = [
     eq('$old.media.publication',{$mergeObjects:[
         {status:'unknown',seasonBreaks:[],hiatuses:[],officialSources:[]},'$work.publication',
     ]}),
-    eq('$old.media.externalRefs',{$concatArrays:['$refs',choose(publicGame,'$providers',[])]}),
+    eq('$old.media.externalRefs',{$concatArrays:['$refs',choose(publicGame,
+        {$map:{input:'$providers',as:'p',in:{provider:'$$p.provider',domain:'$$p.domain',externalId:'$$p.externalId'}}},[])]}),
 ]
 
 const objectId = owner => owner instanceof Types.ObjectId ? owner : new Types.ObjectId(owner)
@@ -92,7 +95,7 @@ function pendingPipeline(owner) {
             {$sort:{key:1}},{$project:{_id:0,provider:'$provider',domain:'$domain',externalId:'$externalId'}},
         ]}},
         {$lookup:{from:Source.collection.name,as:'providers',localField:'mediaIdentityId',foreignField:'entityId',pipeline:[
-            {$sort:{source:1,externalId:1}},{$project:{_id:0,provider:'$source',domain:{$literal:'GAME'},externalId:'$externalId'}},
+            {$sort:{source:1,externalId:1}},{$project:{_id:0,provider:'$source',domain:{$literal:'GAME'},externalId:'$externalId',title:'$metadata.title',evidence:gameEvidenceProjection()}},
         ]}},
         {$match:{$expr:{$not:[{$and:[
             ...sameTracking,...sameMedia,{$in:[or('$work.provisionalOwner'),[null,user]]},

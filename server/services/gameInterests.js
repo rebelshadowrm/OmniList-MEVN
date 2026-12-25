@@ -6,7 +6,7 @@ const Source = require('../models/entitySource')
 const {Receipt} = require('../models/companion')
 const {transaction,fenceReadingDevice} = require('./companion')
 const {parseDiscovery,hash} = require('../utils/discoveryInput')
-const {requestedDetails} = require('../utils/privateLibraryInput')
+const {requestedDetails,externalId} = require('../utils/privateLibraryInput')
 const {ApiError,invalid} = require('../utils/companionInput')
 
 function parseInterest(content) {
@@ -20,14 +20,22 @@ function parseInterest(content) {
     return parsed
 }
 
-async function listInterests(owner,after) {
+async function listInterests(owner,after,thread,limit) {
+    if(limit!==undefined&&!['50','250'].includes(limit))invalid('interest page size')
+    if(thread!==undefined) {
+        if(limit!==undefined)invalid('thread with page size')
+        if(after!==undefined) invalid('thread with interest cursor')
+        thread=externalId(thread)
+    }
     // Snapshot reads keep the page consistent and leave the account
     // available for sync and edits during a long inventory refresh.
     let page
     await Observation.db.transaction(async session => {
-        page = await readCards(owner,session,{after})
+        page = await readCards(owner,session,{after,thread,limit:limit==='250'?250:50})
     },{readConcern:{level:'snapshot'}})
-    return page
+    // Echo the scope even when a standalone card disappeared after undo.
+    // A single-card result must never be mistaken for a complete snapshot.
+    return thread===undefined ? page : {...page,thread}
 }
 
 async function saveInterests(owner,device,key,content,details) {

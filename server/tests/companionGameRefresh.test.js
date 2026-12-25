@@ -7,6 +7,7 @@ const {createServer} = require('node:http')
 const {tmpdir} = require('node:os')
 const {join} = require('node:path')
 const test = require('node:test')
+const {setTimeout:delay} = require('node:timers/promises')
 const mongoose = require('mongoose')
 const {MongoMemoryReplSet} = require('mongodb-memory-server-core')
 const Device = require('../models/companionDevice')
@@ -54,6 +55,15 @@ test('Desktop refresh batches keep a durable owner receipt through quota, failur
         worker.stdout.resume()
         const [code] = await once(worker,'exit')
         assert.equal(code,0,error)
+        // The web timer can claim this fixture's only job while --once
+        // exits idle. On Windows child.kill() can then interrupt the web
+        // worker before its receipt commits. Wait only for that active
+        // lease, and fail well before it could expire and be reclaimed.
+        const deadline = Date.now() + 5000
+        while (await Job.exists({state:'running'})) {
+            assert.ok(Date.now() < deadline,'the active refresh worker did not finish')
+            await delay(25)
+        }
     }
     const start = async ({providerEnabled = true, refreshEnabled = true} = {}) => {
         website = fork(require.resolve('../index'),[],{

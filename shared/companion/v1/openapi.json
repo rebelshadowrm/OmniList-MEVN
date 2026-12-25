@@ -172,6 +172,36 @@
         }
       }
     },
+    "/companion/v1/installed-game-enrichments": {
+      "get": {
+        "operationId":"listInstalledPageChanges",
+        "summary":"Read undoable source changes for the active Desktop account",
+        "parameters":[{"name":"before","in":"query","schema":{"type":"string","pattern":"^[0-9a-f]{24}$"}}],
+        "responses":{
+          "200":{"description":"At most 25 import receipts per page, one entry per affected title","content":{
+            "application/json":{"schema":{"$ref":"./saved-work.schema.json#/$defs/installedPageHistory"}}}},
+          "400":{"$ref":"#/components/responses/Error400"},
+          "401":{"$ref":"#/components/responses/Error401"},
+          "403":{"$ref":"#/components/responses/Error403"}
+        }
+      }
+    },
+    "/companion/v1/installed-game-enrichments/undo": {
+      "post":{
+        "operationId":"undoInstalledPageChange",
+        "summary":"Restore one unchanged game page and preserve the existing tracking ID",
+        "parameters":[{"name":"Idempotency-Key","in":"header","required":true,"schema":{"$ref":"#/components/schemas/Key"}}],
+        "requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"./saved-work.schema.json#/$defs/undoInstalledPage"}}}},
+        "responses":{
+          "200":{"description":"The restored binding and its new revision","content":{
+            "application/json":{"schema":{"$ref":"#/components/schemas/MutationResponse"}}}},
+          "400":{"$ref":"#/components/responses/Error400"},
+          "401":{"$ref":"#/components/responses/Error401"},
+          "403":{"$ref":"#/components/responses/Error403"},
+          "409":{"$ref":"#/components/responses/Error409"}
+        }
+      }
+    },
     "/companion/v1/installed-game-matches": {
       "post": {
         "operationId": "matchInstalledGames",
@@ -210,11 +240,13 @@
         "operationId": "readGameInterests",
         "summary": "Read private F95 interests and current verification for this account",
         "parameters": [
-          {"name": "after", "in": "query", "schema": {"$ref": "./saved-work.schema.json#/$defs/id"}}
+          {"name": "after", "in": "query", "schema": {"$ref": "./saved-work.schema.json#/$defs/id"}},
+          {"name": "limit", "in": "query", "description": "Use 250 only when gameInterests.pageSize advertises it. A short page can still have a next cursor.", "schema": {"type":"integer","enum":[50,250],"default":50}},
+          {"name": "thread", "in": "query", "description": "Read only this F95 thread. Omit after and limit. Check the echoed thread even on an empty response.", "schema": {"type":"string","pattern":"^[1-9][0-9]{0,14}$"}}
         ],
         "responses": {
           "200": {
-            "description": "At most 50 rows. Send next as after until next is null.",
+            "description": "Defaults to 50 rows. Use the same limit and send next as after until next is null.",
             "content": {"application/json": {"schema": {"$ref": "./saved-work.schema.json#/$defs/ownerGameInterests"}}}
           },
           "400": {"$ref": "#/components/responses/Error400"},
@@ -960,6 +992,7 @@
       "post": {
         "operationId": "importTracking",
         "summary": "Apply an atomic batch of tracking upserts",
+        "description": "Saved-work game rows use saved-work.schema.json#/$defs/gameImport. Desktop may request an in-place source update with completeGamePage or addF95Source when installedGamePages advertises enrichInPlace and undoEnrichment. Existing tracking ID and revision are required. A source already on another work requires review.",
         "responses": {
           "200": {
             "description": "OK",

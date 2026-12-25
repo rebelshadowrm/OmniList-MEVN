@@ -2,6 +2,7 @@ const {createHash} = require('node:crypto')
 const {Artwork} = require('../models/pageArchive')
 const Entity = require('../models/catalogEntity')
 const Source = require('../models/entitySource')
+const {verifiedGameSource} = require('./gamePageDetails')
 
 const prefix = '/api/catalog/artwork/'
 const own = /^\/api\/catalog\/artwork\/[0-9a-f]{64}$/
@@ -56,8 +57,8 @@ async function download(source,signal,game) {
     return {bytes,mime:expected}
 }
 
-async function storeImage(source,{game=false,refresh=false,signal=AbortSignal.timeout(4500)}={}) {
-    const old = await Artwork.findOne({source}).sort({storedAt:-1}).select('_id general').lean()
+async function storeImage(source,{game=false,refresh=false,signal=AbortSignal.timeout(4500),checked=false}={}) {
+    const old = checked ? null : await Artwork.findOne({source}).sort({storedAt:-1}).select('_id general').lean()
     if (!refresh && old) {
         if (!game && !old.general) await Artwork.updateOne({_id:old._id},{$set:{general:true}})
         return prefix+old._id
@@ -88,9 +89,14 @@ async function serve(req,res) {
         const ids = await Source.distinct('entityId',{'metadata.image':prefix+row.id})
         const visible={adult:'non-adult',provisionalOwner:null,mergedInto:null}
         if (!await Entity.exists({...visible,_id:{$in:ids}})) {
-            const work=await Entity.findOne({...visible,kind:'GAME',workState:'details-under-review',
+            const works=await Entity.find({...visible,kind:'GAME',
                 packageCover:prefix+row.id}).select('_id').lean()
-            if (!work || await Source.exists({entityId:work._id,lastSuccessAt:{$ne:null}})) return res.sendStatus(404)
+            if (!works.length) return res.sendStatus(404)
+            // Match pageCover even for incomplete snapshots and shared hashes.
+            const sources = await Source.find({entityId:{$in:works.map(work=>work._id)}})
+                .select('entityId source externalId url lastSuccessAt metadata.title metadata.threadId metadata.threadUrl').lean()
+            const replaced = new Set(sources.filter(verifiedGameSource).map(source=>String(source.entityId)))
+            if (works.every(work=>replaced.has(String(work._id)))) return res.sendStatus(404)
         }
     }
     res.set({'Content-Type':row.mime,'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'",
@@ -148,12 +154,69 @@ async function archiveArtwork(detail,previous=[],refresh=false) {
     return [...required].map(source=>({source,path:results.get(source)??null}))
 }
 
+function withGameImage(result,source,path) {
+    if (!source) return {...result,metadata:{...result.metadata,image:'',imageUnavailable:true}}
+    return {...result,metadata:{...result.metadata,image:path||source,imageUnavailable:!path},imageSource:source}
+}
+
 async function gameArtwork(result,refresh=false) {
     const image = result.metadata?.image
     if (!image || own.test(image)) return result
     const source = publicImage(image)
-    if (!source) return {...result,metadata:{...result.metadata,image:'',imageUnavailable:true}}
-    const path = await storeImage(source,{game:true,refresh}).catch(()=>null)
-    return {...result,metadata:{...result.metadata,image:path||source,imageUnavailable:!path},imageSource:source}
+    const path = source && await storeImage(source,{game:true,refresh}).catch(()=>null)
+    return withGameImage(result,source,path)
 }
-module.exports = {archiveArtwork,retainedArtwork,gameArtwork,serve,publicImage,own,prefix,imageType}
+
+// One import can have 100 retained provider snapshots. Read the archive once,
+// then spend at most one normal image timeout on the entire uncached set.
+// Keep sanitized URLs for the existing leased repair path, with no new jobs.
+async function archiveGamePreviews(previews,{signal,timeoutMs=4500}={}) {
+    const paths = new Map(), urls = new Set(), results = new Map(previews)
+    const requests = []
+    for (const [key,preview] of previews) {
+        const image = preview.result?.metadata?.image
+        if (!image || own.test(image)) continue
+        const source = publicImage(image)
+        if (source) urls.add(source)
+        requests.push({key,preview,source})
+    }
+    if (urls.size && !signal?.aborted) {
+        const controller = new AbortController()
+        const budget = signal ? AbortSignal.any([controller.signal,signal]) : controller.signal
+        const timer = setTimeout(()=>controller.abort(),timeoutMs)
+        let stop
+        const expired = new Promise(resolve=>{
+            stop = resolve
+            budget.addEventListener('abort',stop,{once:true})
+        })
+        async function load() {
+            const cached = await Artwork.aggregate([
+                {$match:{source:{$in:[...urls]}}},{$sort:{source:1,storedAt:-1}},
+                {$group:{_id:'$source',hash:{$first:'$_id'}}},
+            ])
+            if (budget.aborted) return
+            for (const {_id,hash} of cached) paths.set(_id,prefix+hash)
+            const pending = [...urls].filter(url=>!paths.has(url)).slice(0,8)
+            async function save() {
+                while (pending.length && !budget.aborted) {
+                    const url = pending.shift()
+                    const path = await storeImage(url,{game:true,checked:true,signal:budget}).catch(()=>null)
+                    if (path && !budget.aborted) paths.set(url,path)
+                }
+            }
+            await Promise.all(Array.from({length:Math.min(2,pending.length)},save))
+        }
+        // Local decoding or storage can finish after cancellation. Snapshot
+        // the result below so that a late completion cannot mutate a receipt.
+        try { await Promise.race([load().catch(()=>{}),expired]) }
+        finally {
+            clearTimeout(timer)
+            budget.removeEventListener('abort',stop)
+        }
+    }
+    for (const {key,preview,source} of requests) {
+        results.set(key,{...preview,result:withGameImage(preview.result,source,paths.get(source))})
+    }
+    return results
+}
+module.exports = {archiveArtwork,retainedArtwork,gameArtwork,archiveGamePreviews,serve,publicImage,own,prefix,imageType}

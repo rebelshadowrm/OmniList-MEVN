@@ -133,7 +133,7 @@ router.get('/works/:id', async (req, res) => {
     const media = await Catalog.byId(null, req.params.id, null)
     if (!media || (['GAME','VN','AVN'].includes(media.kind ?? 'GAME') && media.adult !== 'non-adult')) return res.sendStatus(404)
     const work = await Catalog.serialize(media, null)
-    res.json({...work, workState:media.workState ?? 'identified', snapshot:await workSnapshot(media,work,{full:req.query.detail==='full'}),
+    res.json({...work, workState:work.workState ?? 'identified', snapshot:await workSnapshot(media,work,{full:req.query.detail==='full'}),
         ...(String(media._id) !== req.params.id && {redirectedFrom:req.params.id})})
 })
 

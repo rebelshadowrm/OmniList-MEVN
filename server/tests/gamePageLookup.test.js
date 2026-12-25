@@ -15,11 +15,18 @@ test('a partial list, a generic studio or a title alone never establishes a VNDB
     const page = {title:'Test Game',developer:'Sunset Studio'}
     const hit = vn('Test Game')
     for (const evidence of [{results:[hit],more:true}, {results:[hit],more:null},
-        result(hit,vn('Test Game','v512')),result(vn('Test Game','v531','Other')),result()]) {
+        result(hit,vn('Test Game','v512')),result(vn('Test Game','v531','Other')),result(),
+        result(hit,vn('Wrong Game',hit.externalId)),result({...hit,url:'https://vndb.org/v87'}),
+        result({...hit,source:'F95'})]) {
         assert.equal(evaluate(page,evidence).verified,null)
     }
     assert.equal(evaluate({title:page.title},result(hit)).verified,null)
-    assert.equal(evaluate({...page,developer:'Unknown'},result(vn('Test Game','v532','Unknown'))).verified,null)
+    for(const developer of ['Unknown','Uncredited','Default Company','N/A']) {
+        assert.equal(evaluate({...page,developer},result(vn(page.title,'v532',developer))).verified,null)
+    }
+    for(const title of ['T.S.','VNDB v531','Unidentified Game 51']) {
+        assert.equal(evaluate({...page,title},result(vn(title))).verified,null)
+    }
     assert.equal(evaluate(page,result(hit)).verified.externalId,hit.externalId)
 })
 
@@ -98,5 +105,106 @@ test('the game worker enriches queued public Desktop pages in place, preserving 
     } finally {
         if (old===undefined) delete process.env.OMNILIST_GAME_ENROLLMENT_PROVIDERS
         else process.env.OMNILIST_GAME_ENROLLMENT_PROVIDERS=old
+    }
+})
+
+test('automatic VNDB never claims shared, edited, orphaned or explicitly restored pages',async()=>{
+    const previous=process.env.OMNILIST_GAME_ENROLLMENT_PROVIDERS
+    process.env.OMNILIST_GAME_ENROLLMENT_PROVIDERS='VNDB'
+    try {
+        await withSite(async ({account,send,restart})=>{
+            await restart(undefined,false,undefined,undefined,true)
+            const user=await account('guarded-owner'),other=await account('guarded-reader')
+            const admin=await account('guarded-editor')
+            await User.updateOne({_id:admin.owner},{$set:{role:'ADMIN'}})
+            const Item=require('../models/mediaListItem')
+            const {rememberGameEvidence}=require('../services/gameCatalog')
+            const cache=require('mongoose').model('GameSearchCache')
+            const write=async (row,token=user.desktop,key=randomUUID())=>
+                (await send(api+'/imports',token,{savedWorkRevision:1,existing:'skip',rows:[row]},200,key))
+                    .results[0].outcome.saved
+            const publish=async (title,letter)=>{
+                const localKey='desktop-install:'+letter.repeat(64)
+                const saved=await write({baseRevision:0,media:{kind:'GAME',title,localKey,
+                    allowPublicPlaceholder:true,developer:'Sunset Studio'},patch:{visibility:'public',rating:8}})
+                return {...saved,localKey,title}
+            }
+            const share=game=>write({baseRevision:0,media:{kind:'GAME',id:game.mediaId},
+                patch:{visibility:'public',rating:4}},other.desktop)
+            const state=async game=>(await Entity.findById(game.mediaId).select('+vndbLookup').lean()).vndbLookup.state
+            async function refused(game) {
+                let searched=false
+                await runPageLookup(async title=>{searched=true;return result(vn(title,'v95001'))})
+                assert.equal(searched,false)
+                assert.equal(await state(game),'review')
+                assert.equal(await Source.countDocuments({entityId:game.mediaId}),0)
+            }
+            const detached=await Entity.create({title:'Unowned Work',developer:'Sunset Studio',workIntakeKey:'9'.repeat(64),
+                identityRevision:1,workState:'details-under-review',vndbLookup:queueVndb('Unowned Work')})
+            await refused({mediaId:detached._id})
+
+            const shared=await publish('Shared Hill','a')
+            await share(shared)
+            await refused(shared)
+            const edited=await publish('Reviewed Hill','b')
+            await send('/api/catalog/games/'+edited.mediaId,admin.website,
+                {title:'Edited title'},200,randomUUID(),'PATCH')
+            await refused(edited)
+            assert.equal((await Entity.findById(edited.mediaId)).title,'Edited title')
+
+            const moved=await publish('Changed Owner','c')
+            await Item.updateOne({_id:moved.trackingId},{$set:{user:other.owner}})
+            await refused(moved)
+            const racing=await publish('Changing Readers','d')
+            let sharedEntry
+            assert.equal(await runPageLookup(async title=>{
+                sharedEntry=await share(racing)
+                return result(vn(title,'v95002'))
+            }),true)
+            assert.equal(await state(racing),'review')
+            assert.equal((await Item.findById(racing.trackingId)).rating,8)
+            assert.equal((await Item.findById(sharedEntry.trackingId)).rating,4)
+            assert.equal(await Source.countDocuments({}),0)
+
+            const {Reference,GameSourceClaim}=require('../models/companion')
+            const claim=(provider,externalId)=>({owner:user.owner,provider,domain:'GAME',externalId,
+                key:provider+':GAME:'+externalId})
+            const legacy=await publish('Already Identified','f')
+            await GameSourceClaim.create({...claim('F95','81120'),trackingId:legacy.trackingId})
+            await refused(legacy)
+            const reserved=await publish('Reserved Identity','1')
+            await GameSourceClaim.create({...claim('VNDB','v95004'),trackingId:legacy.trackingId})
+            await runPageLookup(async title=>result(vn(title,'v95004')))
+            assert.equal(await state(reserved),'review')
+            const referenced=await publish('Earlier Reference','2')
+            await Reference.create({...claim('VNDB','v95005'),mediaId:legacy.mediaId})
+            await runPageLookup(async title=>result(vn(title,'v95005')))
+            assert.equal(await state(referenced),'review')
+            assert.equal(await Source.countDocuments({}),0)
+            assert.equal(await GameSourceClaim.countDocuments({trackingId:legacy.trackingId}),2)
+
+            // Restore a page while it still has its original queued lookup.
+            // The exact title and developer cannot override the user's undo.
+            const chosen=await publish('Restored Hill','e')
+            const match=vn(chosen.title,'v95003')
+            const key=randomUUID()
+            await rememberGameEvidence('VNDB',[match])
+            await cache.updateOne({_id:chosen.title.toLowerCase()+':1'},{$set:{
+                result:result(match),expiresAt:new Date(Date.now()+60000)}},{upsert:true})
+            const saved=await write({trackingId:chosen.trackingId,baseRevision:chosen.trackingRevision,
+                media:{kind:'GAME',completeGamePage:true,externalRefs:[{domain:'GAME',provider:'VNDB',externalId:match.externalId}],
+                    installedMatch:{title:chosen.title,developer:match.metadata.developer,pageId:chosen.mediaId,
+                        localKey:chosen.localKey,ownerChoice:true}},patch:{}},user.desktop,key)
+            assert.equal(saved.mediaId,chosen.mediaId)
+            assert.equal(await Source.countDocuments({entityId:chosen.mediaId}),1)
+            await send(api+'/installed-game-enrichments/undo',user.desktop,
+                {receipt:key,trackingId:saved.trackingId,baseRevision:saved.trackingRevision})
+            await refused(chosen)
+            assert.equal((await Item.findById(chosen.trackingId)).rating,8)
+            assert.equal(await runPageLookup(async()=>result(match)),false)
+        })
+    } finally {
+        if (previous===undefined) delete process.env.OMNILIST_GAME_ENROLLMENT_PROVIDERS
+        else process.env.OMNILIST_GAME_ENROLLMENT_PROVIDERS=previous
     }
 })

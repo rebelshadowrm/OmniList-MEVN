@@ -127,7 +127,7 @@ router.post('/', authenticateToken, require('../../security/gameSocialIdentity')
     const mediaType = normalizeMediaType(req.body.mediaType ?? entityRef?.domain)
     const source = normalizeSource(req.body.source ?? entityRef?.provider ?? defaultSourceForMediaType(mediaType))
     const subjectId = Number(req.body.subjectId ?? entityRef?.externalId)
-    let discussion = await DiscussionModel.create({
+    let discussion = await require('../../security/gameSocialIdentity').createPost(req,DiscussionModel,{
         catalogEntityId: req.body.catalogEntityId,
         user: req.user.user._id,
         title: req.body.title,

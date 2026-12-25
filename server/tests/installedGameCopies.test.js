@@ -64,6 +64,12 @@ test('Desktop copies retain the original game, private recovery and one live pro
         const member=await create('Open Garden')
         await Collection.create({mediaIds:[member.saved.mediaId],owner:a.owner,name:'keep'})
         await review(member.link)
+        const favorite=await create('Open Garden')
+        await send('/api/library/games/'+favorite.saved.mediaId+'/favorite',b.website,{favorite:true},200,randomUUID(),'PUT')
+        await review(favorite.link)
+        const cover=await create('Open Garden')
+        await Entity.updateOne({_id:cover.saved.mediaId},{$set:{packageCover:'/api/catalog/artwork/'+'a'.repeat(64)}})
+        await review(cover.link)
         const shared=await create('Open Garden')
         await send(api+'/imports',b.desktop,{savedWorkRevision:1,existing:'skip',rows:[
             {baseRevision:0,media:{kind:'GAME',id:shared.saved.mediaId},patch:{visibility:'public'}}]})

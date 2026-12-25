@@ -10,6 +10,46 @@ ajv.addSchema(contract, 'saved-work')
 const validator = name => ajv.getSchema('saved-work#/$defs/' + name)
 const clone = name => structuredClone(examples[name])
 
+test('Desktop can amend only the same work, with no tracking or file fields', () => {
+    const validate = validator('gameImport')
+    const ref = {domain:'GAME',provider:'F95',externalId:'39401'}
+    const proof = {pageId:'c'.repeat(24),localKey:'desktop-install:'+'a'.repeat(64),title:'Sky',developer:'Studio One'}
+    const media = {kind:'GAME',externalRefs:[ref],installedMatch:proof,completeGamePage:true}
+    const row = {media,trackingId:'d'.repeat(24),baseRevision:3,patch:{}}
+    const good = (r) => validate({savedWorkRevision:1,existing:'skip',rows:[r]})
+    assert.ok(good(row),ajv.errorsText(validate.errors))
+    assert.ok(good({...row,media:{kind:'GAME',externalRefs:[ref],addF95Source:true}}))
+    assert.equal(good({...row,media:{...media,installedMatch:undefined}}),false)
+    const intake={kind:'GAME',title:'Sky',localKey:proof.localKey,allowPublicPlaceholder:true}
+    assert.ok(good({baseRevision:0,media:intake,patch:{}}))
+    for (const identity of [{id:proof.pageId},{externalRefs:[ref]}]) {
+        assert.equal(good({baseRevision:0,media:{...intake,...identity},patch:{}}),false)
+    }
+    const chosen = {...media,externalRefs:[{...ref,provider:'VNDB',externalId:'v1'}],installedMatch:{...proof,ownerChoice:true}}
+    assert.ok(good({...row,media:chosen}),ajv.errorsText(validate.errors))
+    for (const patch of [{externalRefs:[ref]}, {installedMatch:{...proof,ownerChoice:false}},
+        {installedMatch:{...proof,ownerChoice:true,projectAlias:true}}, {completeGamePage:undefined,addF95Source:true}]) {
+        assert.equal(good({...row,media:{...chosen,...patch}}),false)
+    }
+    for (const patch of [{patch:{rating:7}},{baseRevision:0},{history:[]},{trackingId:undefined}]) {
+        assert.equal(good({...row,...patch}),false)
+    }
+    for (const patch of [{externalRefs:[ref,ref]},{addF95Source:true},{title:'Replacement'},
+        {installedMatch:{...proof,path:'fixture.exe'}},{completeGamePage:undefined},{engine:'Unity'},
+        {externalRefs:[{...ref,provider:'VNDB',externalId:'v1'}]}]) {
+        assert.equal(good({...row,media:{...media,...patch}}),false)
+    }
+    const paths = require('./openapi.json').paths
+    const route = '/companion/v1/installed-game-enrichments'
+    assert.equal(paths[route].get.responses['200'].content['application/json'].schema.$ref,
+        './saved-work.schema.json#/$defs/installedPageHistory')
+    assert.equal(paths[route+'/undo'].post.requestBody.content['application/json'].schema.$ref,
+        './saved-work.schema.json#/$defs/undoInstalledPage')
+    const undo = {receipt:'12345',trackingId:row.trackingId,baseRevision:4}
+    assert.ok(validator('undoInstalledPage')(undo))
+    assert.equal(validator('undoInstalledPage')({...undo,id:'someone'}),false)
+})
+
 test('OpenAPI references the deployed saved-work definitions for readback and interests',()=>{
     const {paths}=require('./openapi.json')
     for (const [path,method,request,response] of [
@@ -68,6 +108,13 @@ test('explicit interests can be private without any claim of provider verificati
     const validate=validator('ownerGameInterests')
     const page={ownerId,next:null,rows:[row]}
     assert.ok(validate(page))
+    assert.ok(validate({...page,thread:row.externalId}))
+    assert.equal(validate({...page,thread:row.externalId,next:ownerId}),false)
+    assert.equal(validate({...page,thread:row.externalId,rows:[row,row]}),false)
+    assert.ok(validate({...page,rows:Array(250).fill(row)}))
+    assert.equal(validate({...page,rows:Array(251).fill(row)}),false)
+    assert.equal(validate({ownerId,rows:Array(101).fill(row)}),false)
+    assert.equal(validate({ownerId,thread:row.externalId,rows:[]}),false)
     Object.assign(row,{details,returnUrl:details.links[0],hasUpdate:null,freshness:'unknown',trackedOnly:false})
     assert.ok(validate(page),ajv.errorsText(validate.errors))
     assert.equal(validate({...page,rows:[{...row,privateTracking:true,tracking:{status:'playing'}}]}),false)
@@ -84,6 +131,7 @@ test('explicit interests can be private without any claim of provider verificati
 test('private reading has a separate capability, required owner readback and optional actual activity',()=>{
     const caps=clone('capabilities')
     caps.gameInterests.privateDetails=true
+    caps.gameInterests.pageSize=250
     caps.privateReading={revision:1}
     assert.ok(validator('capabilities')(caps))
     const request=validator('privateReadingRequest')

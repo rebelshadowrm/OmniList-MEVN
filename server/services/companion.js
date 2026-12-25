@@ -2,6 +2,8 @@ const mongoose = require('mongoose')
 const {createHash, randomUUID} = require('node:crypto')
 const {isDeepStrictEqual} = require('node:util')
 const Catalog = require('./companionCatalog')
+const InstalledPages = require('./installedPageEnrichment')
+const {gameEvidenceProjection,gamePagePatch,syntheticGameTitle} = require('./gamePageDetails')
 const {trackingDelta} = require('./companionDelta')
 const {queueVndb,initialLookup} = require('./gamePageLookup')
 const Enrichment = require('./readingEnrichment')
@@ -14,9 +16,9 @@ const Source = require('../models/entitySource')
 const Item = require('../models/mediaListItem')
 const Device = require('../models/companionDevice')
 const MaintainerReview = require('../models/readingMaintainerReview')
-const {Account, Change, Receipt, Collection, GameHistory, GameSourceClaim, ReadingObservation, ReadingRecovery} = require('../models/companion')
-const {materializeSource, fetchSource, enabledGameProviders, readGameEvidence} = require('./gameCatalog')
-const {gameArtwork} = require('./pageArtwork')
+const {Account, Change, Receipt, Collection, GameHistory, GameSourceClaim, ReadingObservation, ReadingRecovery, Reference} = require('../models/companion')
+const {materializeSource, fetchSource, enabledGameProviders, readGameEvidence, snapshotPatch} = require('./gameCatalog')
+const {archiveGamePreviews} = require('./pageArtwork')
 const {sourceIdentity} = require('../utils/gameInput')
 const {canonicalEntityRef} = require('../utils/entityRef')
 const {defaults} = require('../utils/listTransferFormats')
@@ -182,7 +184,8 @@ async function reconcile(context, selection, delta) {
     const previous = new Map(changes.map(change => [String(change.resourceId), change]))
     const projected = new Map()
     const ids = [...new Set(items.map(item => item.catalogEntityId ?? item.mediaIdentityId).filter(Boolean).map(String))]
-    const known = ids.length ? await Entity.find({_id: {$in: ids}, provisionalOwner: {$in: [owner, null]}, mergedInto: null}).session(session).lean() : []
+    const known = ids.length ? await Entity.find({_id: {$in: ids}, provisionalOwner: {$in: [owner, null]}, mergedInto: null})
+        .select('+workIntakeKey').session(session).lean() : []
     const identities = new Map(known.map(media => [String(media._id), media]))
     const itemMedia = new Map()
     for (const item of items) {
@@ -385,6 +388,7 @@ async function mutate(owner, key, payload, mode, apply, authorize, formatResults
         }
         const response = {results:formatResults(results)}
         await Receipt.create([{owner, key, digest, response,
+            ...(context.gameEnrichments && {gameEnrichments:context.gameEnrichments}),
             ...(context.retiredGames && {retiredGames:context.retiredGames})}], {session})
         return response
     })
@@ -426,13 +430,14 @@ async function gameDiscovery(rows) {
     let remaining = 3
     for (const row of rows) {
         if (!row.media.externalRefs?.length) continue
-        const found = await Catalog.exact(null,row.media,null,true)
-        if (found.length) continue
         const ref = row.media.externalRefs?.find(ref => enabled.has(ref.provider) && ['F95','VNDB'].includes(ref.provider))
         if (!ref || previews.has(ref.key)) continue
-        const retained = await readGameEvidence(ref.provider,ref.externalId)
+        const found = await Catalog.exact(null,row.media,null,true)
+        if (found.length) continue
+        const retained = await readGameEvidence(ref.provider,ref.externalId) ??
+            await InstalledPages.currentVndbChoice(row.installedMatch,ref)
         if (retained) {
-            previews.set(ref.key,{resolution:'identified',result:await gameArtwork(retained)})
+            previews.set(ref.key,{resolution:'identified',result:retained})
             continue
         }
         if (!row.allowPublicPlaceholder) continue
@@ -442,7 +447,7 @@ async function gameDiscovery(rows) {
         }
         remaining--
         try {
-            const result = await gameArtwork(await fetchSource(sourceIdentity(ref.provider,ref.externalId)))
+            const result = await fetchSource(sourceIdentity(ref.provider,ref.externalId))
             previews.set(ref.key,{resolution:'identified',result})
         } catch (error) {
             const prohibited = error.status === 401 || error.code === 'auth_required'
@@ -453,7 +458,7 @@ async function gameDiscovery(rows) {
             ...(Number.isFinite(error.retryAfter) && {retryAt:new Date(Date.now() + error.retryAfter * 1000).toISOString()})})
         }
     }
-    return previews
+    return archiveGamePreviews(previews)
 }
 
 function combineInstalledGames(owner,device,key,body) {
@@ -492,10 +497,47 @@ async function publishInstalledEntry(owner, row, previous, session) {
     return {entity,gameIntake,refreshIdentity:true,resolution:'incomplete'}
 }
 
-async function enrollmentIdentity(owner, row, previews, session, previous) {
-    if (row.addF95Source) {
+function reviewGameIdentity() {
+    throw new ApiError(409,'identity_review_required','Review the existing page and provider identity before linking this game.')
+}
+
+// A provider-keyed intake is different from a new import. An interrupted
+// lookup already saved a page and an owner-only claim. Require both proofs.
+// A title, arbitrary local key or another owner's claim is insufficient.
+async function fillProviderIntake({owner,session},row,page,ref,result) {
+    if (page.mergedInto || page.provisionalOwner || page.kind !== 'GAME' || page.identityRevision !== 1 ||
+        page.workState !== 'details-under-review' || page.snapshot || page.overrides?.description ||
+        page.overrides?.title && !syntheticGameTitle(page) || row.media.externalRefs.length !== 1 ||
+        ref.domain !== 'GAME' || row.media.id || row.media.kind && row.media.kind !== page.kind) reviewGameIdentity()
+    const items = await Item.find({$or:[{catalogEntityId:page._id},{mediaIdentityId:page._id}]})
+        .select('user catalogEntityId +mediaIdentityId +companion').limit(2).session(session).lean()
+    const [item] = items
+    if (items.length !== 1 || String(item.user) !== String(owner) || item.companion?.gameIntake ||
+        String(item.catalogEntityId) !== String(page._id) || String(item.mediaIdentityId) !== String(page._id) ||
+        row.trackingId && row.trackingId !== String(item._id)) reviewGameIdentity()
+    const claims = await GameSourceClaim.find({owner,$or:[{trackingId:item._id},{key:ref.key}]})
+        .limit(2).session(session).lean()
+    if (claims.length !== 1 || String(claims[0].trackingId) !== String(item._id) ||
+        claims[0].key !== ref.key || claims[0].provider !== ref.provider || claims[0].externalId !== ref.externalId ||
+        await Source.exists({entityId:page._id}).session(session) ||
+        await Reference.exists({$or:[{mediaId:page._id},{key:ref.key}]}).session(session)) reviewGameIdentity()
+    const identity = sourceIdentity(ref.provider,ref.externalId)
+    const [source] = await Source.create([{...identity,entityId:page._id,linkedBy:owner,
+        ...snapshotPatch(result,undefined,identity)}],{session})
+    const patch = gamePagePatch(page,[source],{addVn:true})
+    if (syntheticGameTitle(page)) patch.$unset = {'overrides.title':1}
+    const updated = await Entity.findOneAndUpdate({_id:page._id,mergedInto:null,provisionalOwner:null,
+        workIntakeKey:page.workIntakeKey,identityRevision:page.identityRevision},
+    {...patch,$inc:{identityRevision:1}},{new:true,runValidators:true,session}).lean()
+    if (!updated) reviewGameIdentity()
+    return {entity:updated,resolution:'identified'}
+}
+
+async function enrollmentIdentity(context, row, previews, previous) {
+    const {owner,session} = context
+    if (row.completeGamePage || row.addF95Source) {
         const [ref] = row.media.externalRefs
-        return require('./installedGameMatches').addF95Source(owner,previous,ref,previews.get(ref.key),session)
+        return InstalledPages.enrich(context,row,previous,previews.get(ref.key),key=>gameIntakeKey(owner,key))
     }
     if (previous?.value.media.provisional && row.media.id && row.patch.visibility === 'public') {
         return publishInstalledEntry(owner,row,previous,session)
@@ -512,18 +554,34 @@ async function enrollmentIdentity(owner, row, previews, session, previous) {
     const [match] = matches
     const {media} = row
     const intakeKey = gameIntakeKey(owner,media.localKey ?? (media.externalRefs ?? []).map(ref => ref.key).sort())
-    const placeholder = row.allowPublicPlaceholder && await Entity.findOne({workIntakeKey:intakeKey,mergedInto:null})
-        .select('_id').session(session).lean()
-    const placeholderId = placeholder ? String(placeholder._id) : undefined
-    if (matches.length === 1 && gameKinds.includes(match.kind ?? 'GAME')) return {entity:match,
-        resolution:match.workState === 'details-under-review' ? 'incomplete' : 'identified',placeholderId}
+    const placeholder = media.externalRefs?.length && await Entity.findOne({workIntakeKey:intakeKey})
+        .select('+workIntakeKey').session(session).lean()
+    if (matches.length === 1 && gameKinds.includes(match.kind ?? 'GAME')) {
+        if (placeholder) {
+            const original = placeholder.mergedInto ? await Catalog.byId(null,placeholder._id,session) : placeholder
+            if (String(original?._id) !== String(match._id)) reviewGameIdentity()
+        }
+        const refs = (media.externalRefs ?? []).filter(r=>['F95','VNDB'].includes(r.provider))
+        let linked = false
+        if (refs.length || match.workState === 'details-under-review') {
+            const providers = await Source.aggregate([
+                {$match:{entityId:match._id,...(refs.length && {$or:refs.map(r=>({source:r.provider,externalId:r.externalId}))})}},
+                {$project:{verified:gameEvidenceProjection().title}},
+                {$match:{verified:true}},{$limit:1},
+            ]).session(session)
+            linked = providers.length > 0
+        }
+        return {entity:match,resolution:linked || !refs.length && match.workState !== 'details-under-review'
+            ? 'identified' : 'incomplete'}
+    }
     const [ref] = media.externalRefs ?? []
     const preview = media.externalRefs?.map(ref => previews.get(ref.key)).find(value => value?.resolution === 'identified')
     const discoveredRef = media.externalRefs?.find(ref => previews.get(ref.key) === preview)
     if (matches.length === 0 && preview?.result && discoveredRef) {
+        if (placeholder) return fillProviderIntake(context,row,placeholder,discoveredRef,preview.result)
         const id = await materializeSource(sourceIdentity(discoveredRef.provider,discoveredRef.externalId), preview.result, owner,
             {session,title:media.title})
-        return {entity:await Catalog.byId(null,id,session), resolution:'identified',placeholderId}
+        return {entity:await Catalog.byId(null,id,session), resolution:'identified'}
     }
     if (!row.allowPublicPlaceholder) throw new ApiError(409,'identity_review_required','Select an existing game or explicitly save a public placeholder.')
     const desktop = media.kind === 'GAME' && installedKey.test(media.localKey ?? '') && !ref
@@ -556,8 +614,10 @@ async function saveGameSourceClaims(owner, trackingId, refs, session) {
     }})),{session})
 }
 
-async function importCanonicalGames(owner, key, {rows,existing}) {
+async function importCanonicalGames(owner, key, {rows,existing}, device) {
     if (existing !== 'skip' && rows.some(row => row.privatePage || row.completeGamePage || row.addF95Source)) invalid('installed game import mode')
+    const authorize = rows.some(row=>row.completeGamePage || row.addF95Source) ?
+        InstalledPages.authorize(owner,device) : undefined
     const previews = await Receipt.exists({owner,key}) ? new Map() : await gameDiscovery(rows)
     return mutate(owner,key,{rows,existing},'saved-work-game-import',async (context,tracking) => {
         const {session} = context
@@ -566,14 +626,14 @@ async function importCanonicalGames(owner, key, {rows,existing}) {
         for (const [index,row] of rows.entries()) {
             const previous = row.trackingId && await tracking.get(row.trackingId)
             if (row.trackingId && (!previous || previous.sequence !== row.baseRevision)) throw conflict(row.trackingId)
-            const decision = await enrollmentIdentity(owner,row,previews,session,previous)
+            const decision = await enrollmentIdentity(context,row,previews,previous)
             const media = await Catalog.serialize(decision.entity,session)
-            const attach = (row.privatePage || row.completeGamePage) && row.trackingId
+            const attach = row.privatePage && row.trackingId
             if (attach) {
                 const before = previous.value.media
                 const [ref] = row.media.externalRefs
                 if (before.kind !== 'GAME' || before.workState !== 'details-under-review' ||
-                    (row.privatePage && (!before.provisional || previous.value.visibility !== 'private')) ||
+                    (!before.provisional || previous.value.visibility !== 'private') ||
                     before.id === media.id || decision.resolution !== 'identified' ||
                     !await Source.exists({entityId:media.id,source:ref.provider,externalId:ref.externalId,
                         lastSuccessAt:{$ne:null},'metadata.title':{$type:'string',$ne:''}}).session(session)) {
@@ -581,20 +641,10 @@ async function importCanonicalGames(owner, key, {rows,existing}) {
                 }
                 const move = {$set:{mergedInto:media.id},$inc:{identityRevision:1}}
                 const source = {_id:before.id,kind:'GAME',mergedInto:null,workState:'details-under-review',identityRevision:before.revision}
-                if (before.provisional) {
-                    const moved = await Entity.updateOne({...source,provisionalOwner:owner,localKey:installedKey},move,{session})
-                    if (!moved.matchedCount) throw conflict(row.trackingId)
-                } else {
-                    // Attaching an ID only changes this user's entry. Redirect
-                    // a page the user created only while nobody else uses it.
-                    await Catalog.fenceSharedWork(before.id,session)
-                    const prior = await Item.findOne({_id:row.trackingId,user:owner}).select('+companion').session(session).lean()
-                    const proof = prior?.companion?.gameIntake
-                    if (proof && !before.externalRefs?.length &&
-                        !await Item.exists({_id:{$ne:row.trackingId},$or:[{catalogEntityId:before.id},{mediaIdentityId:before.id}]}).session(session)) {
-                        await Entity.updateOne({...source,provisionalOwner:null,workIntakeKey:proof},move,{session})
-                    }
-                }
+                // Only the separate, explicit legacy private-to-public promotion
+                // can target another work. Public enrichment never redirects.
+                const moved = await Entity.updateOne({...source,provisionalOwner:owner,localKey:installedKey},move,{session})
+                if (!moved.matchedCount) throw conflict(row.trackingId)
                 decision.placeholderId = before.id
             }
             if (seen.has(media.id)) throw new ApiError(409,'duplicate_row','The game appears twice in this batch.',{row:index})
@@ -605,31 +655,31 @@ async function importCanonicalGames(owner, key, {rows,existing}) {
             if (matches.length > 1 || row.trackingId && row.trackingId !== String(current?.resourceId)) {
                 throw new ApiError(409,'personal_reconciliation_required','Select the current owner tracking entry.',{row:index})
             }
+            // Only an explicit legacy private-to-public promotion can change
+            // the media ID here. Duplicates have a separate review transaction.
+            if (current && !attach && current.value.media.id !== media.id) {
+                throw new ApiError(409,'identity_review_required','Review the enrolled game on its original page.',{row:index})
+            }
             const skip = Boolean(current && existing === 'skip' && row.baseRevision === 0)
             let trackingId
-            if (row.addF95Source) {
+            if (decision.recovery) {
                 // Only the public provider set changed. Leave the list item,
                 // including explicit status, progress and rating, untouched.
                 trackingId = row.trackingId
             } else if (skip) {
                 trackingId = String(current.resourceId)
-                if (current.value.media.id !== media.id) {
-                    await Catalog.fenceSharedWork(current.value.media.id,session)
-                    await editTracking(context,{baseRevision:current.sequence,patch:{}},current,media)
-                }
             } else {
-                if (current && !attach && current.value.media.id !== media.id) await Catalog.fenceSharedWork(current.value.media.id,session)
                 // Desktop requests profile visibility. Private discovery saves
                 // from older clients keep their separate visibility contract.
-                const entry = row.completeGamePage ? {...row,patch:{visibility:'public'}} :
-                    current ? row : {...row,patch:{visibility:'private',...row.patch}}
+                const entry = current ? row : {...row,patch:{visibility:'private',...row.patch}}
                 trackingId = (await editTracking(context,entry,current,media,{publicTracking:!media.provisional,
                     refreshIdentity:decision.refreshIdentity,gameIntake:decision.gameIntake})).id
             }
             if (!skip) await saveGameHistory(owner,trackingId,row.history,session)
-            await saveGameSourceClaims(owner,trackingId,row.media.externalRefs,session)
+            if (!decision.recovery) await saveGameSourceClaims(owner,trackingId,row.media.externalRefs,session)
             const item = await Item.findOne({_id:trackingId,user:owner}).select(selected).session(session).lean()
             const binding = await saveTrackingBinding(context,item,decision.entity)
+            if (decision.recovery) decision.recovery.trackingRevision = binding.trackingRevision
             const events = row.history.map(event => event.eventKey)
             const outcome = {state:decision.resolution === 'identified' ? 'linked' : 'tentative',
                 resolution:decision.resolution,...(decision.reason && {reason:decision.reason}),
@@ -640,7 +690,7 @@ async function importCanonicalGames(owner, key, {rows,existing}) {
                 acceptedEventKeys:skip ? [] : events, skippedEventKeys:skip ? events : []})
         }
         return results
-    },undefined,results => results.map(({revision,...result}) => result))
+    },authorize,results => results.map(({revision,...result}) => result))
 }
 
 async function readGameHistory(owner, trackingId, after) {
@@ -659,8 +709,13 @@ async function readGameSourceClaims(owner, trackingId, after) {
     if (!work) throw missing()
     // A link-only source or private import is still a claim. Catalog membership
     // alone cannot independently confirm provider identity.
-    const confirmed = work?.provisionalOwner || !work ? [] : await Source.find({entityId:work._id,
-        lastSuccessAt:{$ne:null},'metadata.title':{$type:'string',$ne:''}}).select('source externalId').lean()
+    const conflicting = item.catalogEntityId && item.mediaIdentityId &&
+        String(item.catalogEntityId) !== String(item.mediaIdentityId)
+    const confirmed = work.provisionalOwner || conflicting ? [] : await Source.aggregate([
+        {$match:{entityId:work._id,source:{$in:['F95','VNDB']}}},
+        {$project:{source:1,externalId:1,verified:gameEvidenceProjection().title}},
+        {$match:{verified:true}},
+    ])
     const verified = new Set(confirmed.map(({source,externalId}) =>
         canonicalEntityRef({provider:source,domain:'GAME',externalId}).key))
     const rows = await GameSourceClaim.find({owner,trackingId,...(after && {_id:{$gt:after}})})
@@ -1163,9 +1218,11 @@ async function gameLinkCoverage({owner,session}) {
         status:'planning','companion.statusChosen':true}).session(session)
     const ids = await Item.distinct('catalogEntityId',{user:owner,mediaType:{$in:gameKinds},
         catalogEntityId:{$ne:null}}).session(session)
-    const rows = ids.length ? await Source.find({entityId:{$in:ids},source:{$in:['F95','VNDB']},
-        lastSuccessAt:{$ne:null},'metadata.title':{$type:'string',$regex:/\S/}})
-        .select('entityId source').session(session).lean() : []
+    const rows = ids.length ? await Source.aggregate([
+        {$match:{entityId:{$in:ids},source:{$in:['F95','VNDB']},lastSuccessAt:{$ne:null}}},
+        {$project:{entityId:1,source:1,verified:gameEvidenceProjection().title}},
+        {$match:{verified:true}},
+    ]).session(session) : []
     const lookups = ids.length ? await Entity.find({_id:{$in:ids},provisionalOwner:null,mergedInto:null,
         workState:'details-under-review','vndbLookup.state':{$exists:true}})
         .select('_id vndbLookup.state').session(session).lean() : []
@@ -1212,11 +1269,15 @@ async function accountSnapshot(context) {
     const ids = new Set([...privateIds.map(row => String(row._id)), ...tracking.map(entry => entry.value.media.id),
         ...collections.flatMap(entry => entry.value.mediaIds)])
     const media = await Entity.find({_id: {$in: [...ids]}, provisionalOwner: {$in: [owner, null]}, mergedInto: null})
-        .sort('_id').session(session).lean()
+        .select('+workIntakeKey').sort('_id').session(session).lean()
     const identities = [...(await Catalog.describeAll(media, session)).values()]
     return {format: 'omnilist-companion', version: 1, exportedAt: new Date().toISOString(),
         cursor: context.sequence, tracking, collections, identities}
 }
 
-module.exports = {combineInstalledGames,readInventory,readInventoryObservations,readReadingBinding,readReadingPage,writeReadingProgress,saveInventory,readInventoryEnrichment,changeInventoryEnrichment,listInventoryEnrichment,readExactResume,saveExactResume,saveReviewedReading,importRows,importCanonicalGames,readGameHistory,readGameSourceClaims,changeResource,sync,exportAccount,runReadingCapture,runMaintainerReadingReview,saveWebsiteTracking,saveTrackingBinding,workTracking,redirectCollections,
+function undoInstalledPage(owner,device,key,body) {
+    return InstalledPages.undo(owner,device,key,body,{mutate,saveTrackingBinding,selected})
+}
+
+module.exports = {undoInstalledPage,recentInstalledPages:InstalledPages.recent,combineInstalledGames,readInventory,readInventoryObservations,readReadingBinding,readReadingPage,writeReadingProgress,saveInventory,readInventoryEnrichment,changeInventoryEnrichment,listInventoryEnrichment,readExactResume,saveExactResume,saveReviewedReading,importRows,importCanonicalGames,readGameHistory,readGameSourceClaims,changeResource,sync,exportAccount,runReadingCapture,runMaintainerReadingReview,saveWebsiteTracking,saveTrackingBinding,workTracking,redirectCollections,
     transaction,fenceReadingDevice,accountSnapshot,listShape,editCollection,trackingValue,selected}

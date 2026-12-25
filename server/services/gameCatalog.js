@@ -12,6 +12,7 @@ const Catalog = require('./companionCatalog')
 const {enqueueRefresh} = require('./gameRefreshQueue')
 const {gameArtwork,own} = require('./pageArtwork')
 const {mergeGood} = require('./pageArchive')
+const {gamePageDetails,gamePagePatch,verifiedGameSource,syntheticGameTitle} = require('./gamePageDetails')
 
 const searchCacheSchema = new mongoose.Schema({_id: String, result: mongoose.Schema.Types.Mixed, expiresAt: Date}, {collection: 'gameSearchCache'})
 searchCacheSchema.index({expiresAt: 1}, {expireAfterSeconds: 0})
@@ -84,8 +85,23 @@ async function searchVndb(search, page = 1) {
     return data
 }
 
-function snapshotPatch(result,previous) {
+function snapshotPatch(result,previous,identity) {
     const now = new Date()
+    // Check the response before merging. An older, good thread ID must never
+    // make a mismatched or empty response look valid.
+    if (identity && (['source','externalId','url'].some(key=>result[key] != null && result[key] !== identity[key]) ||
+        !verifiedGameSource({source:identity.source,externalId:identity.externalId,url:identity.url,
+            lastSuccessAt:now,metadata:result.metadata}))) {
+        throw new GameError('The provider returned a different or incomplete game identity',502,'schema_mismatch')
+    }
+    if (identity?.source === 'F95' && previous) {
+        const same = id => {
+            try { return sourceIdentity('F95',String(id)).externalId === identity.externalId } catch { return false }
+        }
+        if (previous.threadId != null && !same(previous.threadId) || previous.threadUrl && !same(previous.threadUrl)) {
+            throw new GameError('A previous snapshot belongs to another thread. Review this source.',409,'source_conflict')
+        }
+    }
     const metadata = mergeGood(previous,result.metadata)
     if (own.test(metadata.image)) metadata.imageUnavailable=false
     return {metadata, ...(result.imageSource && {imageSource:result.imageSource}),
@@ -94,23 +110,70 @@ function snapshotPatch(result,previous) {
         lastAttemptAt: now, lastSuccessAt: now, freshUntil: new Date(+now + 6 * 60 * 60_000), error: null}
 }
 
+// A concurrent image repair must survive a text refresh. If another successful
+// refresh won the race, keep that newer snapshot instead of replaying this one.
+async function saveGameSnapshot(source,result,{session} = {}) {
+    const {_id,entityId,source:provider,externalId,url} = source
+    const identity = {_id,entityId,source:provider,externalId,url}
+    for (let attempt=0; attempt<3; attempt++) {
+        const snapshot = snapshotPatch(result,source.metadata,identity)
+        const current = await Source.findOneAndUpdate({...identity,updatedAt:source.updatedAt ?? null,
+            lastSuccessAt:source.lastSuccessAt ?? null,'metadata.image':{$eq:source.metadata?.image ?? null}},
+            {$set:snapshot},{new:true,session,runValidators:true}).lean()
+        if (current) return current
+        const latest = await Source.findOne(identity).session(session ?? null).lean()
+        if (!latest || Number(latest.lastSuccessAt ?? 0) !== Number(source.lastSuccessAt ?? 0)) return latest
+        source = latest
+    }
+    throw new GameError('Game source changed during refresh',409,'source_conflict')
+}
+
+async function refreshGamePage(entityId,{session} = {}) {
+    const active = {_id:entityId,kind:{$in:['GAME','VN','AVN',null]},provisionalOwner:null,mergedInto:null}
+    for (let attempt=0; attempt<3; attempt++) {
+        const game = await Entity.findOne(active).select('+workIntakeKey').session(session ?? null).lean()
+        if (!game) return
+        const sources = await Source.find({entityId}).session(session ?? null)
+            .select('entityId source externalId url lastSuccessAt metadata.title metadata.aliases metadata.description ' +
+                'metadata.developer metadata.threadId metadata.threadUrl').lean()
+        const patch = gamePagePatch(game,sources,{addVn:!game.identityRevision})
+        if (syntheticGameTitle(game) && sources.some(verifiedGameSource)) patch.$unset = {'overrides.title':1}
+        if (!Object.keys(patch).length) return
+        const updated = await Entity.updateOne({...active,identityRevision:game.identityRevision ?? null,
+            updatedAt:game.updatedAt ?? null},patch,{session,runValidators:true})
+        if (updated.matchedCount) return
+    }
+    throw new GameError('Game page changed during refresh',409,'source_conflict')
+}
+
 // Reserve the source first. Its stable entityId lets a retry recover a crash between
 // the two writes, without orphan entities or requiring a MongoDB replica set.
 async function materializeSource(identity, result, user, {session, title} = {}) {
     let source
+    const now = new Date()
     const insert = {...identity, entityId: new mongoose.Types.ObjectId(), linkedBy: user,
-        ...(result ? snapshotPatch(result) : {})}
+        createdAt:now,updatedAt:now,
+        ...(result ? snapshotPatch(result,undefined,identity) : {})}
     try {
-        source = await Source.findOneAndUpdate({source: identity.source, externalId: identity.externalId}, {$setOnInsert: insert}, {upsert: true, new: true, runValidators: true, session})
+        source = await Source.findOneAndUpdate({source:identity.source,externalId:identity.externalId},
+            {$setOnInsert:insert},{upsert:true,new:true,runValidators:true,session,timestamps:false})
     } catch (error) {
         if (error.code !== 11000 || session) throw error
         source = await Source.findOne({source: identity.source, externalId: identity.externalId})
     }
-    await Entity.updateOne({_id: source.entityId}, {$setOnInsert: {
-        title: source.metadata?.title || title || `${source.source} ${source.externalId}`,
-        classifications: source.source === 'VNDB' ? ['VN'] : [], adult: 'unknown', kind: 'GAME',
-        workState:source.metadata?.title ? 'identified' : 'details-under-review',
-    }}, {upsert: true, runValidators: true, session})
+    if (result && String(source.entityId) !== String(insert.entityId)) {
+        source = await saveGameSnapshot(source,result,{session})
+        if (!source) throw new GameError('Source changed during import',409,'source_conflict')
+    }
+    const details = gamePageDetails({title:verifiedGameSource(source) ? source.metadata.title :
+        title || `${source.source} ${source.externalId}`},[source],{addVn:true})
+    const saved = await Entity.updateOne({_id: source.entityId}, {$setOnInsert: {
+        createdAt:now,updatedAt:now,
+        title:details.title,titleKeys:details.titleKeys,aliases:details.aliases,
+        ...(details.developer && {developer:details.developer}),
+        classifications:details.classifications,adult:'unknown',kind:'GAME',workState:details.workState,
+    }}, {upsert:true,runValidators:true,session,timestamps:false})
+    if (saved.matchedCount) await refreshGamePage(source.entityId,{session})
     return source.entityId
 }
 
@@ -120,7 +183,7 @@ async function importGame(provider, input, user, {title} = {}) {
     const existing = await Source.findOne({source: identity.source, externalId: identity.externalId})
     if (existing) {
         await materializeSource(identity, null, user)
-        return {id:existing.entityId, resolution:existing.metadata?.title ? 'identified' : 'incomplete'}
+        return {id:existing.entityId, resolution:verifiedGameSource(existing) ? 'identified' : 'incomplete'}
     }
     // Disabled F95 can still be saved as a clearly labeled link; no invented metadata.
     let result, resolution = 'not-searched'
@@ -136,44 +199,49 @@ async function importGame(provider, input, user, {title} = {}) {
     return {id,resolution}
 }
 
-async function requireGame(id) {
-    const game = await Catalog.byId(null,objectId(id),null,new Set(),query=>query.select('+packageCover'))
+async function requireGame(id,{includeIntake = false} = {}) {
+    const game = await Catalog.byId(null,objectId(id),null,new Set(),query=>query.select(includeIntake ?
+        '+packageCover +workIntakeKey' : '+packageCover'))
     if (!game || !['GAME','VN','AVN',null].includes(game.kind ?? null)) throw new GameError('Game not found', 404, 'not_found')
+    return game
+}
+
+// Bookmarks follow approved redirects. A write needs the ID the user saw
+// when they opened the form, even if the replacement has the same title.
+async function requireCurrentGame(id) {
+    const game = await requireGame(id,{includeIntake:true})
+    if (String(game._id) !== String(id).toLowerCase()) {
+        throw new GameError('This page moved. Open the current game before saving changes.',409,'source_conflict')
+    }
     return game
 }
 
 // This selection is shared by the Website and the signed-in companion.
 // Never replace a verified page with a cover from somebody's installation.
 function pageCover(game, sources) {
-    const verified = sources.filter(row=>row.lastSuccessAt && row.metadata?.title &&
-        (row.source==='F95'||row.source==='VNDB'))
+    const verified = sources.filter(row=>verifiedGameSource(row) &&
+        (!game._id || String(row.entityId)===String(game._id)))
     for (const source of ['VNDB','F95']) {
         const record = verified.find(row=>row.source===source && own.test(row.metadata.image))
         if (record) return {source,path:record.metadata.image}
     }
-    if (!verified.length && game.workState==='details-under-review' && own.test(game.packageCover)) {
+    if (!verified.length && own.test(game.packageCover)) {
         return {source:'package',path:game.packageCover}
     }
 }
 
 function summarize(game, sources = []) {
-    const ordered = [...sources].sort((a, b) => (a.source === 'VNDB' ? -1 : 1) - (b.source === 'VNDB' ? -1 : 1))
-    const choose = field => {
-        if (game.overrides?.[field]) return {value: game.overrides[field], sourceRecordId: null, manual: true}
-        const src = ordered.find(item => item.metadata?.[field])
-        return {value: src?.metadata[field] ?? (field === 'title' ? game.title : ''), sourceRecordId: src ? String(src._id) : null}
-    }
-    const title = choose('title'), description = choose('description'), image = pageCover(game,sources)
+    const page = gamePageDetails(game,sources)
+    const image = pageCover(game,sources)
     return {id: String(game._id), catalogEntityId: String(game._id), mediaType: 'GAME', source: 'OMNILIST', entityRef: gameRef(game._id),
-        title: {english: title.value, userPreferred: title.value}, description: description.value,
+        title: {english:page.title,userPreferred:page.title}, description:page.description,
         // Covers with unknown content classification are withheld from general UI.
         coverImage: {large: game.adult === 'non-adult' ? image?.path ?? '' : ''},
-        classifications: game.classifications, adult: game.adult,
-        workState:sources.some(source => source.lastSuccessAt && source.metadata?.title) ? 'identified' : game.workState ?? 'identified',
+        classifications:page.classifications,adult:game.adult,workState:page.workState,missing:page.missing,
         ...(game.gameEngine && {engine:game.gameEngine}),
-        ...(game.developer && {developer:game.developer}),
-        ...(game.aliases?.length && {aliases:game.aliases.map(alias => alias.title).filter(Boolean)}),
-        provenance: {title, description},
+        ...(page.developer && {developer:page.developer}),
+        ...(page.aliases.length && {aliases:page.aliases.map(alias => alias?.title).filter(Boolean)}),
+        provenance:page.provenance,
         progressTotal: 100, progressUnit: 'percent', format: 'GAME', sources: sources.map(item => ({
             id: String(item._id), source: item.source, externalId: item.externalId, url: item.url, relation: item.relation,
             metadata: {...item.metadata, image: undefined}, fetchedVia: item.fetchedVia, lastSuccessAt: item.lastSuccessAt,
@@ -183,21 +251,28 @@ function summarize(game, sources = []) {
 }
 
 async function repairGameImage(source) {
-    if (!source.metadata?.image || own.test(source.metadata.image)) return
-    const locked = await Source.updateOne({_id:source._id,'metadata.image':source.metadata.image,
+    if (!source.metadata?.image || own.test(source.metadata.image) || !verifiedGameSource(source)) return
+    // A queued image repair may finish after an edit, a source reassignment,
+    // or another repair. Only the original snapshot and lease can accept it.
+    const snapshot={_id:source._id,entityId:source.entityId,source:source.source,externalId:source.externalId,
+        url:source.url,lastSuccessAt:source.lastSuccessAt,'metadata.title':source.metadata.title,
+        'metadata.image':source.metadata.image,...(source.source==='F95' && {
+            'metadata.threadId':source.externalId,'metadata.threadUrl':source.url})}
+    const lease=new Date(Date.now()+3600000)
+    const locked = await Source.updateOne({...snapshot,
         $or:[{artworkRetryAt:null},{artworkRetryAt:{$lte:new Date()}}]},
-    {$set:{artworkRetryAt:new Date(Date.now()+3600000)}})
+    {$set:{artworkRetryAt:lease}})
     if (!locked.modifiedCount) return
     const next=await gameArtwork({metadata:source.metadata})
     if (!own.test(next.metadata.image)) return
-    const updated=await Source.updateOne({_id:source._id,'metadata.image':source.metadata.image},
+    const updated=await Source.updateOne({...snapshot,artworkRetryAt:lease},
         {$set:{'metadata.image':next.metadata.image,'metadata.imageUnavailable':false,imageSource:next.imageSource},
             $unset:{artworkRetryAt:1}})
     if (updated.modifiedCount) source.metadata=next.metadata
 }
 
 async function gameDetail(id, {refresh = false} = {}) {
-    const game = await requireGame(id)
+    const game = await requireGame(id,{includeIntake:true})
     const sources = await Source.find({entityId: game._id}).lean()
     await Promise.all(sources.map(row=>repairGameImage(row).catch(()=>{})))
     if (refresh) await Promise.all(sources.map(source => enqueueRefresh(source)))
@@ -209,32 +284,58 @@ async function gameDetail(id, {refresh = false} = {}) {
     return {...summarize(game, sources), communityRating: {average: ratings[0]?.average ?? null, count: ratings[0]?.count ?? 0, scale: 10, source: 'OMNILIST'}}
 }
 
+// Serialize personal writes with a possible reviewed redirect. A standalone
+// catalogue without replica-set transactions cannot run the merge route.
+async function writeEnrolledGame(game,write) {
+    if (!game.workIntakeKey && !require('./companionReadiness').available()) {
+        const hello = await Entity.db.db.command({hello:1})
+        if (!hello.setName && hello.msg !== 'isdbgrid') return write(null)
+    }
+    let saved
+    await Entity.db.transaction(async session => {
+        const fence = await Entity.updateOne({_id:game._id,provisionalOwner:null,mergedInto:null,
+            ...(game.workIntakeKey && {workIntakeKey:game.workIntakeKey}),identityRevision:game.identityRevision ?? null},
+            {$inc:{workWriteFence:1}},{session,timestamps:false})
+        if (!fence.matchedCount) throw new GameError('This game changed. Refresh the page before saving.',409,'concurrent_change')
+        saved = await write(session)
+    })
+    return saved
+}
+
 async function attachSource(entityId, provider, input, user) {
-    await requireGame(entityId)
+    const game = await requireCurrentGame(entityId)
     const identity = sourceIdentity(provider, input)
     const existing = await Source.findOne({source: identity.source, externalId: identity.externalId})
     if (existing) {
         if (String(existing.entityId) !== String(entityId)) throw new GameError('Source already belongs to another game; a reviewed merge is required', 409, 'source_conflict')
+        await refreshGamePage(entityId)
         return existing
     }
     let source
-    try { source = await Source.create({...identity, entityId, linkedBy: user}) } catch (error) {
+    try {
+        source = await writeEnrolledGame(game,async session => {
+            const [created] = await Source.create([{...identity,entityId,linkedBy:user}],{session})
+            return created
+        })
+    } catch (error) {
         if (error.code === 11000) throw new GameError('Source was linked concurrently; reload before retrying', 409, 'source_conflict')
         throw error
     }
     await enqueueRefresh(source)
+    await refreshGamePage(entityId)
     return source
 }
 
-async function resolveGamePayload(payload) {
+async function resolveGamePayload(payload,{write = false} = {}) {
     const domain = String(payload.mediaType ?? payload.entityRef?.domain ?? '').toUpperCase()
     const provider = String(payload.source ?? payload.entityRef?.provider ?? '').toUpperCase()
     if (!['GAME', 'VN', 'AVN'].includes(domain) && provider !== 'OMNILIST') return null
     const id = payload.catalogEntityId ?? payload.entityRef?.externalId ?? payload.externalId ?? payload.sourceId ?? payload.subjectId ?? payload.mediaId ?? payload.id
-    if (provider === 'OMNILIST' || payload.catalogEntityId) return requireGame(id)
+    const resolve = write ? requireCurrentGame : requireGame
+    if (provider === 'OMNILIST' || payload.catalogEntityId) return resolve(id)
     const identity = sourceIdentity(provider, String(id ?? ''))
     const source = await Source.findOne({source: identity.source, externalId: identity.externalId})
     if (!source) throw new GameError('Import this source before using it in your library or discussions', 404, 'not_found')
-    return requireGame(source.entityId)
+    return resolve(source.entityId)
 }
-module.exports = {Entity, Source, Job, fetchSource, snapshotPatch, materializeSource, importGame, requireGame, summarize, gameDetail, enqueueRefresh, attachSource, searchVndb, cachedVndb, resolveGamePayload, enabledGameProviders, rememberGameEvidence, readGameEvidence, cachedF95Titles, pageCover, repairGameImage}
+module.exports = {Entity, Source, Job, writeEnrolledGame, fetchSource, snapshotPatch, saveGameSnapshot, refreshGamePage, materializeSource, importGame, requireGame, requireCurrentGame, summarize, gameDetail, enqueueRefresh, attachSource, searchVndb, cachedVndb, resolveGamePayload, enabledGameProviders, rememberGameEvidence, readGameEvidence, cachedF95Titles, pageCover, repairGameImage}

@@ -32,6 +32,20 @@ Express mounts the current API in `server/index.js` and serves Vite output in it
 - Profile visibility defaults to the owner's normal public setting. Honor explicit private entries and existing content gates. Notes, local paths, source observations, account data and exact resume URLs remain owner-only even when work and list row are public.
 - The public page reads permanent metadata locally, including titles, aliases, attributed creator credits, synopsis and available genres. A remote image URL is a reference; only an independently implemented archive could preserve its bytes. Descriptive snapshots have no TTL. Explicit edition enrichment, game version checks and chapter availability checks are separate. Failed checks retain previous good metadata.
 
+## Updating installed game pages
+
+The same rules apply when a connector supplies data at creation, when a later lookup fills an existing page, and when an editor supplies the missing information. A usable title and synopsis make the page complete. Source confirmation, release data and the owner's play status are independent. Filling in missing information keeps the original media and tracking IDs.
+
+If two pages already exist, an administrator can compare them and explicitly choose the page to keep. The other URL then leads to that page. Refresh the catalog ID from the existing tracking row before writing again. Conflicting sources, incompatible editions or two personal tracking rows for one owner require separate review. A similar name alone never authorizes a redirect.
+
+Check `savedWork.installedGamePages.enrichInPlace` and `undoEnrichment`. A connected Desktop can send a game import row with the original `trackingId`, its current positive `baseRevision`, an empty `patch` and one verified game reference. Use `media.completeGamePage` for an incomplete enrollment or `media.addF95Source` for a corroborated F95 reference on an existing VNDB page. An F95 completion requires `media.installedMatch` with the page ID, original opaque enrollment key, listing title and developer. A checked project alias uses a boolean. Installation paths, launcher names, credentials, history and personal edits do not belong in this request.
+
+When `reviewVndb` is available, Desktop can compare the current public game title through the Website’s VNDB search and let the owner choose one result. A selected VNDB reference uses `completeGamePage` with `installedMatch.ownerChoice` set to true and no `projectAlias`. The Website checks the original enrollment, the current public search, the verified ID, the exact primary title and the developer again. An alias, conflicting credit, missing choice, expired search or separate existing owner cannot authorize a write. The same history and undo operation covers these choices.
+
+Read back the original tracking and page IDs and the intended verified reference. A missing description leaves the page in review even when its source is confirmed. A different owner, reused source, incompatible title or manually changed identity requires review. This flow creates no redirect.
+
+Read `GET /api/companion/v1/installed-game-enrichments` with the Desktop session. Pass the optional `before` cursor from the preceding page. Request `POST /api/companion/v1/installed-game-enrichments/undo` with a fresh idempotency key, the original `receipt`, `trackingId` and current `baseRevision`. The service restores only an unchanged work and its own added source. A later user edit or additional owner prevents the undo. Re-read account state after a conflict or interrupted response.
+
 ## Reading and game request protocol
 
 Read `GET /api/companion/v1/capabilities`. The optional `savedWork` object uses the `capabilities` schema. Read `revision:1` and the capability for the workflow in use. For either revised POST include `savedWorkRevision:1`. Until advertised, use the installed contract without assuming public placeholders or revised readback.

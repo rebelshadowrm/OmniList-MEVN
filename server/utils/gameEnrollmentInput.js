@@ -18,10 +18,13 @@ function event(value) {
 
 function enrollmentRow(value) {
     const row = shape(value, ['media','trackingId','baseRevision','patch','history'], 'game enrollment row')
-    const {allowPublicPlaceholder, allowPrivatePlaceholder, completeGamePage, addF95Source, aliases, engine, ...valueMedia} = shape(row.media,
-        ['id','kind','title','aliases','developer','engine','externalRefs','localKey','allowPublicPlaceholder','allowPrivatePlaceholder','completeGamePage','addF95Source'], 'game identity')
+    const {allowPublicPlaceholder, allowPrivatePlaceholder, completeGamePage, addF95Source, installedMatch, aliases, engine, ...valueMedia} = shape(row.media,
+        ['id','kind','title','aliases','developer','engine','externalRefs','localKey','allowPublicPlaceholder','allowPrivatePlaceholder','completeGamePage','addF95Source','installedMatch'], 'game identity')
     const media = identity(valueMedia)
     if (media.kind && !gameKinds.includes(media.kind)) invalid('game media kind')
+    // A Desktop install key identifies its own intake, never a route to
+    // silently repoint that enrollment at another catalog entity.
+    if (/^desktop-install:/i.test(media.localKey ?? '') && (media.id || media.externalRefs?.length)) invalid('mixed installed game identities')
     if (media.title) media.title = publicText(media.title, 500)
     if (media.developer) media.developer = publicText(media.developer,160)
     if (engine !== undefined) {
@@ -39,6 +42,19 @@ function enrollmentRow(value) {
             media.externalRefs?.length === 1 && ref.domain === 'GAME' && ['F95','VNDB'].includes(ref.provider)
         if (allowPublicPlaceholder !== undefined || media.kind !== 'GAME' || media.id || media.aliases || media.developer ||
             !create && !promote || promote && (Object.keys(row.patch ?? {}).length || row.history !== undefined)) invalid('private game page')
+    }
+    let proof
+    if (installedMatch !== undefined) {
+        const {pageId,localKey,title,developer,projectAlias,ownerChoice} = shape(installedMatch,
+            ['pageId','localKey','title','developer','projectAlias','ownerChoice'],'installed match')
+        const selected = media.externalRefs?.[0]?.provider === 'VNDB'
+        if (selected ? ownerChoice !== true || projectAlias !== undefined : ownerChoice !== undefined) invalid('source selection')
+        if (completeGamePage !== true || typeof localKey !== 'string' || !/^desktop-install:[a-f0-9]{64}$/.test(localKey) ||
+            !selected && media.externalRefs?.[0]?.provider !== 'F95' || !title || !developer) invalid('installed match')
+        // The Desktop repeats the public provider credit, never package paths or install IDs.
+        if (projectAlias !== undefined && projectAlias !== true) invalid('project alias')
+        proof = {pageId:id(pageId,'game page'),localKey,title:publicText(title,500),developer:publicText(developer,160),
+            ...(projectAlias && {projectAlias:true}),...(selected && {ownerChoice:true})}
     }
     if (completeGamePage !== undefined || addF95Source !== undefined) {
         const ref = media.externalRefs?.[0]
@@ -72,6 +88,7 @@ function enrollmentRow(value) {
         ...(allowPrivatePlaceholder && {privatePage:true}),
         ...(completeGamePage && {completeGamePage:true}),
         ...(addF95Source && {addF95Source:true}),
+        ...(proof && {installedMatch:proof}),
         ...(row.trackingId !== undefined && {trackingId:id(row.trackingId,'tracking ID')})}
 }
 

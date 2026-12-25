@@ -2,10 +2,9 @@
 // ambiguous data leaves the normal provider search and review paths available.
 const Entity = require('../models/catalogEntity')
 const Source = require('../models/entitySource')
-const Item = require('../models/mediaListItem')
-const {shape, array, invalid, gameKinds, ApiError} = require('../utils/companionInput')
+const {shape, array, invalid, gameKinds} = require('../utils/companionInput')
 const {discoveryText, sourceIdentity} = require('../utils/gameInput')
-const {rememberGameEvidence,searchVndb,snapshotPatch} = require('./gameCatalog')
+const {rememberGameEvidence,searchVndb} = require('./gameCatalog')
 const {queueVndb,evaluate} = require('./gamePageLookup')
 
 const key = value => typeof value === 'string' ? value.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ') : ''
@@ -37,9 +36,9 @@ async function compare(ownerId, inputs, session=null) {
     const titles = [...new Set(inputs.map(g => key(g.title)))]
     // Some older provider-created entities have no titleKeys.
     const pages = await Entity.find({mergedInto:null, provisionalOwner:null,
-        kind:{$in:[...gameKinds,null]},workState:{$ne:'details-under-review'},
+        kind:{$in:[...gameKinds,null]},
         $or:[{titleKeys:{$in:titles}},{title:{$in:inputs.map(g=>g.title)}}]})
-        .select('title overrides.title developer').collation({locale:'en',strength:2})
+        .select('title overrides.title developer workState').collation({locale:'en',strength:2})
         .limit(201).maxTimeMS(2500).session(session).lean()
     const empty = () => ({revision:1,ownerId:String(ownerId),matches:inputs.map(()=>null)})
     if (!pages.length || pages.length>200) return empty()
@@ -47,9 +46,13 @@ async function compare(ownerId, inputs, session=null) {
         .select('entityId source externalId url lastSuccessAt metadata.title metadata.developer metadata.threadId metadata.threadUrl')
         .limit(801).maxTimeMS(2500).session(session).lean()
     if (sources.length>800) return empty()
+    // An incomplete page with a verified provider is still a candidate.
+    // Unidentified title-only intake rows cannot veto a verified work.
+    const sourced = new Set(sources.map(s=>String(s.entityId)))
     const matches = inputs.map(input => {
         if (generic.test(key(input.developer)) || key(input.developer).length<2 || key(input.title).length<3) return null
-        const candidates = pages.filter(p => key(p.overrides?.title || p.title) === key(input.title))
+        const candidates = pages.filter(p => key(p.overrides?.title || p.title) === key(input.title) &&
+            (p.workState !== 'details-under-review' || sourced.has(String(p._id))))
         if (candidates.length!==1) return null
         const [page] = candidates
         if (page.developer && key(page.developer)!==key(input.developer)) return null
@@ -100,36 +103,15 @@ async function read(ownerId,body) {
     return {...result,lookups}
 }
 
-// Only enrich a Desktop-created game already verified by VNDB. The client
-// supplies an ID, never its metadata. All three independent titles and
-// credits must agree and the source must still be unclaimed at commit.
-async function addF95Source(owner, previous, ref, preview, session) {
-    const review = () => { throw new ApiError(409,'identity_review_required','Review the F95 and VNDB records for this game.') }
-    const before = previous.value.media
-    const [vndb] = before.externalRefs ?? []
-    if (previous.value.visibility !== 'public' || before.kind !== 'GAME' || before.provisional ||
-        before.workState !== 'identified' || before.externalRefs?.length !== 1 || vndb.provider !== 'VNDB' ||
-        ref.provider !== 'F95' || preview?.resolution !== 'identified' || !preview.result) review()
-    const item = await Item.findOne({_id:previous.resourceId,user:owner,catalogEntityId:before.id})
-        .select('+companion').session(session).lean()
-    const proof = item?.companion?.gameIntake
-    if (!proof || await Item.exists({_id:{$ne:item._id},$or:[{catalogEntityId:before.id},{mediaIdentityId:before.id}]}).session(session)) review()
-    const filter = {_id:before.id,kind:'GAME',workIntakeKey:proof,provisionalOwner:null,mergedInto:null,
-        workState:'identified',identityRevision:before.revision,'vndbLookup.state':'verified'}
-    const page = await Entity.findOne(filter).session(session).lean()
-    if (!page || page.overrides?.title || key(page.title)!==key(before.title) ||
-        key(page.developer)!==key(before.developer) || !key(page.developer)) review()
+// Check all three identities before supplementing a VNDB page. A verified
+// title without a description still has an identity.
+async function canSupplement(owner, page, source, existing, session) {
+    if (existing.length !== 1 || existing[0].source !== 'VNDB' || source.source !== 'F95' ||
+        page.vndbLookup?.state !== 'verified' || !key(page.developer) || page.overrides?.title) return false
     const input = {title:page.title,developer:page.developer}
+    if (!reference(existing[0],input) || !reference(source,input)) return false
     const {matches:[match]} = await compare(owner,[input],session)
-    if (match?.mediaId !== before.id || match.provider !== 'VNDB' || match.externalId !== vndb.externalId) review()
-    const identity = sourceIdentity('F95',ref.externalId)
-    const source = {...identity,...snapshotPatch(preview.result),entityId:page._id,linkedBy:owner}
-    if (!reference(source,input) || await Source.exists({source:'F95',
-        $or:[{entityId:page._id},{externalId:identity.externalId}]}).session(session)) review()
-    const updated = await Entity.findOneAndUpdate(filter,{$inc:{identityRevision:1}},{new:true,session}).lean()
-    if (!updated) review()
-    await Source.create([source],{session})
-    return {entity:updated,resolution:'identified'}
+    return match?.mediaId === String(page._id) && match.provider === 'VNDB' && match.externalId === existing[0].externalId
 }
 
-module.exports = {read,addF95Source}
+module.exports = {read,canSupplement}

@@ -1,5 +1,5 @@
 const {array,invalid,shape} = require('../utils/companionInput')
-const {sourceIdentity} = require('../utils/gameInput')
+const {verifiedGameSource,gamePageDetails} = require('./gamePageDetails')
 const {Change,GameSourceClaim,Reference} = require('../models/companion')
 const {externalId} = require('./desktopInventory')
 const Source = require('../models/entitySource')
@@ -10,19 +10,13 @@ const {own} = require('./pageArtwork')
 
 // Independent of watchlist rows, import receipts, and historical sync deltas.
 // Only the exact source on a single shared work can substantiate a claim.
-function verified(source,id) {
-    const metadata = source?.metadata
-    return Boolean(source?.lastSuccessAt && metadata?.title?.trim() && metadata.threadId === id &&
-        source.url === sourceIdentity('F95',id).url && metadata.threadUrl === source.url)
-}
-
 async function read(ownerId,body,{desktop=false}={}) {
     const {threads} = shape(body,['threads'],'cleanup query')
     const requested = array(threads,100,externalId,'F95 threads')
     if (!requested.length || new Set(requested).size !== requested.length) invalid('distinct F95 threads')
     const filter = {domain:'GAME',provider:'F95',externalId:{$in:requested}}
     const [sources,claims,refs] = await Promise.all([
-        Source.find({source:'F95',externalId:filter.externalId}).select('entityId externalId url lastSuccessAt metadata').lean(),
+        Source.find({source:'F95',externalId:filter.externalId}).select('entityId source externalId url lastSuccessAt metadata').lean(),
         GameSourceClaim.find({owner:ownerId,...filter}).select('trackingId externalId').lean(),
         Reference.find({owner:{$in:[null,ownerId]},...filter}).select('mediaId externalId').lean(),
     ])
@@ -44,13 +38,15 @@ async function read(ownerId,body,{desktop=false}={}) {
         const claimed = claims.filter(row => row.externalId === thread)
         const targets = new Set(linked.map(row => String(row.mediaId)))
         if (source) targets.add(String(source.entityId))
-        const matches = items.filter(item => targets.has(String(item.catalogEntityId ?? item.mediaIdentityId)) ||
+        const matches = items.filter(item => targets.has(String(item.catalogEntityId)) ||
+            targets.has(String(item.mediaIdentityId)) ||
             claimed.some(row => String(row.trackingId) === String(item._id)))
         if (targets.size > 1 || matches.length > 1) return {thread,state:'ambiguous'}
         const [item] = matches
         const work = source && works.find(row => String(row._id) === String(source.entityId))
         if (!source && !item && !targets.size && !claimed.length) return {thread,state:'missing'}
-        if (!work || !verified(source,thread) || work.workState === 'details-under-review' ||
+        if (!work || !verifiedGameSource(source) || work.workState === 'details-under-review' ||
+            claimed.some(row => String(row.trackingId)!==String(item?._id)) ||
             item && (String(item.catalogEntityId ?? item.mediaIdentityId) !== String(work._id) ||
                 item.catalogEntityId && item.mediaIdentityId && String(item.catalogEntityId) !== String(item.mediaIdentityId))) {
             return {thread,state:'unverified'}
@@ -58,8 +54,10 @@ async function read(ownerId,body,{desktop=false}={}) {
         const mediaId = String(work._id)
         const meta = source.metadata
         const missing = []
-        if (!meta.currentVersion?.trim()) missing.push('version')
-        if (!meta.description?.trim()) missing.push('description')
+        if (typeof meta.currentVersion!=='string' || !meta.currentVersion.trim()) missing.push('version')
+        // A manual page summary cannot substitute for this exact thread's
+        // archived details when Browser decides whether a tab can be closed.
+        if (!gamePageDetails({_id:work._id},[source]).description) missing.push('description')
         if (meta.imageUnavailable || meta.image && (!own.test(meta.image) || !images.has(meta.image.split('/').at(-1)))) missing.push('artwork')
         const page = {thread,mediaId,verification:'verified',pageReady:!missing.length,missing,version:meta.currentVersion,
             ...(meta.developer && {creator:meta.developer}),

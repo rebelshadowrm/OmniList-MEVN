@@ -40,10 +40,10 @@ function mergeDetails(previous={},next={}) {
     return out
 }
 const fields='title threadId entityId state decision rejectedEntities revision createdAt installation personal +card'
-async function readCards(owner,session,{after,thread}={}) {
+async function readCards(owner,session,{after,thread,limit=50}={}) {
     const filter={user:owner,provider:'F95',kind:'discovered',threadId:thread??{$exists:true}}
     const rows=await Observation.find({...filter,...(after&&{_id:{$gt:after}})}).select(fields)
-        .sort('_id').limit(51).session(session).lean()
+        .sort('_id').limit(limit+1).session(session).lean()
     // Standalone game cards are ordered together with browser captures. Resolve
     // the owner and source in MongoDB, without downloading the entire game list
     // for each page. A captured thread always wins, even on an earlier page.
@@ -85,8 +85,18 @@ async function readCards(owner,session,{after,thread}={}) {
         }
         rows.sort((a,b)=>String(a._id).localeCompare(String(b._id)))
     }
-    const page=rows.slice(0,50)
-    return {ownerId:String(owner),rows:await project(owner,page,session),next:rows.length>50?String(page.at(-1)._id):null}
+    const cards=await project(owner,rows.slice(0,limit),session)
+    // Leave room for the envelope and escaping under Desktop's 2 MiB cap.
+    // A byte-limited short page still has a cursor, even if this was the
+    // last database batch. Resume after the last card actually returned.
+    let bytes=0,count=0
+    for(const card of cards){
+        const size=Buffer.byteLength(JSON.stringify(card))+1
+        if(count&&bytes+size>1536*1024)break
+        bytes+=size
+        count++
+    }
+    return {ownerId:String(owner),rows:cards.slice(0,count),next:rows.length>count?cards[count-1].id:null}
 }
 function releases(record,source,item) {
     const inventory=record.card?.inventory

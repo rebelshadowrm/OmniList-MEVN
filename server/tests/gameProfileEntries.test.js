@@ -29,7 +29,7 @@ test('a verified F95 source supplements the same Desktop VNDB page without editi
         const title='Harbor: Summer',developer='Example Works'
         const installed=(await write(game('c',title))).results[0].outcome.saved
         const vndb=sourceIdentity('VNDB','v9010')
-        await Source.create({...vndb,entityId:installed.mediaId,lastSuccessAt:new Date(),metadata:{title,developer}})
+        await Source.create({...vndb,entityId:installed.mediaId,lastSuccessAt:new Date(),metadata:{title,developer,description:'A summer at the coast.'}})
         await Entity.updateOne({_id:installed.mediaId},{$set:{workState:'identified',vndbLookup:{state:'verified'}},
             $unset:{'overrides.title':1},$inc:{identityRevision:1}})
         const current=async()=> (await send(api+'/sync',a.desktop)).changes.find(c=>c.id===installed.trackingId)
@@ -168,7 +168,7 @@ test('a corrected Desktop game is a normal catalog and profile entry, with priva
     })
 })
 
-test('only a verified source can resolve a flagged page and another person’s tracking is never moved',async()=>{
+test('an already-owned source requires review and neither person’s tracking is moved',async()=>{
     await withSite(async({account,send})=>{
         const a=await account('game-creator'),b=await account('game-other')
         const write=(token,row,status=200)=>send(api+'/imports',token,body(row),status)
@@ -189,13 +189,13 @@ test('only a verified source can resolve a flagged page and another person’s t
         await write(b.desktop,attach,409)
         await write(a.desktop,{...attach,patch:{status:'dropped'}},400)
         const another=(await write(b.desktop,{baseRevision:0,media:{id:before.mediaId,kind:'GAME'},patch:{visibility:'public'}})).results[0].outcome.saved
-        const result=(await write(a.desktop,attach)).results[0].outcome.saved
-        assert.equal(result.trackingId,before.trackingId)
-        assert.equal(result.tracking.status,'playing')
-        assert.equal(result.tracking.visibility,'public')
-        assert.equal(result.tracking.rating,9)
-        assert.equal(result.tracking.notes,'owner notes')
-        assert.equal(result.mediaId,entity.id)
+        await write(a.desktop,attach,409)
+        const original=await send('/api/library/games/'+before.mediaId,a.website)
+        assert.equal(original._id,before.trackingId)
+        assert.equal(original.status,'playing')
+        assert.equal(original.rating,9)
+        assert.equal(original.notes,'owner notes')
+        assert.equal(await send('/api/library/games/'+entity.id,a.website),null)
         assert.equal((await send('/api/library/games/'+before.mediaId,b.website))._id,another.trackingId)
         assert.equal((await send('/api/catalog/games/'+before.mediaId,null)).id,before.mediaId)
     })
