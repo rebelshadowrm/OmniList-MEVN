@@ -109,17 +109,36 @@ async function websiteSnapshot(ref,{full=false,refresh=false}={}) {
 
 // Both a connector ID and an OmniList ID resolve to this same public projection.
 async function loadSnapshot(media,work,ref,{full=false,refresh=false}={}) {
-    const base = projectSnapshot(media,work,ref)
-    if (!ref) return applyOverrides(media, base)
-    let page = await Page.findById(ref.key).lean()
-    if (refresh || full && !page?.savedAt && (!page?.nextAttempt || +page.nextAttempt<=Date.now())) {
-        try { page=await pages.repair(ref,base.workId,{refresh,base}) }
-        catch {
-            if (!page?.savedAt) await pages.queue(ref,base.workId).catch(()=>{})
-            if (refresh) throw new ApiError(503,'refresh_unavailable','Refresh unavailable. The last saved page is still available.')
-        }
+    const archived = await Page.find({mediaId:work.id}).sort({savedAt:-1}).lean()
+    const saved = savedProjection(media,work,ref,archived)
+    if (!ref || !refresh && (!full || saved.archive)) return saved
+    const page = archived.find(row=>row._id===ref.key)
+    if (!refresh && page?.nextAttempt>Date.now()) return saved
+    try {
+        const updated = await pages.repair(ref,work.id,{refresh,base:saved})
+        return savedProjection(media,work,ref,[updated])
+    } catch {
+        if (!page?.savedAt) await pages.queue(ref,work.id).catch(()=>{})
+        if (refresh) throw new ApiError(503,'refresh_unavailable','Refresh unavailable. The last saved page is still available.')
+        return saved
     }
-    return applyOverrides(media,pages.project(base,page))
+}
+
+// The canonical URL can use AniList while another verified source already has
+// the artwork and synopsis. Keep that attribution separate from the route ID.
+function savedProjection(media,work,ref,archived) {
+    const base = projectSnapshot(media,work,ref)
+    const keys = new Set((work.externalRefs??[]).map(row=>canonicalEntityRef(row).key))
+    const candidates = archived.filter(row=>row?.detail && String(row.mediaId)===work.id)
+    const page = candidates.find(row=>row._id===ref?.key) ??
+        candidates.find(row=>keys.has(row._id) && row.reference?.key===row._id)
+    if (!page) return applyOverrides(media,base)
+    const detail = pages.project({...base,entityRef:page.reference},page)
+    if (page._id!==ref?.key) {
+        Object.assign(detail,{id:base.id,source:base.source,mediaType:base.mediaType,entityRef:base.entityRef,
+            linkedSources:[page.reference,base.entityRef]})
+    }
+    return applyOverrides(media,detail)
 }
 
 function applyOverrides(media,detail) {
@@ -190,11 +209,9 @@ async function searchWebsiteSnapshots(domain,term,options={}) {
         const media=docs.find(row=>String(row._id)===String(_id))
         return [{work,media,ref:detailReference(work)}]
     })
-    const archived=await Page.find({_id:{$in:results.flatMap(({ref})=>ref?[ref.key]:[])}}).lean()
+    const archived=await Page.find({mediaId:{$in:docs.map(row=>row._id)},savedAt:{$ne:null}}).sort({savedAt:-1}).lean()
     return results.map(({work,media,ref})=>{
-        const base=projectSnapshot(media,work,ref)
-        const page=archived.find(row=>row._id===ref?.key)
-        const detail=applyOverrides(media,pages.project(base,page))
+        const detail=savedProjection(media,work,ref,archived)
         // Other providers' numbers must never be routed or saved as AniList IDs.
         if (ref?.provider!==supported[domain]) detail.id=work.id
         return detail

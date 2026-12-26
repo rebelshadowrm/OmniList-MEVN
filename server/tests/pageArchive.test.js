@@ -196,3 +196,24 @@ test('attributed titles from earlier imports are searchable offline before their
         assert.deepEqual(await send('/api/catalog/manga/search?search=archived&genre=Drama'),[page])
         assert.equal(await Page.countDocuments(),1)
     }))
+
+test('a saved alternate source fills the normal manga page offline without changing its URL or tracking identity',()=>withSite(
+    async ({restart,send,calls})=>{
+        const media=await Entity.create({kind:'MANHWA',title:'Saved comic'})
+        const ref=(provider,externalId)=>({provider,externalId,domain:'MANGA',key:provider+':MANGA:'+externalId})
+        const primary=ref('ANILIST','901'), other=ref('KITSU','902')
+        await Reference.create([primary,other].map(row=>({...row,owner:null,mediaId:media._id})))
+        await Page.create({_id:other.key,mediaId:media._id,reference:other,savedAt:new Date(),
+            detail:{id:'902',source:'KITSU',title:{english:'Saved comic'},description:'Archived synopsis',chapters:25}})
+        await restart('',false,undefined,'blocked')
+        const before=calls.length
+        const result=await send('/api/catalog/manga/901?detail=full')
+        assert.equal(result.id,'901')
+        assert.equal(result.workId,media.id)
+        assert.equal(result.entityRef.key,primary.key)
+        assert.equal(result.archive.provider,'KITSU')
+        assert.equal(result.description,'Archived synopsis')
+        assert.deepEqual(await send('/api/catalog/manga/'+media.id),result)
+        assert.deepEqual(await send('/api/catalog/manga/search?search=Saved%20comic'),[result])
+        assert.equal(calls.length,before)
+    }))
