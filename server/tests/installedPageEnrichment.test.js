@@ -27,6 +27,28 @@ const cache = (id,title,patch={}) => rememberGameEvidence('F95',[{externalId:id,
 const read = item => Item.findById(item.trackingId).select('+notes +installedVersion +savedVersion +companion +mediaIdentityId').lean()
 const result = value => value.results[0].outcome.saved
 
+test('a confirmed VNDB ID can identify a launcher only with fresh matching provider credit',async()=>{
+    await withSite(async({account,send,restart})=>{
+        await restart(undefined,false,undefined,undefined,true)
+        const a=await account('picked-vndb-id')
+        const write=(row,status=200)=>send(api+'/imports',a.desktop,body(row),status,randomUUID())
+        const page=result(await write(create('a','Launcher_03')))
+        const id='v50708',title='Ocean Walk'
+        const proof={...credit(page,'a',title),ownerChoice:true,selectedVndb:id}
+        const pick=extra=>attach(page,id,{...proof,...extra},'VNDB')
+        await write(pick(),409)
+        await rememberGameEvidence('VNDB',[{...sourceIdentity('VNDB',id),
+            metadata:{title,developer:'Ocean Works',description:'A story at sea.'}}])
+        await write(pick({selectedVndb:'v50709'}),400)
+        await write(pick({selectedVndb:undefined}),409)
+        await write(pick({developer:'Other'}),409)
+        const saved=result(await write(pick()))
+        assert.equal(saved.mediaId,page.mediaId)
+        assert.equal(saved.trackingId,page.trackingId)
+        assert.equal(saved.workState,'identified')
+    })
+})
+
 test('a reviewed F95 listing fills an enrolled placeholder even with an internal launcher name',async()=>{
     await withSite(async({account,send,restart})=>{
         await restart(undefined,false,'http://127.0.0.1:1')
