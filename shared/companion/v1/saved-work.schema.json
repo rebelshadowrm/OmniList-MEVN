@@ -554,7 +554,7 @@
           "properties":{"revision":{"const":1},"profileEntries":{"type":"boolean"},"catalogMatches":{"type":"boolean"},
             "combineCopies":{"type":"boolean"},"lookupBeforeCreate":{"type":"boolean"},
             "addF95Source":{"type":"boolean"},"enrichInPlace":{"type":"boolean"},"undoEnrichment":{"type":"boolean"},"reconcileF95":{"type":"boolean"},
-            "reviewVndb":{"type":"boolean"}},
+            "reviewVndb":{"type":"boolean"},"reviewF95":{"type":"boolean"}},
           "required":["revision"]
         },
         "desktopInventory": {"type":"object","properties":{"revision":{"const":1}},"required":["revision"]},
@@ -1031,9 +1031,10 @@
         "title":{"type":"string","minLength":1,"maxLength":500},
         "developer":{"type":"string","maxLength":160},
         "projectAlias":{"const":true},
-        "ownerChoice":{"const":true}
+        "ownerChoice":{"const":true},
+        "selectedThread":{"type":"string","pattern":"^[1-9][0-9]{0,14}$"}
       },
-      "not":{"required":["projectAlias","ownerChoice"]}
+      "not":{"anyOf":[{"required":["projectAlias","ownerChoice"]},{"required":["projectAlias","selectedThread"]},{"required":["ownerChoice","selectedThread"]}]}
     },
     "canonicalGamePage": {
       "type":"object","additionalProperties":false,"required":["mediaId"],
@@ -1165,7 +1166,8 @@
             {
               "if":{"required":["canonicalPage"]},
               "then":{"required":["completeGamePage","installedMatch","externalRefs"],
-                "properties":{"externalRefs":{"type":"array","items":{"type":"object","properties":{"provider":{"const":"F95"}}}}}}
+                "properties":{"installedMatch":{"type":"object","not":{"required":["selectedThread"]}},
+                  "externalRefs":{"type":"array","items":{"type":"object","properties":{"provider":{"const":"F95"}}}}}}
             },
             {
               "if":{"anyOf":[{"required":["installedMatch"]},{"required":["addF95Source"]}]},

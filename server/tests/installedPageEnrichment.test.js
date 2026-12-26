@@ -27,6 +27,35 @@ const cache = (id,title,patch={}) => rememberGameEvidence('F95',[{externalId:id,
 const read = item => Item.findById(item.trackingId).select('+notes +installedVersion +savedVersion +companion +mediaIdentityId').lean()
 const result = value => value.results[0].outcome.saved
 
+test('a reviewed F95 listing fills an enrolled placeholder even with an internal launcher name',async()=>{
+    await withSite(async({account,send,restart})=>{
+        await restart(undefined,false,'http://127.0.0.1:1')
+        const a=await account('picked-thread')
+        const write=(row,status=200,key=randomUUID())=>send(api+'/imports',a.desktop,body(row),status,key)
+        const page=result(await write(create('a','Project_02-Week1')))
+        const id='91940', title='Ocean Walk'
+        await cache(id,title)
+        const proof=credit(page,'a',title)
+        const pick=extra=>attach(page,id,{...proof,selectedThread:id,...extra})
+        await write(attach(page,id,proof),409)
+        await write(pick({selectedThread:'91941'}),400)
+        await write(pick({projectAlias:true}),400)
+        await write(pick({localKey:localKey('b')}),409)
+        await write(pick({developer:'Unrelated Studio'}),409)
+        await write(pick({title:'Ocean Walk 2'}),409)
+        await send(api+'/imports',a.browser,body(pick()),403,randomUUID())
+        const receipt=randomUUID()
+        const updated=result(await write(pick(),200,receipt))
+        assert.equal(updated.mediaId,page.mediaId)
+        assert.equal(updated.trackingId,page.trackingId)
+        assert.equal(updated.workState,'identified')
+        assert.equal(updated.tracking.rating,8)
+        const undo=await send(history+'/undo',a.desktop,{receipt,...target(updated)},200,randomUUID())
+        assert.equal(undo.results[0].saved.mediaId,page.mediaId)
+        assert.equal(await Source.countDocuments({entityId:page.mediaId}),0)
+    })
+})
+
 test('a public placeholder retry cannot reassign a Desktop page by combining intake and another identity',async()=>{
     await withSite(async({account,send,restart})=>{
         await restart(undefined,false,'http://127.0.0.1:1')

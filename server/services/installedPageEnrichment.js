@@ -161,6 +161,13 @@ function corroborated(page,metadata,proof,intake,provider) {
     // translated titles. Its enrollment token and public credit must both match.
     if (proof.pageId !== String(page._id) || intake(proof.localKey) !== page.workIntakeKey ||
         primary !== key(proof.title) || !credit(proof.developer) || credit(proof.developer) !== credit(metadata.developer)) return false
+    // The owner selected this exact credited listing on the enrolled installation.
+    // Its original name can be a launcher, a localized title or an earlier release.
+    if (proof.selectedThread !== undefined) {
+        return provider === 'F95' && proof.selectedThread === metadata.threadId &&
+            text(proof.title) === text(metadata.title) && text(proof.developer) === text(metadata.developer) &&
+            !['unknown','uncredited','anonymous','defaultcompany'].includes(credit(metadata.developer))
+    }
     if (unityProject(page,metadata,proof,provider) || namedProject(page,metadata,proof,provider)) return true
     if (page.developer && !creditedCode && credit(page.developer) !== credit(metadata.developer)) return false
     if (key(page.title) === primary) return true

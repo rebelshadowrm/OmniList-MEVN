@@ -55,16 +55,18 @@ function enrollmentRow(value) {
     }
     let proof
     if (installedMatch !== undefined) {
-        const {pageId,localKey,title,developer,projectAlias,ownerChoice} = shape(installedMatch,
-            ['pageId','localKey','title','developer','projectAlias','ownerChoice'],'installed match')
+        const {pageId,localKey,title,developer,projectAlias,ownerChoice,selectedThread} = shape(installedMatch,
+            ['pageId','localKey','title','developer','projectAlias','ownerChoice','selectedThread'],'installed match')
         const selected = media.externalRefs?.[0]?.provider === 'VNDB'
+        if (selectedThread !== undefined && (selected || canonical || projectAlias !== undefined ||
+            typeof selectedThread !== 'string' || selectedThread !== media.externalRefs?.[0]?.externalId)) invalid('selected F95 thread')
         if (selected ? ownerChoice !== true || projectAlias !== undefined : ownerChoice !== undefined) invalid('source selection')
         if (completeGamePage !== true || typeof localKey !== 'string' || !/^desktop-install:[a-f0-9]{64}$/.test(localKey) ||
             !selected && media.externalRefs?.[0]?.provider !== 'F95' || !title || !developer && !canonical) invalid('installed match')
         // The Desktop repeats the public provider credit, never package paths or install IDs.
         if (projectAlias !== undefined && projectAlias !== true) invalid('project alias')
         proof = {pageId:id(pageId,'game page'),localKey,title:publicText(title,500),developer:developer ? publicText(developer,160) : "",
-            ...(projectAlias && {projectAlias:true}),...(selected && {ownerChoice:true})}
+            ...(projectAlias && {projectAlias:true}),...(selected && {ownerChoice:true}),...(selectedThread && {selectedThread})}
     }
     if (completeGamePage !== undefined || addF95Source !== undefined) {
         const ref = media.externalRefs?.[0]
