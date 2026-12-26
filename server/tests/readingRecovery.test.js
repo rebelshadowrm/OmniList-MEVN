@@ -14,6 +14,91 @@ const waitUntil = async retryAt => {
     await delay(Math.max(0,Date.parse(retryAt)-Date.now()+5))
 }
 
+test('numbered imports acknowledge immediately, return later batches during a stalled search and resolve tickets independently', () =>
+    withSite(async ({send,account,calls}) => {
+        const {browser,owner}=await account('pipeline')
+        const peer=(await account('other')).browser
+        const importId=require('node:crypto').randomUUID()
+        const request=(batchNumber,...captures)=>({importId,batchNumber,totalBatches:2,totalEntries:4,
+            savedWorkRevision:1,queueProviders:true,captures})
+        const seed=capture('Synthetic Direct 912',90)
+        const prior=await send(batches,browser,input(seed),202)
+        const mediaId=(await send(batches+'/'+prior.batchId+'/process',browser,{})).outcomes[0].mediaId
+        const path=batches+'/imports/'+importId
+        const first=request(1,capture('Synthetic Slow Search',1))
+        const key=require('node:crypto').randomUUID()
+        const a=await send(batches,browser,first,202,key)
+        assert.equal(a.acceptedThrough,1)
+        assert.equal(a.outcomes,undefined)
+        assert.deepEqual(await send(batches,browser,first,202,key),a)
+        await send(batches,browser,{...first,totalEntries:5},409,key)
+        await send(path,peer,undefined,404)
+        const wait=async fn=>{
+            for(let n=0;n<150;n++) {
+                const value=await fn()
+                if(value) return value
+                await delay(150)
+            }
+            assert.fail('missing result')
+        }
+        await wait(()=>calls.some(c=>c.title==='Synthetic Slow Search'))
+        const b=await send(batches,browser,request(2,capture(seed.title,2),capture('Synthetic Tie 919',3),capture('Synthetic Tie 920',4)),202)
+        const result=await wait(async()=>{
+            const {batches:parts}=await send(path,browser)
+            if(parts[1].entries[0].mediaId) return parts
+        })
+        assert.equal(result[0].entries[0].state,'deferred')
+        assert.equal(result[1].entries[0].mediaId,mediaId)
+        const batch=await wait(async()=>{
+            const receipt=await send(batches+'/'+b.batchId,browser)
+            if(!receipt.remaining) return receipt
+        })
+        const cards=(await send(batches+'/library?decisions=1',browser)).rows
+        assert.equal(cards.length,2)
+        for(const [index,choice] of batch.outcomes.slice(1).entries()){
+            assert.equal(choice.ticket,true)
+            assert.equal(choice.trackingId,undefined)
+            const body={sourceKey:choice.sourceKey,choiceId:index?'new-page':choice.choices[0].choiceId,
+                baseEvidenceRevision:choice.evidenceRevision}
+            const review=batches+'/'+b.batchId+'/review'
+            await send(review,peer,body,404)
+            const saved=await send(review,browser,body)
+            assert.equal(saved.saved.tracking.resumeChapter,'35')
+            assert.equal(saved.saved.tracking.status,'reading')
+            assert.equal(saved.state,index?'tentative':'linked')
+            assert.equal((await send(review,browser,body)).mediaId,saved.mediaId)
+        }
+        assert.equal((await send(batches+'/library?decisions=1',browser)).rows.length,0)
+        assert.equal((await send(path,browser)).batches[1].entries[2].selectedChoice,'new-page')
+        assert.equal(await Item.countDocuments({user:owner}),4)
+    }))
+
+test('an import keeps the same media ID through zero, first chapter and later progress',()=>withSite(async({send,account})=>{
+    const {browser,owner}=await account('progression')
+    let mediaId
+    for (const chapter of ['0','1','3','2']) {
+        const captureRow=capture('Synthetic Direct 451',45)
+        const resumeUrl='https://mangak.io/synthetic-harbor/chapter-'+chapter
+        captureRow.source={resumeUrl,series:'synthetic-harbor',observations:[
+            {resumeUrl,resumeChapter:chapter,observedAt:'2026-12-06T12:00:00.000Z'}]}
+        captureRow.progress={resumeChapter:chapter}
+        const ack=await send(batches,browser,{importId:require('node:crypto').randomUUID(),savedWorkRevision:1,
+            batchNumber:1,totalBatches:1,totalEntries:1,queueProviders:true,captures:[captureRow]},202)
+        let outcome
+        for(let n=0;n<75;n++){
+            const result=await send(batches+'/'+ack.batchId,browser)
+            if(!result.remaining){outcome=result.outcomes[0];break}
+            await delay(150)
+        }
+        assert.equal(outcome?.associated,true)
+        assert.equal(outcome.saved.tracking.status,chapter==='0'?'planning':'reading')
+        assert.equal(outcome.saved.tracking.resumeChapter,chapter==='2'?'3':chapter)
+        mediaId??=outcome.mediaId
+        assert.equal(outcome.mediaId,mediaId)
+    }
+    assert.equal(await Item.countDocuments({user:owner}),1)
+}))
+
 test('background intake returns local IDs and conflicts before connector retries and survives a restart', () =>
     withSite(async ({send,account,restart}) => {
         const {browser} = await account('background')

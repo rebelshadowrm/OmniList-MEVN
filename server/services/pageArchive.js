@@ -117,7 +117,7 @@ async function persist(ref,mediaId,{detail,refresh=false,artOnly=false,base}={})
     const retry = artwork.some(image=>!image.path)
     const attempts = retry ? (before?.attempts??0)+1 : 0
     const patch = {mediaId,domain:ref.domain,reference:ref,detail:merged,artwork,attempts,
-        savedAt:artOnly?before.savedAt:new Date(),nextAttempt:retry && attempts<6?new Date(Date.now()+60000*attempts):null}
+        enrich:false,savedAt:artOnly?before.savedAt:new Date(),nextAttempt:retry && attempts<6?new Date(Date.now()+60000*attempts):null}
     // An intervening refresh wins. Never replace newer fields with a stale result.
     const result = await Page.findOneAndUpdate({_id:ref.key,revision:before?.revision??0},
         {$set:patch,$inc:{revision:1},$unset:{leaseUntil:1,lease:1}},
@@ -151,8 +151,14 @@ async function repairNext() {
             await Page.updateOne({_id:job._id,lease},{$set:{nextAttempt:null},$unset:{lease:1,leaseUntil:1}})
             return true
         }
-        await repair(job.reference,job.mediaId,{artOnly:Boolean(job.savedAt),base:exact[0].snapshot})
+        await repair(job.reference,job.mediaId,{refresh:job.enrich,artOnly:!job.enrich&&Boolean(job.savedAt),base:exact[0].snapshot})
     } catch (error) {
+        // A failed detail lookup must not strand artwork already in the snapshot.
+        if (job.enrich && job.detail && job.attempts>=2) {
+            await Page.updateOne({_id:job._id,lease},{$set:{enrich:false,attempts:0,nextAttempt:new Date()},
+                $unset:{lease:1,leaseUntil:1}})
+            return true
+        }
         const attempts = job.attempts+(error.code==='rate_limited'?0:1)
         const delay = Math.max(error.retryAfter??0,Math.min(3600,15*2**attempts))
         await Page.updateOne({_id:job._id,lease},{$set:{attempts,nextAttempt:attempts<6?new Date(Date.now()+delay*1000):null},

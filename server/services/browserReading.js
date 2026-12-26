@@ -152,12 +152,24 @@ async function browserDecisions(owner, after) {
     const matches = await ReadingRecovery.find({owner,resolution:'ambiguous',reviewBatchId:{$ne:null},
         ...(after && {sourceKey:{$gt:after}})}).sort('sourceKey').limit(pageSize+1)
         .select('sourceKey trackingId mediaId reviewBatchId capture.origin capture.resumeUrl').lean()
-    const page = matches.slice(0,pageSize)
+    // New ingestion conflicts live solely on their batch until a selection.
+    const tickets=await Batch.aggregate([
+        {$match:{owner:new Types.ObjectId(owner),'rows.outcome.ticket':true}},
+        {$unwind:'$rows'},
+        {$match:{'rows.outcome.ticket':true,...(after&&{'rows.capture.sourceKey':{$gt:after}})}},
+        {$sort:{_id:1}},
+        {$group:{_id:'$rows.capture.sourceKey',reviewBatchId:{$first:'$_id'}}},
+        {$sort:{_id:1}},{$limit:pageSize+1}
+    ])
+    const combined=new Map(matches.map(row=>[row.sourceKey,row]))
+    for (const ticket of tickets) if (!combined.has(ticket._id))
+        combined.set(ticket._id,{sourceKey:ticket._id,reviewBatchId:ticket.reviewBatchId})
+    const page = [...combined.values()].sort((a,b)=>a.sourceKey.localeCompare(b.sourceKey)).slice(0,pageSize)
     const rows = []
     let unavailable = 0
     if (!page.length) return {ownerId:owner,rows,next:null}
     const keys = page.map(row=>row.sourceKey), batches = page.map(row=>row.reviewBatchId)
-    const ids = page.map(row=>row.trackingId)
+    const ids = page.map(row=>row.trackingId).filter(Boolean)
     const [active,tracking,items,candidates] = await Promise.all([
         Batch.aggregate([
             {$match:{owner:new Types.ObjectId(owner),savedWorkRevision:1,_id:{$in:batches}}},
@@ -181,7 +193,13 @@ async function browserDecisions(owner, after) {
     for (const source of page) {
         const key = source.sourceKey, trackingId = String(source.trackingId), batchId = String(source.reviewBatchId)
         const record = byKey.get(batchId+'|'+key), outcome = record?.outcome
-        if (record && catalogUrl(record.capture.source?.resumeUrl) || !sourceForWork(source,outcome?.mediaId)) continue
+        if (outcome?.ticket) {
+            const connectorChoices=candidates.filter(candidate=>candidate.sourceKey===key && String(candidate.batchId)===batchId &&
+                candidate.selection?.item?.identity).map(({choiceId,selection})=>({choiceId,identity:selection.item.identity}))
+            rows.push({batchId,capture:record.capture,outcome,connectorChoices})
+            continue
+        }
+        if (!record || catalogUrl(record.capture.source?.resumeUrl) || !sourceForWork(source,outcome?.mediaId)) continue
         const change = changes.get(trackingId)
         if (!change || outcome?.state!=='review' || outcome.trackingId!==trackingId ||
             outcome.mediaId!==byTracking.get(trackingId) || outcome.mediaId!==change.value?.media?.id ||
@@ -209,7 +227,7 @@ async function browserDecisions(owner, after) {
                 saved:{mediaRevision:outcome.saved.mediaRevision,trackingRevision:change.sequence,sourceKey:key,
                     workState:change.value.media.workState}}})
     }
-    return {ownerId:owner,rows,...(unavailable && {unavailable}),next:matches.length>pageSize?page.at(-1).sourceKey:null}
+    return {ownerId:owner,rows,...(unavailable && {unavailable}),next:combined.size>pageSize?page.at(-1).sourceKey:null}
 }
 
 module.exports = {browserReadingPage,browserDecisions,setFavorite}

@@ -4,6 +4,7 @@ const connector = require('../../providers/readingCatalog')
 const seen = new Set()
 connector.lookupReadingProviders = async ({title, providers:[provider]}) => {
     process.send?.({provider,title})
+    if (title==='Synthetic Slow Search') await new Promise(resolve=>setTimeout(resolve,3200))
     const result = (state, candidates = [], retryAfter) => ({
         state, candidates, providers:[{provider,state,retryAfter}],
     })

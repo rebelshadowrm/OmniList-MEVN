@@ -42,6 +42,7 @@ function receipt(batch, offset = 0, now = Date.now()) {
         : counts.queued === batch.rows.length ? 'staged' : 'pending'
     const next = offset + pageSize
     return {batchId:String(batch._id), state, total:batch.rows.length, remaining, counts,
+        ...(batch.importId && {importId:batch.importId,totalEntries:batch.totalEntries,resultVersion:batch.resultVersion??0}),
         ...(batch.batchNumber && {batchNumber:batch.batchNumber,totalBatches:batch.totalBatches}),
         ...(batch.savedWorkRevision && remaining && {requiresClient:!batch.queueProviders}),
         ...(batch.queueProviders && {background:true}),
@@ -51,7 +52,7 @@ function receipt(batch, offset = 0, now = Date.now()) {
 
 async function status(owner, batchId, offset) {
     const batch = await Batch.findOne({_id:batchId, owner})
-        .select('lease savedWorkRevision queueProviders batchNumber totalBatches rows.capture.sourceKey rows.outcome rows.retryAt').lean()
+        .select('lease savedWorkRevision queueProviders importId totalEntries resultVersion batchNumber totalBatches rows.capture.sourceKey rows.outcome rows.retryAt').lean()
     if (!batch) throw missing()
     return receipt(batch, offset)
 }
@@ -63,6 +64,7 @@ async function stage(owner, key, input) {
         await Batch.countDocuments({owner,lookupAt:{$exists:true}}).limit(24) >= 24) {
         throw new ApiError(429,'reading_queue_busy','Waiting for earlier reading batches to finish.',{retryAfter:5})
     }
+    if (input.importId) return stageImport(owner,key,input,digest)
     try {
         const now = new Date()
         await Batch.updateOne(selector, {$setOnInsert:{digest, allowProviders:input.queueProviders || input.allowProviders,
@@ -73,9 +75,52 @@ async function stage(owner, key, input) {
     } catch (error) {
         if (error.code !== 11000) throw error
     }
-    const batch = await Batch.findOne(selector).select('digest lease savedWorkRevision queueProviders batchNumber totalBatches rows.capture.sourceKey rows.outcome rows.retryAt').lean()
+    const batch = await Batch.findOne(selector).select('digest lease savedWorkRevision queueProviders importId totalEntries resultVersion batchNumber totalBatches rows.capture.sourceKey rows.outcome rows.retryAt').lean()
     if (batch.digest !== digest) throw new ApiError(409, 'idempotency_conflict', 'Idempotency key was used for a different reading batch.')
     return receipt(batch)
+}
+
+// Each acknowledged batch is the immutable predecessor for the next one.
+// A unique ordinal and source index make concurrent replays idempotent.
+async function stageImport(owner,key,input,digest) {
+    const {importId,batchNumber,totalBatches,totalEntries,captures} = input
+    const conflict = () => new ApiError(409,'import_conflict','Reading import key, source or totals changed.')
+    const filter = {owner,importId,batchNumber}
+    const previous = batchNumber===1 ? null : await Batch.findOne({owner,importId,
+        batchNumber:batchNumber-1,totalBatches,totalEntries}).select('acceptedThrough').lean()
+    if (batchNumber>1 && !previous) throw conflict()
+    const acceptedThrough = (previous?.acceptedThrough??0)+captures.length
+    const left=totalBatches-batchNumber
+    if (totalEntries-acceptedThrough<left || totalEntries-acceptedThrough>50*left) throw conflict()
+    try {
+        await Batch.updateOne({...filter,key,digest},{$setOnInsert:{totalEntries,totalBatches,acceptedThrough,
+            savedWorkRevision:1,queueProviders:true,allowProviders:true,localPass:true,lookupAt:new Date(),
+            rows:captures.map(capture=>({capture}))}},{upsert:true,writeConcern:{w:'majority'}})
+    } catch (error) {
+        if (error.code!==11000) throw error
+    }
+    const batch=await Batch.findOne({...filter,key,digest}).select('_id').lean()
+    if (!batch) throw conflict()
+    return {importId,batchId:String(batch._id),batchNumber,totalBatches,totalEntries,acceptedThrough,total:captures.length}
+}
+
+// Paged result history. Version counters are incremented with each row commit,
+// including later conflict decisions. Nothing depends on arrival order or time.
+async function history(owner,importId,after,summary=false) {
+    const docs=await Batch.find({owner,importId,batchNumber:{$gt:after}}).sort('batchNumber').limit(51)
+        .select(summary?'batchNumber totalBatches totalEntries acceptedThrough resultVersion':
+            'batchNumber totalBatches totalEntries acceptedThrough resultVersion rows.capture.sourceKey rows.capture.title rows.outcome.state rows.outcome.mediaId rows.outcome.trackingId rows.outcome.resolution rows.outcome.associated rows.outcome.needsData rows.outcome.ticket rows.selectedChoice').lean()
+    if (!docs.length) throw missing()
+    const {totalEntries,totalBatches}=docs[0]
+    const batches=docs.slice(0,50).map(batch=>({
+        batchId:String(batch._id),batchNumber:batch.batchNumber,resultVersion:batch.resultVersion??0,
+        acceptedThrough:batch.acceptedThrough,entries:batch.rows?.map(({capture,outcome,selectedChoice})=>({
+            sourceKey:capture.sourceKey,title:capture.title,...(outcome??{state:'queued'}),
+            ...((outcome?.state==='review'||selectedChoice)&&{conflictId:batch._id+':'+capture.sourceKey}),
+            ...(selectedChoice&&{selectedChoice})
+        }))
+    }))
+    return {ownerId:owner,importId,totalEntries,totalBatches,batches,...(docs.length>50&&{next:batches.at(-1).batchNumber})}
 }
 
 async function readSource(owner, batchId, sourceKey) {
@@ -109,6 +154,7 @@ function release(batch, token) {
 async function checkpoint(batch, token, index, {outcome, choices, retryAt, selectedChoice}, session) {
     const path = 'rows.' + index + '.'
     const update = {$set:{[path + 'outcome']:outcome}, $unset:{}, $inc:{[path + 'attempts']:1}}
+    if (batch.importId) update.$inc.resultVersion=1
     if (selectedChoice) update.$set[path + 'reviewedMediaId'] = batch.rows[index].outcome.mediaId
     const pointers = choices?.map(({choiceId}) => ({choiceId}))
     for (const [field, value] of Object.entries({choices:pointers, retryAt, selectedChoice})) {
@@ -124,9 +170,11 @@ async function checkpoint(batch, token, index, {outcome, choices, retryAt, selec
         [path+'capture.sourceKey']:row.capture.sourceKey,
         [path+'outcome.state']:'review',
         [path+'outcome.evidenceRevision']:row.outcome.evidenceRevision,
-        [path+'outcome.saved.trackingRevision']:row.outcome.saved.trackingRevision,
-        [path+'outcome.saved.mediaRevision']:row.outcome.saved.mediaRevision,
-        ...(selectedChoice === 'keep-separate' ? {[path+'outcome.choicesComplete']:true} :
+        ...(row.outcome.ticket ? {[path+'outcome.ticket']:true} : {
+            [path+'outcome.saved.trackingRevision']:row.outcome.saved.trackingRevision,
+            [path+'outcome.saved.mediaRevision']:row.outcome.saved.mediaRevision,
+        }),
+        ...(selectedChoice === 'new-page' ? {[path+'outcome.ticket']:true} : selectedChoice === 'keep-separate' ? {[path+'outcome.choicesComplete']:true} :
             {[path+'choices.choiceId']:selectedChoice}),
         [path+'selectedChoice']:{$exists:false},
         [path+'retryAt']:{$exists:false},
@@ -163,6 +211,8 @@ function createReadingBatchService({decide, persist}) {
             for (const [index, row] of batch.rows.entries()) {
                 if (firstPass && row.outcome) continue
                 if (row.outcome && !(+row.retryAt <= +now)) continue
+                // The remaining background rows already went through the internal pass.
+                if (batch.queueProviders && !firstPass && examined>=providerEligibleRows) break
                 if (examined >= localScanLimit || (examined && Date.now() >= deadline)) break
                 // Keep the original provider-eligible prefix. Later rows may
                 // advance only when the Website can resolve them without search.
@@ -195,7 +245,7 @@ function createReadingBatchService({decide, persist}) {
                         // original revisions so a later retry cannot absorb owner edits.
                         await save({outcome:row.outcome,retryAt:retry(decision).retryAt})
                     }
-                    else await persist({owner, device, batchId, capture, decision, save,expected:row.expected,savedWorkRevision:batch.savedWorkRevision,
+                    else await persist({owner, device, batchId, capture, decision, save,importId:batch.importId,expected:row.expected,savedWorkRevision:batch.savedWorkRevision,
                         deferredBinding:row.outcome?.state === 'deferred' ? row.outcome.saved : undefined,
                         evidenceRevision:(row.attempts ?? 0) + 1,
                         ...(decision.state === 'deferred' && {retryAt:retry(decision).retryAt})})
@@ -222,7 +272,7 @@ function createReadingBatchService({decide, persist}) {
     async function review(owner, device, batchId, sourceKey, choiceId, revisions, websiteWorkId) {
         const token = randomUUID()
         const revised = await Batch.findOne({_id:batchId, owner, savedWorkRevision:1})
-            .select('owner savedWorkRevision rows.capture rows.outcome rows.choices rows.selectedChoice rows.reviewedMediaId').lean()
+            .select('owner importId savedWorkRevision rows.capture rows.outcome rows.choices rows.selectedChoice rows.reviewedMediaId').lean()
         const batch = revised ?? await claim(owner, batchId, token)
         if (!batch) {
             await readSource(owner, batchId, sourceKey)
@@ -240,7 +290,16 @@ function createReadingBatchService({decide, persist}) {
             const pointer = row.choices?.find(choice => choice.choiceId === choiceId)
             const selection = pointer?.source ? pointer : pointer &&
                 (await Candidate.findOne({owner,batchId,sourceKey,choiceId}).select('selection').lean())?.selection
-            if (row.outcome?.state !== 'review' || (!keep && !separate && !selection)) throw invalidChoice()
+            if (row.outcome?.state !== 'review') throw invalidChoice()
+            if (row.outcome.ticket) {
+                if (!batch.importId || websiteWorkId || revisions?.baseEvidenceRevision!==row.outcome.evidenceRevision ||
+                    !(selection || choiceId==='new-page')) throw invalidChoice()
+                return await persist({owner,device,batchId,importId:batch.importId,capture:row.capture,
+                    savedWorkRevision:1,resolveTicket:true,
+                    decision:selection ? {state:'select',selection} : {state:'new-page'},
+                    save:(result,session)=>checkpoint(batch,token,index,{...result,selectedChoice:choiceId},session)})
+            }
+            if (!keep && !separate && !selection) throw invalidChoice()
             if (batch.savedWorkRevision && (keep || !row.outcome.choicesComplete ||
                 revisions?.mediaRevision !== row.outcome.saved.mediaRevision ||
                 (!websiteWorkId && revisions?.trackingRevision !== row.outcome.saved.trackingRevision) ||
@@ -258,7 +317,7 @@ function createReadingBatchService({decide, persist}) {
             if (!revised) await release(batch, token)
         }
     }
-    return {stage, status, readSource, process, review}
+    return {stage, status, history, readSource, process, review}
 }
 
 module.exports = {createReadingBatchService}

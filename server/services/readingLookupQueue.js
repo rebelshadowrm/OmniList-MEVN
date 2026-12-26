@@ -13,30 +13,35 @@ const service = createReadingBatchService({decide,
         }
     }))})
 
-async function processNext() {
+async function processNext(localPass) {
     const now = new Date(), until = new Date(+now+120000)
-    const job = await Batch.findOneAndUpdate({queueProviders:true,lookupAt:{$lte:now}},
+    const job = await Batch.findOneAndUpdate({queueProviders:true,lookupAt:{$lte:now},
+        ...(localPass===undefined?{}:localPass?{localPass:true}:{localPass:{$ne:true}})},
         {$set:{lookupAt:until}}, {sort:{localPass:-1,lookupAt:1},new:true}).select('owner batchNumber totalBatches localPass').lean()
     if (!job) return false
     const result = await service.process(String(job.owner),null,String(job._id))
-    // Give the sender a chance to submit the next chunk. A disconnected
-    // browser never prevents the last acknowledged chunk from finishing.
-    const grace = job.localPass && !result.counts.queued && job.batchNumber < job.totalBatches ? 3500 : 0
     const update = !result.remaining ? {$unset:{lookupAt:1,localPass:1}} :
-        {$set:{localPass:result.counts.queued>0,lookupAt:new Date(Math.max(Date.now()+grace,Date.parse(result.retryAt)||0))}}
+        {$set:{localPass:result.counts.queued>0,lookupAt:new Date(Math.max(Date.now(),Date.parse(result.retryAt)||0))}}
     await Batch.updateOne({_id:job._id,lookupAt:until},update)
     return true
 }
 
-function start() {
+function worker(localPass) {
     let running
     const timer = setInterval(() => {
-        if (!running) running = processNext().catch(error => {
+        if (!running) running = processNext(localPass).catch(error => {
             console.error('Saved reading search will retry',error.name,error.code ?? '')
         }).finally(() => { running = null })
-    },1500)
+    },localPass ? 250 : 750)
     timer.unref()
     return () => { clearInterval(timer); return running }
+}
+
+// A blocked connector never occupies the internal matching worker. Each
+// worker claims a durable batch only in its own phase.
+function start() {
+    const stops=[worker(true),worker(false)]
+    return ()=>Promise.all(stops.map(stop=>stop()))
 }
 
 module.exports = {start,processNext}

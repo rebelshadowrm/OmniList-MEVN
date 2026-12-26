@@ -202,18 +202,19 @@ function mergeCapture(previous, capture) {
 
 // A redirect can reveal a higher position after the first batch was sent.
 // Only a continuation of an unchanged import may advance the private pointer.
-function laterObservation(stored, current, capture) {
-    if (stored.sourceRevision !== 1 || stored.importTrackingRevision !== current.sequence ||
+function laterObservation(stored, current, capture, importId) {
+    if (stored.importTrackingRevision !== current.sequence ||
+        !importId && (stored.sourceRevision !== 1 || stored.capture.resumeUrl !== capture.source.resumeUrl) ||
         stored.capture.progress?.observedAt || capture.progress?.observedAt ||
-        stored.capture.resumeUrl !== capture.source.resumeUrl ||
         (stored.capture.resumeChapter ?? null) !== current.value.resumeChapter) return
     const prior = current.value.resumeChapter
-    let highest = prior == null ? -1 : chapterNumber(prior)
+    const numberOf=label=>chapterNumber(importId ? label?.replace(/^[a-z0-9]{8}-(?=ch(?:apter)?-)/i,'') : label)
+    let highest = prior == null ? -1 : numberOf(prior)
     if (highest === null) return
     let best
     for (const event of capture.source.observations ?? []) {
         if (event.resumeChapter == null) continue
-        const number = chapterNumber(event.resumeChapter)
+        const number = numberOf(event.resumeChapter)
         if (number === null) return
         if (number > highest) {
             highest = number
@@ -284,7 +285,7 @@ function placeholderInput(capture) {
 
 function resolutionFor(decision, pending, review) {
     if (!pending) return 'identified'
-    if (decision.state === 'separate') return 'separate'
+    if (decision.state === 'separate' || decision.state==='new-page') return 'separate'
     if (review) return 'ambiguous'
     if (decision.state === 'deferred') {
         return decision.reason === 'authentication_required' ? 'authentication-required' :
@@ -294,7 +295,7 @@ function resolutionFor(decision, pending, review) {
         decision.reason === 'providers-not-requested' ? 'not-searched' : 'incomplete'
 }
 
-async function persist({owner, device, batchId, capture, decision, previous, save, savedWorkRevision, retryAt, evidenceRevision, deferredBinding, expected},
+async function persist({owner, device, batchId, importId, resolveTicket, capture, decision, previous, save, savedWorkRevision, retryAt, evidenceRevision, deferredBinding, expected},
     run = apply => Companion.runReadingCapture(owner, device, apply, savedWorkRevision === 1)) {
     return run(async ({context, tracking, loadTracking, editTracking, linkTracking}) => {
         const {session} = context
@@ -308,6 +309,19 @@ async function persist({owner, device, batchId, capture, decision, previous, sav
         if (stored) await loadTracking?.({_id:stored.trackingId})
         const current = stored && tracking.get(String(stored.trackingId))
         if (stored && (!current || stored.mediaId && String(stored.mediaId)!==current.value.media.id)) throw changed()
+        if (resolveTicket && stored) throw changed()
+        if (importId && !stored && ['review','private'].includes(decision.state)) {
+            // A ticket carries the capture until the user chooses a page.
+            // No placeholder media or user list item is needed here.
+            const choices=reviewChoices(decision)
+            const outcome={state:'review',ticket:true,resolution:'ambiguous',evidenceRevision,
+                reason:decision.reason??'multiple-candidates',choicesComplete:decision.choicesComplete!==false,
+                choices:choices.map(({view})=>({choiceId:view.choiceId,...(view.mediaId&&{mediaId:view.mediaId}),
+                    evidence:{kind:view.medium,title:view.title,aliases:view.aliases??[],creators:view.creators??[],
+                        format:view.format,synopsis:view.synopsis}}))}
+            await save({outcome,choices:choices.map(choice=>choice.selection)},session)
+            return outcome
+        }
         if (expected?.positionsOnly) {
             if (savedWorkRevision!==1 || !current || previous || !additionalPositions(capture,stored,decision) ||
                 current.value.media.id!==expected.mediaId || String(stored.mediaId)!==expected.mediaId) throw changed()
@@ -426,9 +440,11 @@ async function persist({owner, device, batchId, capture, decision, previous, sav
 
         let trackingId = current && String(current.resourceId)
         let importedPosition = false
+        const started=importId && current?.value.status==='planning' && capture.status==='reading'
+        const positionPatch=resumeChapter=>({resumeChapter,...(started && {status:'reading'})})
         if (savedWorkRevision && current && !multiple && !previous && !stored.splitSource &&
             current.value.media.id===media.id && current.value.resumeChapter==null &&
-            (expected && alreadyLinked || decision.state==='miss' && ['not-searched','no-match'].includes(stored.resolution)) &&
+            ((expected || importId) && alreadyLinked || ['miss','separate'].includes(decision.state) && ['not-searched','no-match','separate','incomplete'].includes(stored.resolution)) &&
             firstChapter(capture,stored) &&
             !await Item.exists({_id:trackingId,user:owner,$or:[{'companion.resumeSourceKey':{$ne:null}},
                 {'privateExactResume.resume':{$ne:null}}]}).session(session)) {
@@ -436,15 +452,16 @@ async function persist({owner, device, batchId, capture, decision, previous, sav
             const position=captureSource(capture)
             privateCapture={...privateCapture,...position,progress:{...privateCapture.progress,...position.progress},
                 observations:[...position.observations,...(privateCapture.observations??[]).filter(v=>v.url!==position.resumeUrl)]}
-            await editTracking(context,{id:trackingId,baseRevision:current.sequence,patch:{resumeChapter}},current)
+            await editTracking(context,{id:trackingId,baseRevision:current.sequence,patch:positionPatch(resumeChapter)},current)
             await Item.updateOne({_id:trackingId,user:owner},{$set:{'companion.resumeSourceKey':capture.sourceKey}},{session})
             importedPosition=true
         }
-        if (savedWorkRevision && !importedPosition && !expected && alreadyLinked && !multiple && !stored.splitSource && !multiplePublisherScopes(capture.synopsis)) {
-            const later = laterObservation(stored, current, capture)
+        if (savedWorkRevision && !importedPosition && !expected && !multiple && !stored?.splitSource &&
+            (alreadyLinked || importId && current && ['miss','separate'].includes(decision.state)) && !multiplePublisherScopes(capture.synopsis)) {
+            const later = laterObservation(stored, current, capture, importId)
             if (later) {
                 const {resumeChapter,resumeUrl} = later
-                await editTracking(context,{id:trackingId,baseRevision:current.sequence,patch:{resumeChapter}},current)
+                await editTracking(context,{id:trackingId,baseRevision:current.sequence,patch:positionPatch(resumeChapter)},current)
                 const original = privateCapture.observations ?? []
                 privateCapture = {...privateCapture,resumeUrl,resumeChapter,progress:{...privateCapture.progress,resumeChapter},
                     observations:[{url:resumeUrl,chapter:resumeChapter,displayChapter:resumeChapter,episodeId:null,
@@ -494,7 +511,7 @@ async function persist({owner, device, batchId, capture, decision, previous, sav
                 importedPosition = true
             }
         }
-        if (savedWorkRevision && !multiple && (!current || attach) && targets.length === 1 && (decision.state === 'single' || reuse)) {
+        if (savedWorkRevision && !multiple && (!current || attach) && targets.length === 1 && (decision.state === 'single' || importId && decision.state==='select' || reuse)) {
             const existing = targets[0]
             const prior = existing.value
             const advance = {}
@@ -504,10 +521,11 @@ async function persist({owner, device, batchId, capture, decision, previous, sav
                 const before = chapterNumber(prior[field])
                 if (next !== null && (prior[field] == null || before !== null && next > before)) advance[field] = value
             }
-            // Advance only a position still owned by this import workflow. An
-            // intervening account correction or reading event invalidates this fence.
-            if (!expected && !reuse && Object.keys(advance).length && await ReadingRecovery.exists({owner,trackingId,
-                importTrackingRevision:existing.sequence, sourceRevision:1, resolution:'identified'}).session(session)) {
+            if (importId && prior.status==='planning' && capture.status==='reading') advance.status='reading'
+            // Imports only advance comparable numbers. Earlier preview-based
+            // workflows additionally require their original tracking revision.
+            if (!expected && !reuse && Object.keys(advance).length && (importId || await ReadingRecovery.exists({owner,trackingId,
+                importTrackingRevision:existing.sequence, sourceRevision:1, resolution:'identified'}).session(session))) {
                 await editTracking(context,{id:trackingId,baseRevision:existing.sequence,patch:advance},existing)
                 importedPosition = true
             }
@@ -561,13 +579,19 @@ async function persist({owner, device, batchId, capture, decision, previous, sav
                 choicesComplete:choices.length >= 2 && decision.choicesComplete !== false,
                 ...(savedWorkRevision && {evidenceRevision}),
             })}
+        if (importId) {
+            outcome.associated=!review
+            outcome.needsData=target.workState==='details-under-review'
+        }
         const confirmedEmpty = outcome.state === 'tentative' && decision.confirmedEmptyProviders?.length
         if (current && !confirmedEmpty && (review || savedWorkRevision)) {
             await MaintainerReview.updateOne({owner, trackingId, state:'pending'}, {$set:{state:'superseded'}}, {session})
         }
-        if (confirmedEmpty) {
-            const currentCatalog = await Resolution.shared(owner, termsFor(capture, true), session)
-            if (currentCatalog.state !== 'miss') throw changed()
+        if (confirmedEmpty || importId && state==='tentative') {
+            if (confirmedEmpty) {
+                const currentCatalog = await Resolution.shared(owner, termsFor(capture, true), session)
+                if (currentCatalog.state !== 'miss') throw changed()
+            }
             const {title, aliases, medium} = capture
             await MaintainerReview.updateOne({trackingId}, {$setOnInsert:{owner, provisionalId:target.id,
                 title, aliases, medium, providers:decision.confirmedEmptyProviders}}, {session, upsert:true})
