@@ -295,7 +295,6 @@ impl Library {
         };
         let ids = local
             .iter()
-            .filter(|item| check != AccountCheck::AutomaticPlan || item.row["sharedThread"] != true)
             .filter_map(Local::thread)
             .filter(|thread| !settled.contains(*thread))
             .collect::<BTreeSet<_>>()
@@ -337,6 +336,10 @@ impl Library {
             let bound = item.row["entity"]
                 .as_str()
                 .and_then(|id| by_media.get(id).copied());
+            item.row["reconcileF95"] = json!(enrollment.is_some_and(|(_,_,remote)|
+                remote["media"]["workState"] == "details-under-review"
+                    && remote["media"]["externalRefs"].as_array().is_some_and(Vec::is_empty))
+                && installed::canonical_target(item, page).is_some());
             if item.row["sharedThread"] == true {
                 // Cross-page collisions cannot supply each other's tracking ID,
                 // history or eligibility. Keep each actual account relationship.
@@ -415,7 +418,7 @@ impl Library {
                 });
                 continue;
             }
-            if page["mediaId"].is_string() && !item.matches_page(&page["title"], &page["creator"]) {
+            if matching.is_none() && page["mediaId"].is_string() && !item.matches_page(&page["title"], &page["creator"]) {
                 unknown = true;
                 item.hold("The current title or creator differs from the saved match. Review the local ID.");
             } else if let Some((id, _, remote)) = matching {

@@ -321,12 +321,31 @@ impl Library {
         )
     }
 
+    pub(super) fn reconciliation_proposal(
+        &self, account: &catalog::Account, work: &Local, binding: &Binding, page: &Value,
+    ) -> Result<Value> {
+        let Some(target) = canonical_target(work, page) else {
+            return Ok(Value::Null);
+        };
+        if !original(binding, work) || !self.scanned_work(&work.row)
+            || !binding.2["media"]["externalRefs"].as_array().is_some_and(Vec::is_empty)
+        {
+            return Ok(Value::Null);
+        }
+        let mut choice = proposal(account, work, binding, work.thread().unwrap(),
+            &page["providerTitle"], &page["creator"])?;
+        choice["approval"] = json!(history_migration::digest(&(&choice["approval"], &target))?);
+        choice["canonicalPage"] = target;
+        Ok(choice)
+    }
+
     fn page_preview(
         &self,
         client: &Client,
         account: &mut catalog::Account,
         works: Vec<Local>,
         pending: Value,
+        reconcile: bool,
     ) -> Result<Value> {
         let owner = self.desktop_tracking(account)?;
         let mut by_page = BTreeMap::new();
@@ -354,6 +373,15 @@ impl Library {
             }
             promised.insert(*media.first().unwrap(), group);
         }
+        let threads = works.iter().filter(|work| {
+            work.row["entity"].as_str().and_then(|id| by_page.get(id).copied().flatten())
+                .is_some_and(|binding| original(binding, work))
+        }).filter_map(Local::thread).collect::<BTreeSet<_>>();
+        let mut exact = if reconcile {
+            exact_pages(client, account, &threads.into_iter().collect::<Vec<_>>())?
+        } else {
+            BTreeMap::new()
+        };
         let mut candidates = Vec::new();
         for work in &works {
             let Some(id) = work.row["entity"].as_str() else {
@@ -364,6 +392,13 @@ impl Library {
             };
             if !original(binding, work) {
                 continue;
+            }
+            if let Some(page) = work.thread().and_then(|thread| exact.get(thread)) {
+                let entry = self.reconciliation_proposal(account, work, binding, page)?;
+                if !entry.is_null() {
+                    candidates.push(entry);
+                    continue;
+                }
             }
             if work.row["sharedThread"] == true {
                 blocked.insert(work.media());
@@ -400,11 +435,16 @@ impl Library {
         }
         let ids = candidates
             .iter()
+            .filter(|c| c["canonicalPage"].is_null())
             .filter_map(|c| c["id"].as_str())
+            .filter(|id| !exact.contains_key(*id))
             .collect::<BTreeSet<_>>();
-        let exact = exact_pages(client, account, &ids.into_iter().collect::<Vec<_>>())?;
+        exact.extend(exact_pages(client, account, &ids.into_iter().collect::<Vec<_>>())?);
         let count = candidates.len();
         candidates.retain(|c| {
+            if c["canonicalPage"].is_object() {
+                return true;
+            }
             let id = c["id"].as_str().unwrap();
             exact.get(id).is_some_and(|page| {
                 page["state"] == "missing"
@@ -619,7 +659,9 @@ impl Library {
                     && account.generation == generation,
                 "Sign in to the same account and refresh the preview."
             );
-            self.page_preview(client, account, works, pending)
+            let caps = catalog::saved_work(client, account)?;
+            self.page_preview(client, account, works, pending,
+                caps["installedGamePages"]["reconcileF95"] == true)
         })
     }
 }

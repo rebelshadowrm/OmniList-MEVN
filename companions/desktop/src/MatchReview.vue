@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { useLibrary, type Entry, type Media } from "./library";
+import { action, useLibrary, type Entry, type Media } from "./library";
 import { displayName, installationsFor, sharedF95Pages, type Family } from "./workFamilies";
 import { familyMatches, pageMatch, type ExternalMatch } from "./externalMatches";
 import { cluesFor, type Thread } from "./f95Review";
@@ -37,6 +37,19 @@ const alternatives = computed(() => {
   return db.media.filter(item => item.id !== props.game.id && id && item.identity?.id === id &&
     item.accountTracked && item.accountEntity && item.accountEntity !== props.game.accountEntity);
 });
+const canReconcile = computed(() => props.game.accountNeedsDetails && !props.game.accountThreads?.length &&
+  alternatives.value.some(game => game.accountThreads?.includes(props.game.identity?.id || "")));
+async function reconcile() {
+  const media = props.game.id;
+  await db.run(async () => {
+    const result = await action<{promoted:number; personalConflicts?:number}>("desktop_link_pages",
+      {media:[media],await_f95:false});
+    if (result.promoted) return "Installations now share the existing F95 page.";
+    return result.personalConflicts
+      ? "Compare the two list entries to resolve differences in personal data."
+      : "Recheck the match in Library tools.";
+  });
+}
 const candidate = computed(() => review.value?.copy?.f95Work ?? review.value?.copy?.f95Reference ?? review.value?.copy?.f95ReviewHit);
 const file = computed(() => review.value?.copy?.details.fileIdentity);
 const listings = computed(() => {
@@ -71,6 +84,8 @@ function compare({id, title, creator}: Thread) {
       <template v-if="item.identity?.id"> F95 #{{ item.identity.id }}</template>
     </p>
     <p v-if="game.vndbLookup === 'review' && !canCompare">Check the developer and edition on the current OmniList page.</p>
+    <button v-if="canReconcile" type="button" :disabled="disabled || db.busy || db.updatePending"
+      @click="reconcile">Use existing F95 page</button>
     <button v-if="review.action !== 'page' && game.installed" type="button"
       :disabled="disabled || db.updatePending" @click="emit('review',review.copy?.id)">Review F95 matches</button>
     <button v-if="game.accountEntity && (review.action !== 'thread' || game.vndbLookup === 'review')" type="button"

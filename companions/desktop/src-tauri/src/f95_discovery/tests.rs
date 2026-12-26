@@ -70,6 +70,7 @@ fn typed_project_prefix_never_discloses_a_namespace() {
 #[test]
 fn completed_search_stays_completed_across_reopen_and_one_resolver_upgrade() -> Result<()> {
     let (dir, mut db) = fixture(1)?;
+    db.db.execute("UPDATE installation SET title='Garden Walk Week 1'", [])?;
     let row = db.f95_queue(false)?.remove(0);
     assert!(submit(&mut db, &row, reply(&row, "no_title_candidate"))?);
     drop(db);

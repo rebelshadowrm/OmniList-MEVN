@@ -8,7 +8,9 @@ pub(super) fn awaiting_search(row: &Value, connected: bool) -> bool {
         .any(|copy| {
             copy["current"] == true
                 && match copy["reason"].as_str() {
-                    Some("lookup_incomplete" | "search_limited" | "scan_required") => true,
+                    Some("lookup_incomplete" | "search_limited" | "scan_required"
+                        | "file_title_match" | "filename_match" | "different_named_part"
+                        | "competing_threads" | "conflicting_tie_evidence") => true,
                     Some("not_searched" | "changed_since_lookup") => {
                         connected && copy["editable"] == true
                     }
@@ -114,6 +116,10 @@ mod tests {
         assert!(awaiting_search(&copy, true));
         copy["installs"][0]["reason"] = json!("lookup_incomplete");
         assert!(awaiting_search(&copy, false));
+        for reason in ["file_title_match", "filename_match", "competing_threads"] {
+            copy["installs"][0]["reason"] = json!(reason);
+            assert!(awaiting_search(&copy, false));
+        }
         copy["installs"][0]["reason"] = json!("no_title_candidate");
         assert!(!awaiting_search(&copy, true));
         let q = json!({"title":"Game","developer":"Author"});

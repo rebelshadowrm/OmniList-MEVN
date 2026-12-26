@@ -300,6 +300,7 @@ impl Library {
                     page: catalog::entity_id(saved["mediaId"].as_str().unwrap_or_default())?.to_owned(),
                     revision: saved["trackingRevision"].as_u64().unwrap(),
                     source: Some(("F95".into(), thread.to_owned())),
+                    replaces: None,
                 });
             }
         }

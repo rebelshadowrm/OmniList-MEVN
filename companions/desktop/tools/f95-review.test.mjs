@@ -50,7 +50,7 @@ test("saved and searched alternatives cannot issue a public lookup or share appr
     await assert.rejects(review.lookupThread("one","stamp",result));
     assert.equal(calls,1);
     assert.equal(review.sourceLabel(result),byId?"Saved F95 listing by number":"Saved F95 search");
-    assert.match(review.confirmationEffect(result),byId?/local link/:/automatically fill/);
+    assert.match(review.confirmationEffect(result),byId?/local link/:/combine a placeholder/);
     assert.equal(review.cluesFor(result.thread,[{...result.thread,byId}]),byId?"Saved F95 listing by number":"");
   }
 });

@@ -429,7 +429,7 @@ async function gameDiscovery(rows) {
     const previews = new Map()
     let remaining = 3
     for (const row of rows) {
-        if (!row.media.externalRefs?.length) continue
+        if (row.canonicalPage || !row.media.externalRefs?.length) continue
         const ref = row.media.externalRefs?.find(ref => enabled.has(ref.provider) && ['F95','VNDB'].includes(ref.provider))
         if (!ref || previews.has(ref.key)) continue
         const found = await Catalog.exact(null,row.media,null,true)
@@ -626,6 +626,19 @@ async function importCanonicalGames(owner, key, {rows,existing}, device) {
         for (const [index,row] of rows.entries()) {
             const previous = row.trackingId && await tracking.get(row.trackingId)
             if (row.trackingId && (!previous || previous.sequence !== row.baseRevision)) throw conflict(row.trackingId)
+            if (row.canonicalPage) {
+                const reconciled = await InstalledPages.reconcile(context,row,previous,tracking,
+                    {gameIntakeKey,selected,editTracking,redirectCollections})
+                await saveGameSourceClaims(owner,reconciled.trackingId,row.media.externalRefs,session)
+                const item = await Item.findOne({_id:reconciled.trackingId,user:owner}).select(selected).session(session).lean()
+                const binding = await saveTrackingBinding(context,item,reconciled.entity)
+                results.push({revision:binding.trackingRevision,row:index,state:'saved',
+                    outcome:{state:'linked',resolution:'identified',
+                        reconciledFrom:{mediaId:previous.value.media.id,trackingId:row.trackingId},
+                        saved:{...binding,historyCompleteness:'not-supplied'}},
+                    acceptedEventKeys:[],skippedEventKeys:[]})
+                continue
+            }
             const decision = await enrollmentIdentity(context,row,previews,previous)
             const media = await Catalog.serialize(decision.entity,session)
             const attach = row.privatePage && row.trackingId

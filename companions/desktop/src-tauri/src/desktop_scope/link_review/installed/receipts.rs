@@ -10,6 +10,8 @@ pub(in crate::desktop_scope::link_review) struct PendingPage {
     pub page: String,
     pub revision: u64,
     pub source: Option<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<(String, String)>,
 }
 impl PendingPage {
     fn key(&self) -> Result<String> {
@@ -62,6 +64,9 @@ impl PendingPage {
                 matches!(provider.as_str(), "F95" | "VNDB")
                     && catalog_resolve::valid_id(provider, id)
             })
+            && self.replaces.as_ref().is_none_or(|(page, tracking)|
+                page != &self.page && catalog::entity_id(page).is_ok() && catalog::entity_id(tracking).is_ok()
+                    && self.source.as_ref().is_some_and(|(provider, _)| provider == "F95"))
             && !self.members.is_empty()
             && self.members.iter().all(|m| !m.is_empty())
             && self.members.iter().collect::<BTreeSet<_>>().len() == self.members.len()
@@ -330,13 +335,25 @@ impl Library {
         if let Some(title) = value["media"]["title"].as_str() {
             view["pageTitle"] = json!(title);
         }
+        let previous = receipt.replaces.as_ref();
+        if let Some((_, tracking)) = previous {
+            if tracking != &receipt.tracking && !self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM companion_change WHERE origin=? AND account=? AND
+                    kind='tracking' AND resource=? AND value='null')",
+                params![account.origin.as_str(),account.id,tracking], |row|row.get::<_,bool>(0))?
+            {
+                return Ok((PageDecision::Wait, view));
+            }
+        }
         let conflict: bool = self.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM json_each(?1) j
              LEFT JOIN media m ON m.id=j.value
              LEFT JOIN desktop_enrollment e ON e.media=j.value
              LEFT JOIN desktop_account_media d ON d.media=j.value
-             WHERE m.id IS NULL OR e.entity<>?2 OR d.entity<>?3)",
-            params![members, receipt.tracking, receipt.page],
+             WHERE m.id IS NULL OR (e.entity<>?2 AND e.entity IS NOT ?4)
+                OR (d.entity<>?3 AND d.entity IS NOT ?5))",
+            params![members, receipt.tracking, receipt.page,
+                previous.map(|(_, tracking)| tracking), previous.map(|(page, _)| page)],
             |r| r.get(0),
         )?;
         if conflict {
@@ -402,6 +419,12 @@ impl Library {
     ) -> Result<()> {
         ensure!(!self.db.is_autocommit(), "Missing receipt transaction.");
         for member in &receipt.members {
+            if let Some((_, old)) = &receipt.replaces {
+                self.db.execute(
+                    "UPDATE desktop_enrollment SET entity=? WHERE media=? AND entity=?",
+                    params![receipt.tracking,member,old],
+                )?;
+            }
             self.db.execute(
                 "INSERT OR IGNORE INTO desktop_enrollment VALUES(?,?)",
                 params![member, receipt.tracking],
@@ -578,6 +601,7 @@ mod tests {
             tracking: "t".into(),
             page: "page".into(),
             revision: 3,
+            replaces: None,
             source: Some(("F95".into(), "32145".into())),
         })
     }
@@ -591,6 +615,32 @@ mod tests {
         )?;
         Ok(())
     }
+    #[test]
+    fn reconciliation_rebinds_only_after_the_old_tracking_is_retired() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let owner = account("owner");
+        let lib = Library::open_with_external(dir.path(), None)?;
+        let mut accepted = receipt(&lib)?;
+        let old_page = "111111111111111111111111";
+        let old_tracking = "222222222222222222222222";
+        accepted.replaces = Some((old_page.into(),old_tracking.into()));
+        for media in ["a","b"] {
+            lib.db.execute("INSERT INTO desktop_enrollment VALUES(?,?)",params![media,old_tracking])?;
+            lib.db.execute("INSERT INTO desktop_account_media VALUES(?,?)",params![media,old_page])?;
+        }
+        sync(&lib,&owner,3,"32145")?;
+        lib.record_pages(&owner,"reconciled",&[accepted])?;
+        lib.recover_page_receipts(&owner)?;
+        assert_eq!(lib.strings("SELECT DISTINCT entity FROM desktop_enrollment", [])?,[old_tracking]);
+        lib.db.execute("INSERT INTO companion_change VALUES(?,?,'tracking',?,4,'null')",
+            params![owner.origin.as_str(),owner.id,old_tracking])?;
+        lib.link_desktop_account(&owner)?;
+        assert_eq!(lib.strings("SELECT media||entity FROM desktop_enrollment ORDER BY media", [])?,["at","bt"]);
+        assert_eq!(lib.strings("SELECT media||entity FROM desktop_account_media ORDER BY media", [])?,["apage","bpage"]);
+        assert_eq!(lib.strings("SELECT id FROM installation ORDER BY id", [])?,["one","two"]);
+        Ok(())
+    }
+
     #[test]
     fn restart_recovers_one_binding_only_after_current_owner_and_source_readback() -> Result<()> {
         let dir = tempfile::tempdir()?;

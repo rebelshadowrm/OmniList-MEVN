@@ -58,7 +58,7 @@ export function pageMatch(game: Media, copies: readonly Entry[], shared: boolean
   const issue = live.find(e => questions[e.f95Reason || ""] &&
     !(e.f95Work?.id && established.has(e.f95Work.id) && ["file_title_match","filename_match"].includes(e.f95Reason || "")));
   if (issue) {
-    if (issue.f95SameTitle) return ask("Several games share this title. Compare developers and versions", issue);
+    if (issue.f95SameTitle) return ask("Several games share this title. Compare developers and choose the listing", issue);
     if (issue.f95Limited && issue.f95Work?.id) return ask("Search reached its limit. Check F95 #" + issue.f95Work.id, issue);
     return ask(questions[issue.f95Reason!], issue);
   }

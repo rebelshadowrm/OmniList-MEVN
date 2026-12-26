@@ -135,4 +135,4 @@ async function combine(owner, device, key, body, {mutate,gameIntakeKey,selected}
     },authorize)
 }
 
-module.exports = {combine}
+module.exports = {combine,untouched}

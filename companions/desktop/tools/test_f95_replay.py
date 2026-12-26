@@ -1,6 +1,6 @@
 import unittest
 
-from f95_replay import candidate_index, labels_for, match_copy
+from f95_replay import work_label, candidate_index, labels_for, match_copy
 
 
 ROOTS = {r"d:\library"}
@@ -59,15 +59,13 @@ class ReplayTests(unittest.TestCase):
         row = match_copy(install("Lunar Legacy Book One"), ROOTS, index)
         self.assertEqual(row["reason"], "different_named_part")
 
-    def test_version_only_season_disagreement_blocks_a_unique_title(self):
-        index = candidates((1, "Amber Orchard", "Red", "Season 2 v1.0"))
-        local = install("Amber Orchard Season 1", creator="Red")
-        row = match_copy(local, ROOTS, index)
-        self.assertEqual(row["reason"], "different_named_part")
-        self.assertNotIn("id", row)
-        local = dict(install("Amber Orchard"), version="First Season")
-        self.assertNotIn("id", match_copy(local, ROOTS, index))
-        self.assertEqual(match_copy(dict(local, version="Second Season"), ROOTS, index)["id"], "1")
+    def test_listed_version_does_not_disqualify_a_unique_work(self):
+        index = candidates((1, "Amber Orchard", "Red", "Week 3 v3.6.14"))
+        for local in (install("Amber Orchard Week 1", creator="Red"),
+                      install("Amber Orchard Ch. 2"), dict(install("Amber Orchard"), version="First Season")):
+            self.assertEqual(match_copy(local, ROOTS, index)["id"], "1")
+        self.assertEqual(work_label("Amber Orchard Ch. 1-4 v1.01"), "Amber Orchard")
+        self.assertEqual(work_label("Amber Orchard Week 3 v3.6.14"), "Amber Orchard")
 
     def test_package_alias_resolves_title_tie(self):
         index = candidates((1, "Lunar Legacy", "Acme", "1"), (2, "Moonbound", "Acme", "1"))

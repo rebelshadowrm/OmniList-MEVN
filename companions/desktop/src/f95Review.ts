@@ -80,8 +80,8 @@ export function sourceLabel(preview: ThreadPreview) {
 
 export function confirmationEffect(preview: ThreadPreview) {
   const outcome = !preview.byId && preview.fromSearch && preview.canEnrich
-    ? "Confirming this copy can automatically fill in its existing public page if the website supports it."
-    : "This saves a local link for this copy. It won’t fill in a public page automatically.";
+    ? "Desktop can fill in the existing page or combine a placeholder with the verified F95 page."
+    : "This saves a local link. If OmniList already has a verified page for the thread, Desktop can use it."
   return outcome + " Ratings, progress and saves stay unchanged.";
 }
 

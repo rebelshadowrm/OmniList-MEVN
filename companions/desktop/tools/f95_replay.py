@@ -15,11 +15,12 @@ NUMBER = r"\d+|one|two|three|four|five|six|seven|eight|nine|ten|i{1,3}|iv|vi{0,3
 ORDINALS = dict(zip("first second third fourth fifth sixth seventh eighth ninth tenth".split(), range(1, 11)))
 NUMBER_WORDS = dict(zip("one two three four five six seven eight nine ten i ii iii iv v vi vii viii ix x".split(),
                         [*range(1, 11), *range(1, 11)]))
-PART = re.compile(rf"(?i)\b(?:(book|season|volume|act|part|week)\s*({NUMBER})|"
-                  rf"({'|'.join(ORDINALS)})\s+(book|season|volume|act|part|week)|b(\d+))\b")
+PART_NAME = r"book|season|volume|act|part|week|chapter|chp?|episode|ep"
+PART = re.compile(rf"(?i)\b(?:({PART_NAME})s?\.?\s*({NUMBER})|"
+                  rf"({'|'.join(ORDINALS)})\s+({PART_NAME})|b(\d+))\b")
 EDITION = re.compile(r"(?i)\b(remake|rework|remaster(?:ed)?|redux|reboot)\b")
-PART_TAIL = re.compile(rf"(?i)(?:\s*[-:()]\s*|\s+)(?:(?:book|season|volume|act|part|week)\s*(?:{NUMBER})|"
-                       rf"(?:{'|'.join(ORDINALS)})\s+(?:book|season|volume|act|part|week)|"
+PART_TAIL = re.compile(rf"(?i)(?:\s*[-:()]\s*|\s+)(?:(?:{PART_NAME})s?\.?\s*(?:{NUMBER})(?:\s+(?:to\s+)?(?:{NUMBER}))?|"
+                       rf"(?:{'|'.join(ORDINALS)})\s+(?:{PART_NAME})|"
                        r"remake|rework|remaster(?:ed)?|redux|reboot)\s*\)?$")
 BUILD_TAIL = re.compile(r"(?i)(?:\s+|^)(?:v(?:ersion)?\s*)?\d+(?:\.\d+)+[a-z0-9.]*"
                         r"(?:\s+(?:alpha|beta|public|patreon|gold|compressed|extended|supporter|pc|win|windows|mac|linux|"
@@ -58,7 +59,7 @@ def build_title(value):
 
 
 def work_label(value):
-    label = display_label(value)
+    label = BUILD_TAIL.sub("", PACKAGE_TAIL.sub("", display_label(value))).rstrip(" .??")
     while base := PART_TAIL.sub("", label).strip():
         if base == label:
             break
@@ -137,7 +138,8 @@ def qualifiers(values):
                 result.add((kind.casefold(), int(number) if number.isdecimal() else NUMBER_WORDS[number.casefold()]))
         for match in EDITION.finditer(label):
             result.add((match[0].casefold().removesuffix("ed"), 1))
-    return result
+    names = {"ch": "chapter", "chp": "chapter", "ep": "episode"}
+    return {(names.get(kind, kind), number) for kind, number in result}
 
 
 def creator_key(value):
@@ -189,14 +191,8 @@ def match_copy(install, roots, index, thread_pages=None, *, allow_parent=True, e
                 named_editions = {part for part in qualifiers([label]) if EDITION.fullmatch(part[0])}
                 compatible = not named_parts or bool(local_parts & named_parts) and not (
                     {part for part in named_parts if part[0] in local_kinds} - local_parts)
-                provider_editions = qualifiers([candidate["title"], candidate.get("version", "")])
-                if named_editions and not named_editions & (provider_editions | evidenced_editions(entity, thread_pages or {})):
+                if named_editions and not named_editions & (named_parts | evidenced_editions(entity, thread_pages or {})):
                     compatible = False
-                # A numbered week belongs to the same series only when the
-                # provider actually lists it, even if its work title is broad.
-                weeks = {part for part in local_parts if part[0] == "week"}
-                if weeks and not weeks <= provider_editions | evidenced_editions(entity, thread_pages or {}):
-                    compatible = same_title = False
                 collection = plausible if same_title or compatible else mismatched_parts
                 entries = collection.setdefault(entity, [])
                 if candidate not in entries:
@@ -209,22 +205,7 @@ def match_copy(install, roots, index, thread_pages=None, *, allow_parent=True, e
                 {"id": entity, "variants": variants} for entity, variants in sorted(mismatched_parts.items())]}
         return {**result, "reason": "no_title_candidate" if labels else "insufficient_title_evidence"}
 
-    def explicit_part_conflict(entity):
-        # A release may state its season or book only in its version. A
-        # unique title, alias or creator cannot resolve contradictory parts.
-        remote = qualifiers([item for variant in plausible[entity]
-                             for item in (variant["title"], variant.get("version") or "")])
-        # A release history may explicitly include earlier weeks. This can
-        # propose an ID for review, never confirm it or transfer a page.
-        history = evidenced_editions(entity, thread_pages or {})
-        if {p for p in local_parts if p[0] == "week"} <= history:
-            remote = {p for p in remote if p[0] != "week"}
-        return any(len({value for key, value in local_parts | remote if key == kind}) > 1
-                   for kind in local_kinds)
-
     if len(choices) == 1:
-        if explicit_part_conflict(choices[0]["id"]):
-            return {**result, "reason": "different_named_part"}
         return {**result, "id": choices[0]["id"], "reason": "unique_work_title"}
 
     known_creators = {creator_key(c["name"]) for c in install["creators"]} - {""}
@@ -246,8 +227,6 @@ def match_copy(install, roots, index, thread_pages=None, *, allow_parent=True, e
     signals = {kind: sorted(ids) for kind, ids in votes.items()}
     if len(narrowed) == 1:
         entity, = narrowed
-        if explicit_part_conflict(entity):
-            return {**result, "reason": "conflicting_tie_evidence", "tieEvidence": signals}
         return {**result, "id": entity, "reason": "title_tie_resolved", "tieEvidence": signals}
     return {**result, "reason": "conflicting_tie_evidence" if votes and not narrowed else "competing_threads",
             "tieEvidence": signals}

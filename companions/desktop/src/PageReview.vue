@@ -3,12 +3,12 @@ import {computed, onBeforeUnmount, ref} from "vue"
 import {action, useLibrary} from "./library"
 
 type Target = {
-  media:string; approval:string; id:string; title:string; providerTitle:string; copies:number; pending?:boolean; deferred?:boolean; manual?:boolean
+  media:string; approval:string; id:string; title:string; providerTitle:string; copies:number; pending?:boolean; deferred?:boolean; manual?:boolean; canonicalPage?:{mediaId:string}
 }
 type Update = { title:string; id:string; provider:string; receipt:string; current:boolean }
 type Held = { title:string; pageTitle?:string; media?:string; copies:number; reason:string; approval?:string }
 type Preview = { supported:boolean; held:number; candidates:Target[]; recent:Update[]; heldPages?:Held[] }
-type Result = { promoted:number; held:number; retryAt?:number }
+type Result = { promoted:number; held:number; personalConflicts?:number; retryAt?:number }
 const props = defineProps<{disabled:boolean}>()
 const emit = defineEmits<{error:[message:string]; recover:[approval:string]}>()
 const db = useLibrary()
@@ -103,7 +103,7 @@ async function apply() {
   saving.value=true
   paused.value=false
   message.value="Checking the selected pages…"
-  let applied=0, held=0
+  let applied=0, held=0, personalConflicts=0
   try {
     // Preserve the user's exact selection across a fresh account read. Newly
     // discovered targets and any changes to the approved copies need a new preview.
@@ -119,6 +119,7 @@ async function apply() {
       message.value="Checking " + row.providerTitle + " · " + applied + " updated"
       const result=await request<Result>("apply",{media:row.media,approval:row.approval})
       if (!live()) return
+      personalConflicts += result.personalConflicts || 0
       if (result.promoted) applied++
       else if (result.retryAt && result.retryAt*1000>Date.now()) {
         resume=" Try again after "+new Date(result.retryAt*1000).toLocaleTimeString()+"."
@@ -128,7 +129,8 @@ async function apply() {
     }
     if (live()) {
       message.value=(paused.value ? "Paused. " : "") + applied + (applied===1 ? " page updated." : " pages updated.") +
-        (held ? " "+held+" held for review." : "")+resume
+        (held ? " "+held+" held for review." : "")+
+        (personalConflicts ? " Compare the existing list entries to resolve differences in personal data." : "")+resume
       await recheck()
     }
   } catch (error) {
@@ -202,6 +204,7 @@ defineExpose({preview,hold,apply,recheck,holdOnly,needsRefresh,ready,busy})
               <strong>{{ row.title }}</strong>
               <span v-if="row.providerTitle!==row.title"> → {{ row.providerTitle }}</span> · F95 #{{ row.id }}
             </label>
+            <small v-if="row.canonicalPage">Use the existing OmniList page for this thread</small>
             <small v-if="row.pending">Only if the local match is confirmed</small>
             <small v-else-if="row.manual">You chose this listing for the installed game.</small>
             <small v-if="row.deferred">On hold for automatic linking</small>

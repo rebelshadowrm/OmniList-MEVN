@@ -4,7 +4,7 @@
 use super::*;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const RESOLVER: i64 = 2;
+const RESOLVER: i64 = 3;
 
 fn now() -> i64 {
     SystemTime::now()
@@ -149,6 +149,7 @@ impl Library {
                 result:r.get(3)?,failures:r.get(4)?,retry_at:r.get(5)?,receipt:r.get(6)?})))?
             .collect::<rusqlite::Result<HashMap<_,_>>>()?;
         let current_time = now();
+        let parts = regex::Regex::new(r"(?i)\b(?:weeks?|chapters?|ch|episodes?|ep|seasons?|parts?)\.?\s*(?:\d|one\b|two\b|three\b)")?;
         let mut next = Vec::new();
         for mut row in self.f95_rows()? {
             if known.contains(&row.media)
@@ -168,7 +169,16 @@ impl Library {
                 Some((e, d)) => stamp(e, d)?,
                 None => "new".into(),
             };
-            let receipt = checkpoints.get(&row.install.installation).filter(|c| {
+            let previous = checkpoints.get(&row.install.installation);
+            if !retry && previous.is_some_and(|c| c.resolver == 2 && c.evidence == row.install.evidence
+                && c.result == prior && c.failures == 0)
+                && row.current().is_some_and(|d| d.reason != Reason::DifferentNamedPart
+                    && !(d.reason == Reason::NoTitleCandidate && (parts.is_match(&row.install.title)
+                        || row.install.file_identity["title"].as_str().is_some_and(|title| parts.is_match(title)))))
+            {
+                continue;
+            }
+            let receipt = previous.filter(|c| {
                 c.evidence == row.install.evidence && c.resolver == RESOLVER && c.result == prior
             });
             let rank = match row.current() {

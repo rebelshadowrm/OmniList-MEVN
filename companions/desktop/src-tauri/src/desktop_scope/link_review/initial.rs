@@ -62,7 +62,6 @@ pub(super) fn settled_threads(
             || !remote["verifiedProviders"]
                 .as_array()
                 .is_some_and(|v| v.iter().any(|p| p == "F95"))
-            || !item.matches_page(&remote["media"]["title"], &remote["media"]["creator"])
             || (remote["status"] == "planning"
                 && remote["statusChosen"] != true
                 && row["played"] == true
@@ -87,7 +86,7 @@ pub(super) fn settled_threads(
 // "Needs details" is a catalog flag. An already verified source does not
 // need another provider lookup just because some descriptive fields are empty.
 fn needs_account_work(row: &Value, protected: bool, verified: usize) -> bool {
-    if row["correctProfile"] == true {
+    if row["correctProfile"] == true || protected && row["reconcileF95"] == true {
         return true;
     }
     // A name, a pasted ID or a second catalog result cannot replace an
@@ -327,8 +326,8 @@ impl Library {
                 // A package suggestion cannot decide which existing entry to
                 // keep or whether two releases are interchangeable.
                 // Never use an edited display version as a package signal.
-                if (owners[id].len() != 1 && !binding.has_source())
-                    || detected.as_deref() != row["version"].as_str()
+                if !binding.has_source() &&
+                    (owners[id].len() != 1 || detected.as_deref() != row["version"].as_str())
                 {
                     continue;
                 }
@@ -652,7 +651,8 @@ impl Library {
                 continue;
             }
             match page["state"].as_str() {
-                Some("tracked" | "available") if matches(&page["title"], &page["creator"]) => {}
+                Some("tracked" | "available") if matches(
+                    page.get("providerTitle").unwrap_or(&page["title"]), &page["creator"]) => {}
                 Some("missing") => {
                     let last = self.link_attempt(account, id)?;
                     if last["state"] == "conflict" || last["expected"].is_object() {
@@ -913,7 +913,6 @@ mod tests {
             ("/verifiedProviders", json!(["VNDB"])),
             ("/media/externalRefs/0/externalId", json!("1235")),
             ("/media/id", json!("other")),
-            ("/media/title", json!("Open Garden Deluxe")),
             ("/savedWorkRevision", json!(0)),
         ] {
             let mut changed = page.clone();

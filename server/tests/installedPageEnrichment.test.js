@@ -517,3 +517,48 @@ test('a confirmed Ren’Py package can restore a possessive character name only 
         assert.equal((await send(api+'/catalog/public/'+item.mediaId,null)).title,article)
     })
 })
+
+
+test('a reviewed F95 ID reuses its verified page and retires only a compatible intake',async()=>{
+    await withSite(async({account,send,restart})=>{
+        await restart(undefined,false,'http://127.0.0.1:1')
+        const a=await account('f95-canonical')
+        const write=(row,status=200,key=randomUUID())=>send(api+'/imports',a.desktop,body(row),status,key)
+        const identity=sourceIdentity('F95','95812')
+        const work=await Entity.create({kind:'GAME',title:'Orchard Story',workState:'details-under-review'})
+        await Source.create({...identity,entityId:work._id,lastSuccessAt:new Date(),
+            metadata:{title:work.title,threadId:identity.externalId,threadUrl:identity.url,
+                developer:'Ocean Works',currentVersion:'Week 3 v3.6.14'}})
+        const canonical=result(await write({baseRevision:0,media:{kind:'GAME',id:String(work._id)},patch:{visibility:'public'}}))
+        const lookup={threads:[identity.externalId]}
+        assert.equal((await send(api+'/game-cleanup-evidence',a.desktop,lookup)).rows[0].state,'tracked')
+        assert.equal((await send(api+'/game-cleanup-evidence',a.browser,lookup)).rows[0].state,'unverified')
+        const input=create('a','OrchardStory Week 1')
+        input.patch={visibility:'public',status:'playing'}
+        const local=result(await write(input))
+        const request=attach(local,identity.externalId,credit(local,'a',work.title))
+        request.media.canonicalPage={mediaId:canonical.mediaId,trackingId:canonical.trackingId,
+            trackingRevision:canonical.trackingRevision}
+        const stale=structuredClone(request)
+        stale.media.canonicalPage.trackingRevision++
+        await write(stale,409)
+        const key=randomUUID()
+        const accepted=await write(request,200,key)
+        assert.deepEqual(await write(request,200,key),accepted)
+        assert.equal(result(accepted).mediaId,canonical.mediaId)
+        assert.equal(result(accepted).trackingId,canonical.trackingId)
+        assert.equal(result(accepted).tracking.status,'playing')
+        assert.equal(result(accepted).workState,'details-under-review')
+        assert.equal(String((await Entity.findById(local.mediaId)).mergedInto),canonical.mediaId)
+        assert.equal(await Item.countDocuments({user:a.owner}),1)
+        assert.equal(await Item.exists({_id:local.trackingId}),null)
+        assert.equal(await Source.countDocuments({source:'F95',externalId:identity.externalId}),1)
+        const replay=await send(api+'/sync',a.desktop)
+        assert.ok(replay.changes.some(c=>c.id===local.trackingId && c.deleted))
+        const edited=result(await write(create('b','Orchard Story Other Install')))
+        const protectedRequest=attach(edited,identity.externalId,credit(edited,'b',work.title))
+        protectedRequest.media.canonicalPage={...request.media.canonicalPage,trackingRevision:result(accepted).trackingRevision}
+        assert.equal((await write(protectedRequest,409)).code,'personal_reconciliation_required')
+        assert.equal((await read(edited)).rating,8)
+    })
+})

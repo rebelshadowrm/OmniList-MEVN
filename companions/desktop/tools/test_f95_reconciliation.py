@@ -111,16 +111,11 @@ class ReconciliationTests(unittest.TestCase):
         index.add(self.game)
         self.assertEqual(index.matches([("Garden Lantrens", "parent_search_only")]), [])
 
-    def test_a_numbered_week_requires_specific_release_evidence(self):
-        game = prepare(row("Garden Lanterns Week 2"), read_package=False)
-        install, roots, _, _ = game
-        for version in ["", "Week 3 v1.0", "0.2"]:
+    def test_a_numbered_week_matches_the_work_across_listed_versions(self):
+        install, roots, _, _ = prepare(row("Garden Lanterns Week 2"), read_package=False)
+        for version in ["", "Week 3 v1.0", "0.2", "Week 2 v1.0"]:
             pages = candidate_index({0: [dict(self.game, version=version)]})
-            answer = match_copy(install, roots, pages, {})
-            self.assertIsNone(answer.get("id"))
-            self.assertEqual(answer["reason"], "different_named_part")
-        pages = candidate_index({0: [dict(self.game, version="Week 2 v1.0")]})
-        self.assertEqual(match_copy(install, roots, pages, {})["id"], "42")
+            self.assertEqual(match_copy(install, roots, pages, {})["id"], "42")
 
     def test_cooldown_and_second_sweep_use_the_same_job_receipt(self):
         messages = []

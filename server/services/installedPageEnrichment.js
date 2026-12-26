@@ -5,7 +5,7 @@ const Device = require('../models/companionDevice')
 const Entity = require('../models/catalogEntity')
 const Source = require('../models/entitySource')
 const Item = require('../models/mediaListItem')
-const {Receipt, GameSourceClaim, Reference} = require('../models/companion')
+const {Receipt, GameHistory, GameSourceClaim, Reference} = require('../models/companion')
 const {sourceIdentity} = require('../utils/gameInput')
 const {ApiError} = require('../utils/companionInput')
 const {snapshotPatch,cachedVndb} = require('./gameCatalog')
@@ -274,6 +274,80 @@ async function enrich(context,row,previous,preview,intake) {
     return {entity,resolution:'identified',recovery}
 }
 
+async function reconcile(context,row,previous,tracking,{gameIntakeKey,selected,editTracking,redirectCollections}) {
+    const {owner,session} = context
+    const {trackingId,installedMatch,canonicalPage} = row
+    const old = previous.value.media
+    const {fenceSharedWork,byId,serialize} = require('./companionCatalog')
+    const {untouched} = require('./installedGameCopies')
+    const {hasPageActivity} = require('./gameDuplicates')
+    const [ref] = row.media.externalRefs
+    const identity = sourceIdentity('F95',ref.externalId)
+    const source = await Source.findOne({source:'F95',externalId:identity.externalId}).session(session).lean()
+    const target = source && await byId(null,source.entityId,session)
+    if (!verifiedGameSource(source) || !target || target.provisionalOwner ||
+        !['GAME','VN','AVN'].includes(target.kind) ||
+        String(source.entityId) !== canonicalPage.mediaId || String(target._id) !== canonicalPage.mediaId ||
+        text(source.metadata.title) !== text(installedMatch.title) ||
+        credit(source.metadata.developer) !== credit(installedMatch.developer) ||
+        old.id === canonicalPage.mediaId || old.kind !== 'GAME' || old.provisional ||
+        old.workState !== 'details-under-review' || old.externalRefs?.length ||
+        previous.value.visibility !== 'public' || installedMatch.pageId !== old.id) review()
+    const intake = gameIntakeKey(owner,installedMatch.localKey)
+    const oldFilter = {_id:old.id,kind:'GAME',workIntakeKey:intake,provisionalOwner:null,
+        mergedInto:null,identityRevision:old.revision,workState:'details-under-review'}
+    const page = await Entity.findOne(oldFilter).select(selectPrivate).session(session).lean()
+    const prior = await Item.findOne({_id:trackingId,user:owner,catalogEntityId:old.id,mediaIdentityId:old.id,
+        'companion.gameIntake':intake}).select(selected+' +privateExactResume').session(session).lean()
+    if (!page || !prior || page.overrides?.description ||
+        page.overrides?.title && !await defaultTitle(owner,page,trackingId,session) ||
+        page.snapshot || page.publication ||
+        await Item.exists(shared(old.id,trackingId)).session(session) ||
+        await Source.exists({entityId:old.id}).session(session) ||
+        await Reference.exists({$or:[{mediaId:old.id},{key:ref.key,mediaId:{$ne:target._id}}]}).session(session) ||
+        await GameSourceClaim.exists({owner,trackingId,key:{$ne:ref.key}}).session(session) ||
+        await hasPageActivity(page._id,session)) review()
+
+    const rows = await tracking.byMedia(canonicalPage.mediaId)
+    const [destination] = rows
+    if (rows.length > 1 || (destination && String(destination.resourceId)) !== canonicalPage.trackingId ||
+        destination && (destination.sequence !== canonicalPage.trackingRevision || destination.value.visibility !== "public")) review()
+    await fenceSharedWork(page._id,session)
+    await fenceSharedWork(target._id,session)
+    const media = await serialize(target,session)
+    let retained = trackingId
+    if (destination) {
+        retained = canonicalPage.trackingId
+        const keep = await Item.findOne({_id:retained,user:owner,catalogEntityId:target._id,mediaIdentityId:target._id})
+            .select(selected).session(session).lean()
+        const promote = prior.status === 'playing' && keep?.status === 'planning' && !keep.companion?.statusChosen
+        if (!keep || !untouched(prior,promote ? {...keep,status:'playing'} : keep)) {
+            throw new ApiError(409,'personal_reconciliation_required',
+                'Both entries have personal data. Review the two list entries before combining them.')
+        }
+        // Event keys are idempotent across retries. The transaction rejects
+        // a collision without dropping either history.
+        try {
+            await GameHistory.updateMany({owner,trackingId},{$set:{trackingId:retained}},{session})
+        } catch (error) {
+            if (error.code !== 11000) throw error
+            throw new ApiError(409,'personal_reconciliation_required','Both entries contain the same play-history key. Review their history before combining.')
+        }
+        await GameSourceClaim.deleteMany({owner,trackingId,key:ref.key},{session})
+        if (promote) await editTracking(context,{baseRevision:destination.sequence,patch:{status:'playing'}},
+            destination,media,{publicTracking:true})
+        context.retiredGames ??= []
+        context.retiredGames.push({item:prior,retainedTrackingId:keep._id,retainedMediaId:target._id,
+            originalRevision:old.revision,retiredAt:new Date()})
+        if (!(await Item.deleteOne({_id:prior._id,user:owner,catalogEntityId:page._id},{session})).deletedCount) review()
+    } else {
+        await editTracking(context,row,previous,media,{publicTracking:true})
+    }
+    await redirectCollections(page._id,target._id,session)
+    if (!(await Entity.updateOne(oldFilter,{$set:{mergedInto:target._id},$inc:{identityRevision:1}},{session})).matchedCount) review()
+    return {entity:target,trackingId:retained}
+}
+
 async function recent(owner,before) {
     // Private recovery fields never leave this service. A receipt may cover
     // several independent pages. The user can undo one of them at a time.
@@ -333,4 +407,4 @@ async function undo(owner,device,key,request,{mutate,saveTrackingBinding,selecte
     },authorize(owner,device))
 }
 
-module.exports = {enrich,recent,undo,authorize,currentVndbChoice}
+module.exports = {reconcile,enrich,recent,undo,authorize,currentVndbChoice}

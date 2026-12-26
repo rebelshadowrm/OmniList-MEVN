@@ -269,7 +269,7 @@ async function choose(copy: Copy, mode: "confirm" | "undo") {
   if (!id || checking.value || busy.value || db.busy || loading.value ||
       (mode === "confirm" && (!seen || titleExpired.value || !unchanged(copy,seen)))) return;
   const generation = db.accountGeneration;
-  const enrich = mode === "confirm" && !seen?.byId && seen?.fromSearch && seen.canEnrich;
+  const reconcile = mode === "confirm" && !!db.account;
   writing = db.busy = true;
   error.value = "";
   try {
@@ -280,11 +280,11 @@ async function choose(copy: Copy, mode: "confirm" | "undo") {
     if (generation !== db.accountGeneration) return;
     review();
     db.message = mode === "undo" ? "Local confirmation removed. This match won’t be chosen automatically." :
-      enrich ? "Thread confirmed. Checking the account link." : "Thread confirmed on this PC.";
+      reconcile ? "Thread confirmed. Checking the account link." : "Thread confirmed on this PC.";
     await db.refresh(false,[copy.media]);
     if (generation !== db.accountGeneration) return;
     await load();
-    if (enrich && generation === db.accountGeneration) void db.linkInstalled(false,false);
+    if (reconcile && generation === db.accountGeneration) void db.linkInstalled(false,false);
   } catch (e) {
     if (generation !== db.accountGeneration) return;
     review();
@@ -361,7 +361,7 @@ onUnmounted(() => {
 <template>
   <section class="panel f95-review" aria-labelledby="f95-discovery-title">
     <h2 id="f95-discovery-title">{{ media ? 'Review F95 match' : 'F95 connection' }}</h2>
-    <p v-if="media">Compare the game, developer and edition before confirming a match.</p>
+    <p v-if="media">Choose the F95 listing for this installation. A listing may cover several parts or releases.</p>
     <F95Account v-else />
     <div v-if="!media && connection?.enabled" class="discovery-controls">
       <template v-if="db.f95?.memberId && !db.needsF95SignIn && !db.pairingF95">

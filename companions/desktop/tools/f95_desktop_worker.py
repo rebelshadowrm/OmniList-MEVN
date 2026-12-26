@@ -413,26 +413,6 @@ def lookup(connector, prepared, cache, stop, *, covers=None, catalogue=None, for
         failure = search("search", keyword, "keyword")
         decision = decide()
 
-    # One base work can have several releases. A first post can corroborate an
-    # edition without implying any version upgrade across those releases.
-    if (catalogue is not None and complete() and decision["reason"] == "different_named_part"
-            and len(decision["choices"]) == 1 and not stop.is_set()):
-        entity = decision["choices"][0]["id"]
-        if entity not in pages:
-            attempt = dict(field="thread", term=entity, pages=0, results=0, limited=False)
-            queries.append(attempt)
-            try:
-                page = connector.thread_evidence(entity)
-                attempt["pages"] = 1
-                if catalogue.remember_thread(entity, page):
-                    attempt["results"] = 1
-                    pages[entity] = page
-                    decision = decide()
-                elif page["status"] not in (404, 410):
-                    failure = SearchFailure("parser_failure" if page["status"] == 200 else "provider_http_error")
-            except SearchFailure as error:
-                failure = error
-
     if (forum and not failure and not stop.is_set()
             and (decision["reason"] == "no_title_candidate" or any(q["limited"] for q in queries))):
         # Forum results may include discussion threads. Offer for review only.

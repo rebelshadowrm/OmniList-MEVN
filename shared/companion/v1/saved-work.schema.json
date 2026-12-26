@@ -553,7 +553,7 @@
           "type":"object","additionalProperties":false,
           "properties":{"revision":{"const":1},"profileEntries":{"type":"boolean"},"catalogMatches":{"type":"boolean"},
             "combineCopies":{"type":"boolean"},"lookupBeforeCreate":{"type":"boolean"},
-            "addF95Source":{"type":"boolean"},"enrichInPlace":{"type":"boolean"},"undoEnrichment":{"type":"boolean"},
+            "addF95Source":{"type":"boolean"},"enrichInPlace":{"type":"boolean"},"undoEnrichment":{"type":"boolean"},"reconcileF95":{"type":"boolean"},
             "reviewVndb":{"type":"boolean"}},
           "required":["revision"]
         },
@@ -843,6 +843,10 @@
         "saved": {
           "$ref": "#/$defs/binding"
         },
+        "reconciledFrom": {
+          "type":"object","additionalProperties":false,"required":["mediaId","trackingId"],
+          "properties":{"mediaId":{"$ref":"#/$defs/id"},"trackingId":{"$ref":"#/$defs/id"}}
+        },
         "retryAt": {
           "type": "string",
           "format": "date-time"
@@ -1025,11 +1029,19 @@
         "pageId":{"$ref":"#/$defs/id"},
         "localKey":{"type":"string","pattern":"^desktop-install:[a-f0-9]{64}$"},
         "title":{"type":"string","minLength":1,"maxLength":500},
-        "developer":{"type":"string","minLength":1,"maxLength":160},
+        "developer":{"type":"string","maxLength":160},
         "projectAlias":{"const":true},
         "ownerChoice":{"const":true}
       },
       "not":{"required":["projectAlias","ownerChoice"]}
+    },
+    "canonicalGamePage": {
+      "type":"object","additionalProperties":false,"required":["mediaId"],
+      "properties":{
+        "mediaId":{"$ref":"#/$defs/id"},"trackingId":{"$ref":"#/$defs/id"},
+        "trackingRevision":{"type":"integer","minimum":1}
+      },
+      "dependentRequired":{"trackingId":["trackingRevision"],"trackingRevision":["trackingId"]}
     },
     "pageReceiptKey": {"type":"string","pattern":"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$"},
     "installedPageHistory": {
@@ -1106,7 +1118,8 @@
             "engine":{"enum":["Ren'Py","Unity","RPG Maker","Godot","KiriKiri","Unreal","Electron"]},
             "completeGamePage":{"const":true},
             "addF95Source":{"const":true},
-            "installedMatch":{"$ref":"#/$defs/installedMatch"}
+            "installedMatch":{"$ref":"#/$defs/installedMatch"},
+            "canonicalPage":{"$ref":"#/$defs/canonicalGamePage"}
           },
           "required": [],
           "anyOf": [
@@ -1148,6 +1161,11 @@
             {
               "if":{"required":["completeGamePage"]},
               "then":{"required":["installedMatch"]}
+            },
+            {
+              "if":{"required":["canonicalPage"]},
+              "then":{"required":["completeGamePage","installedMatch","externalRefs"],
+                "properties":{"externalRefs":{"type":"array","items":{"type":"object","properties":{"provider":{"const":"F95"}}}}}}
             },
             {
               "if":{"anyOf":[{"required":["installedMatch"]},{"required":["addF95Source"]}]},

@@ -3,6 +3,7 @@
 use super::*;
 mod before_create;
 mod review;
+
 pub(super) mod receipts;
 
 pub(super) fn supports_enrichment(capabilities: &Value) -> bool {
@@ -119,6 +120,26 @@ fn catalog_matches(client:&Client, account:&mut catalog::Account, works:&[Local]
     Ok(verified)
 }
 
+pub(super) fn canonical_target(work: &Local, page: &Value) -> Option<Value> {
+    let entity = page["mediaId"].as_str()?;
+    let state = page["state"].as_str()?;
+    if !matches!(state, "available" | "tracked") || page["verification"] != "verified"
+        || work.row["entity"].as_str()? == entity || work.thread()? != page["thread"]
+        || work.row["identify"] == true || !work.row["references"].as_array()?.is_empty()
+        || page["providerTitle"].as_str()?.trim().is_empty()
+        || (work.row["hold"] != "" && work.row["sharedThread"] != true)
+    {
+        return None;
+    }
+    let mut target = json!({"mediaId":entity});
+    if state == "tracked" {
+        if page["visibility"] == "private" { return None; }
+        target["trackingId"] = json!(page["trackingId"].as_str()?);
+        target["trackingRevision"] = json!(page["trackingRevision"].as_u64()?);
+    }
+    Some(target)
+}
+
 fn single_reference(item: &Local) -> Option<(&'static str, &str)> {
     let refs = item.row["references"].as_array()?;
     if let Some(thread) = item.thread() {
@@ -168,9 +189,6 @@ impl Library {
     }
 
     pub(super) fn scanned_work(&self, row: &Value) -> bool {
-        if row["sharedThread"] == true {
-            return false;
-        }
         row["copies"].as_u64().unwrap_or(0) > 0 && row["installs"].as_array().is_some_and(|copies|
             copies.iter().any(|copy| copy["current"] == true) && copies.iter().filter(|c| c["current"] == true).all(|copy| {
                 self.db.query_row(
@@ -329,12 +347,38 @@ impl Library {
                 let current = owner.iter().find(|(_, _, row)| {
                     work.row["entity"].is_string() && row["media"]["id"] == work.row["entity"]
                 });
+                let canonical = if capability["installedGamePages"]["reconcileF95"] == true {
+                    if let Some((binding, page)) = current.zip(work.thread().and_then(|id| pages.get(id))) {
+                        self.reconciliation_proposal(account,work,binding,page)?
+                    } else {
+                        Value::Null
+                    }
+                } else {
+                    Value::Null
+                };
                 if let Some(digest) = approval {
-                    let candidate = self.checked_page(account,work,current)?;
+                    let candidate = if canonical.is_object() { canonical.clone() }
+                        else { self.checked_page(account,work,current)? };
                     ensure!(candidate["approval"] == digest,
                         "The match or enrollment changed. Check this page again.");
                 }
                 if work.row["entity"].is_string() && current.is_none() {
+                    held += 1;
+                    continue;
+                }
+                if canonical.is_object() && (approval.is_some() || !choices.contains_key(work.media())) {
+                    let (tracking, revision, _) = current.unwrap();
+                    let proof = json!({"pageId":work.row["entity"],"localKey":installed_page(work)["media"]["localKey"],
+                        "title":canonical["providerTitle"], "developer":canonical["developer"].as_str().unwrap_or("")});
+                    entries.push(Submission {work,previous:Some(tracking),body:json!({
+                        "baseRevision":revision,"trackingId":tracking,"patch":{},
+                        "media":{"kind":"GAME","completeGamePage":true,"installedMatch":proof,
+                            "canonicalPage":canonical["canonicalPage"],
+                            "externalRefs":[{"domain":"GAME","provider":"F95","externalId":canonical["id"]}]}
+                    })});
+                    continue;
+                }
+                if work.row["sharedThread"] == true {
                     held += 1;
                     continue;
                 }
@@ -459,6 +503,7 @@ impl Library {
     fn submit_pages(&mut self,client:&Client,account:&mut catalog::Account,
         entries:&[Submission<'_>],proofs:&BTreeMap<String,String>,delay:i64,mut held:usize)->Result<Value> {
         let mut receipts = Vec::new();
+        let mut personal_conflicts = 0;
         let mut queue = vec![entries.iter().collect::<Vec<_>>()];
         while let Some(mut batch) = queue.pop() {
             if batch.is_empty() {
@@ -497,6 +542,11 @@ impl Library {
             if matches!(response.status().as_u16(), 400 | 409) {
                 // One changed or ambiguous work must not block the other games.
                 if batch.len() == 1 {
+                    if response.status().as_u16() == 409 && response.json::<Value>().is_ok_and(|body|
+                        body["code"] == "personal_reconciliation_required")
+                    {
+                        personal_conflicts += 1;
+                    }
                     held += 1;
                 } else {
                     let right = batch.split_off(batch.len() / 2);
@@ -521,9 +571,19 @@ impl Library {
                 let entity =
                     catalog::entity_id(binding["mediaId"].as_str().unwrap_or_default())?
                         .to_string();
+                let canonical = &entry.body["media"]["canonicalPage"];
+                let moved = canonical.is_object();
+                if moved {
+                    let from = &row["outcome"]["reconciledFrom"];
+                    ensure!(from["mediaId"] == entry.work.row["entity"]
+                        && from["trackingId"].as_str() == entry.previous
+                        && canonical["mediaId"] == entity
+                        && canonical["trackingId"].as_str().or(entry.previous) == Some(tracking.as_str()),
+                        "The Website returned a different reconciliation.");
+                }
                 if entry.body["media"]["completeGamePage"] == true || entry.body["media"]["addF95Source"] == true {
                     let source = &entry.body["media"]["externalRefs"][0];
-                    ensure!(entry.work.row["entity"] == entity &&
+                    ensure!((moved || entry.work.row["entity"] == entity) &&
                         binding["providerRefs"].as_array().is_some_and(|refs| refs.iter().any(|r|
                             r["provider"] == source["provider"] && r["externalId"] == source["externalId"])),
                         "Waiting for the verified source on the original game page.");
@@ -537,7 +597,7 @@ impl Library {
                 ensure!(
                     seen.insert(index)
                         && matches!(row["state"].as_str(), Some("saved" | "skipped"))
-                        && entry.previous.is_none_or(|old| old == tracking)
+                        && (moved || entry.previous.is_none_or(|old| old == tracking))
                         && (row["state"] == "skipped"
                             || binding["tracking"]["visibility"] == "public")
                         && (row["state"] == "skipped"
@@ -550,7 +610,7 @@ impl Library {
                     ensure!(entry.body["media"]["id"]==entity,"The Website returned a different game.");
                 }
                 let (members, proof) = &verified.copies[entry.work.media()];
-                let mut missing=false;
+                let mut missing=moved;
                 for member in members {
                     let existing:Option<String>=self.db.query_row(
                         "SELECT entity FROM desktop_enrollment WHERE media=?",[member],|r|r.get(0)).optional()?;
@@ -561,7 +621,8 @@ impl Library {
                     let source=reference["provider"].as_str().zip(reference["externalId"].as_str())
                         .map(|(p,id)|(p.to_owned(),id.to_owned()));
                     pending.push(receipts::PendingPage {members:members.clone(),proof:proof.clone(),
-                        tracking:tracking.clone(),page:entity.clone(),revision:binding["trackingRevision"].as_u64().unwrap(),source});
+                        tracking:tracking.clone(),page:entity.clone(),revision:binding["trackingRevision"].as_u64().unwrap(),source,
+                        replaces:moved.then(|| (entry.work.row["entity"].as_str().unwrap().to_owned(),entry.previous.unwrap().to_owned()))});
                 }
                 receipts.push((
                     entry,
@@ -576,7 +637,7 @@ impl Library {
         // A catalog-only miss or a cooldown did not change the account.
         // Do not re-download the library for a batch with no writes.
         if receipts.is_empty() {
-            return Ok(json!({"linked":0,"incomplete":0,"corrected":0,"promoted":0,"held":held,"retryAt":delay}));
+            return Ok(json!({"linked":0,"incomplete":0,"corrected":0,"promoted":0,"held":held,"personalConflicts":personal_conflicts,"retryAt":delay}));
         }
         crate::update_barrier::checkpoint()?;
         self.fetch_companion(client, account, false)?;
@@ -630,7 +691,7 @@ impl Library {
         }
         self.link_desktop_account(account)?;
         Ok(
-            json!({"linked":added,"incomplete":incomplete,"corrected":corrected,"promoted":promoted,"held":held,"retryAt":delay}),
+            json!({"linked":added,"incomplete":incomplete,"corrected":corrected,"promoted":promoted,"held":held,"personalConflicts":personal_conflicts,"retryAt":delay}),
         )
     }
 }

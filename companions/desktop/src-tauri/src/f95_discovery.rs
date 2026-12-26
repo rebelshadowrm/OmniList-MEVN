@@ -408,7 +408,8 @@ impl Library {
                      WHERE b.installation=i.id AND b.approved=0)))
              LEFT JOIN f95_confirmation c ON c.installation=i.id AND NOT EXISTS (
                  SELECT 1 FROM desktop_link_candidate b WHERE b.installation=c.installation
-                 AND b.evidence=c.evidence AND b.approved=1 AND b.fingerprint IS NOT coalesce(json_extract(o.details,'$.fingerprint'),json_extract(o.details,'$.linkFingerprint')))
+                 AND b.evidence=c.evidence AND b.approved=1 AND json_type(o.details,'$.fileIdentity.title') IS NOT 'text'
+                 AND b.fingerprint IS NOT coalesce(json_extract(o.details,'$.fingerprint'),json_extract(o.details,'$.linkFingerprint')))
              WHERE i.media_id=?1 AND i.available=1
              AND (c.thread IS NOT NULL OR json_type(r.decision,'$.thread')='object')
              AND NOT EXISTS(SELECT 1 FROM embedded_copy e WHERE e.installation=i.id)
@@ -481,7 +482,8 @@ impl Library {
                     SELECT id FROM installation WHERE media_id IN (SELECT value FROM json_each(?1))))
                 AND NOT EXISTS (
                   SELECT 1 FROM desktop_link_candidate b WHERE b.installation=c.installation
-                  AND b.evidence=c.evidence AND b.approved=1 AND b.fingerprint IS NOT coalesce(json_extract(o.details,'$.fingerprint'),json_extract(o.details,'$.linkFingerprint')))")?
+                  AND b.evidence=c.evidence AND b.approved=1 AND json_type(o.details,'$.fileIdentity.title') IS NOT 'text'
+                 AND b.fingerprint IS NOT coalesce(json_extract(o.details,'$.fingerprint'),json_extract(o.details,'$.linkFingerprint')))")?
             .query_map([&scope], |r| {
                 Ok((
                     (r.get::<_, String>(0)?, r.get::<_, String>(1)?),
@@ -943,8 +945,7 @@ impl Library {
             if enrolled && vndb_only(&value) {
                 continue;
             }
-            let identified=value["media"]["workState"]=="identified" && value["media"]["provisional"]!=true;
-            if (!retry && identified) || crate::companion::verified_game_refs(&value)
+            if crate::companion::verified_game_refs(&value)
                 .any(|(provider,_)|provider=="F95" || (!retry && provider=="VNDB")) {
                 known.insert(media);
             }
@@ -990,6 +991,7 @@ impl Library {
              LEFT JOIN f95_confirmation c ON c.installation=i.id AND c.evidence=?2 AND NOT EXISTS (
                  SELECT 1 FROM desktop_link_candidate b JOIN observation o ON o.installation=b.installation
                  WHERE b.installation=c.installation AND b.evidence=c.evidence AND b.approved=1
+                 AND json_type(o.details,'$.fileIdentity.title') IS NOT 'text'
                  AND b.fingerprint IS NOT coalesce(json_extract(o.details,'$.fingerprint'),json_extract(o.details,'$.linkFingerprint')))
              LEFT JOIN f95_lookup l ON l.installation=i.id AND l.evidence=?2
              WHERE i.id=?1 AND NOT EXISTS (SELECT 1 FROM provider_ref p WHERE p.media_id=i.media_id
