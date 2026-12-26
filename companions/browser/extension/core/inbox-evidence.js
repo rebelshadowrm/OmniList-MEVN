@@ -74,12 +74,17 @@ export async function inspectGames(account,threads) {
   ]);
   const coverage=!pc?'unavailable':pc.reason??(pc.complete?'complete':'partial');
   if (!pc?.complete) warnings.push('Desktop coverage is incomplete. You can add games missing from My List. Their tabs stay open until the installation check is complete.');
-  const unchecked=tracked?threads.length-proofs.size:threads.length;
+  // A slow full-list sync must not mask independently verified private
+  // pages. Never infer an absent tracking row from a failed sync.
+  const privatePage=p=>p?.state==='available'&&p.pageReady&&p.watchlist?.id&&Number.isSafeInteger(p.watchlist.revision);
+  const unchecked=threads.length-(tracked?proofs.size:[...proofs.values()].filter(privatePage).length);
   if (unchecked) warnings.push('Account check unavailable for '+unchecked+' of '+threads.length+' threads. Scan again to retry.');
   const info=new Map();
   for (const thread of threads) {
     const proof=proofs?.get(thread);
-    info.set(thread,{...classify(tracked&&proof,pc,tracked),proof,local:pc?.records.get(thread)});
+    const decision=classify(tracked||privatePage(proof)?proof:null,pc,tracked??[]);
+    if (!tracked) decision.actions=decision.actions.filter(name=>name==='archived');
+    info.set(thread,{...decision,proof,local:pc?.records.get(thread)});
   }
   return {info,warnings,comparison:{
     coverage,complete:pc?.complete===true,checked:threads.length-unchecked,

@@ -332,16 +332,18 @@ export async function resumeInbox(account) {
   return result;
 }
 
-async function proofReason(account,plan,candidate,tracking) {
+async function proofReason(account,plan,candidate,tracking,batch) {
   const {thread,action}=candidate;
   if (action==='duplicates') {
     // Even without enrollment, a live authenticated read must bind this
     // preview to the current owner. Missing PC coverage is allowed here.
-    await readDesktopInventory(account);
+    if (!batch.inventory) batch.inventory=readDesktopInventory(account);
+    await batch.inventory;
     return;
   }
   if (action==='archived') {
-    const page=(await readGameProof(account,[thread])).get(thread);
+    if (!batch.pages) batch.pages=readGameProof(account,batch.threads);
+    const page=(await batch.pages).get(thread);
     if (page?.state!=='available'||!page.watchlist?.id||!page.pageReady||
         await digest(page)!==await digest(plan.proofs[thread])) return 'Saved game changed. Preview again.';
     return;
@@ -354,11 +356,12 @@ async function proofReason(account,plan,candidate,tracking) {
   return verifyGame(account,proof,plan.tasks.find(t=>t.thread===thread),tracking);
 }
 
-async function finalReason(account,plan,candidate,tracking) {
+async function finalReason(account,plan,candidate,tracking,batch) {
   const {tabId,survivor}=candidate;
-  const reason=await proofReason(account,plan,candidate,tracking);
+  const reason=await proofReason(account,plan,candidate,tracking,batch);
   if (reason) return reason;
-  const archive=await checkCopies(plan.archiveId,plan.owner,plan.checksum);
+  if (!batch.archive) batch.archive=checkCopies(plan.archiveId,plan.owner,plan.checksum);
+  const archive=await batch.archive;
   const saved=archive.tabs.find(t=>t.tabId===tabId);
   if (!saved||saved.url!==candidate.url||f95Visit(saved.url)?.id!==candidate.thread) return stale;
   await requireOwner(account);
@@ -387,7 +390,7 @@ export async function closeInbox(account,token,selectedTabIds) {
   const rows=plan.candidates.filter(row=>selectedTabIds.includes(row.tabId));
   const archive=await checkCopies(plan.archiveId,plan.owner,plan.checksum);
   if (archive.source.session!==plan.session) throw Error(stale);
-  const tracking=new Map(rows.some(c=>c.action!=='duplicates')?
+  const tracking=new Map(rows.some(c=>!['duplicates','archived'].includes(c.action))?
     (await readFreshGameTracking(account)).map(row=>[row.id,row]):[]);
   const receipt={id:receiptKey(plan.archiveId),kind:'game-inbox',archiveId:plan.archiveId,account:{key:plan.owner},
     startedAt:now(),tabs:rows.map(({tabId})=>({tabId,state:'selected'}))};
@@ -400,10 +403,17 @@ export async function closeInbox(account,token,selectedTabIds) {
   });
   // A survivor selected for verified last-copy removal is always checked last.
   rows.sort((a,b)=>Number(b.action==='duplicates')-Number(a.action==='duplicates'));
-  for (const candidate of rows) {
+  // Bound network and two-copy archive checks on large windows. Owner,
+  // navigation, stack protection and surviving tabs are still checked per tab.
+  let batch;
+  for (const [index,candidate] of rows.entries()) {
+    if (!batch||index>=batch.end||Date.now()-batch.started>5000) {
+      const end=index+32;
+      batch={started:Date.now(),end,threads:[...new Set(rows.slice(index,end).filter(r=>r.action==='archived').map(r=>r.thread))]};
+    }
     const result=receipt.tabs.find(t=>t.tabId===candidate.tabId);
     try {
-      const reason=await finalReason(account,plan,candidate,tracking);
+      const reason=await finalReason(account,plan,candidate,tracking,batch);
       if (reason) Object.assign(result,{state:'kept',reason});
       else await removeAndCheck(result.tabId,result);
     } catch {

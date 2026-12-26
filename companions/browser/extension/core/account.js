@@ -545,7 +545,7 @@ export async function readFreshGameTracking(connection) {
   const tracked=new Map();
   let cursor=0;
   for (;;) {
-    const page=await api(connection,'/sync?after='+cursor+'&limit=200');
+    const page=await api(connection,'/sync?after='+cursor+'&limit=200',{timeout:28000});
     if (!Array.isArray(page?.changes)||!Number.isSafeInteger(page.cursor)||page.cursor<cursor||
         typeof page.hasMore!=='boolean'||page.hasMore&&page.cursor===cursor) {
       throw new Error('The Website returned incomplete game tracking.');
