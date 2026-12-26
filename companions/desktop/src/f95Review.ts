@@ -63,7 +63,7 @@ export async function lookupThread(installation: string, evidence: string, previ
   });
   if (!answer?.thread || answer.thread.id !== preview.thread.id ||
       !answer.thread.title?.trim() || !answer.thread.creator?.trim() || answer.byId !== true ||
-      answer.fromSearch !== false || answer.canEnrich !== false || answer.canLookup !== false ||
+      answer.fromSearch !== false || typeof answer.canEnrich !== "boolean" || answer.canLookup !== false ||
       answer.listingSource !== "checker-cache" || !answer.reviewToken?.trim() ||
       answer.reviewToken === preview.reviewToken || !answer.expiresAt || answer.expiresAt * 1000 <= Date.now()) {
     throw new Error("Desktop could not verify this public listing. Check the thread again.");
@@ -79,7 +79,7 @@ export function sourceLabel(preview: ThreadPreview) {
 }
 
 export function confirmationEffect(preview: ThreadPreview) {
-  const outcome = preview.fromSearch && preview.canEnrich
+  const outcome = (preview.fromSearch || preview.byId) && preview.canEnrich
     ? "Desktop can fill in the existing page or combine a placeholder with the verified F95 page."
     : "This saves a local link. If OmniList already has a verified page for the thread, Desktop can use it."
   return outcome + " Ratings, progress and saves stay unchanged.";

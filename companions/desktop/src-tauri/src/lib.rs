@@ -350,6 +350,8 @@ pub enum Request {
     },
     DesktopPageHold { pages: Vec<PageHold> },
     DesktopPageReview {
+        #[serde(rename = "vndbId")]
+        vndb_id: Option<String>,
         mode: String,
         approval: Option<String>,
         receipt: Option<String>,

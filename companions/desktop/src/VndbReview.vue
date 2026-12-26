@@ -14,6 +14,8 @@ const props = defineProps<{game:Media; disabled?:boolean}>();
 const db = useLibrary();
 const comparison = shallowRef<Comparison>();
 const selected = shallowRef<Candidate>();
+const manualId = ref("");
+const comparedId = ref<string>();
 const phase = ref<"ready"|"comparing"|"saving">("ready");
 const message = ref("");
 const busy = computed(() => props.disabled || !db.account || !db.accountGeneration || db.busy ||
@@ -30,19 +32,20 @@ function reset() {
   message.value = "";
   phase.value = "ready";
 }
-watch(context,reset,{flush:"sync"});
+watch(context,() => { reset(); manualId.value = ""; comparedId.value = undefined; },{flush:"sync"});
 onBeforeUnmount(reset);
 const validId = (id:string) => /^v[1-9]\d{0,11}$/.test(id);
 function writable(row:Candidate) {
   return comparison.value?.supported && validId(row.id) && /^[a-f0-9]{64}$/.test(row.approval ?? "");
 }
-async function compare() {
+async function compare(id?:string) {
   if (busy.value) return;
   reset();
+  comparedId.value = id;
   const request = ticket;
   phase.value = "comparing";
   try {
-    const data = await action<Comparison>("desktop_page_review", { mode:"vndb", media:props.game.id });
+    const data = await action<Comparison>("desktop_page_review", { mode:"vndb", media:props.game.id, ...(id && {vndbId:id}) });
     if (request === ticket) comparison.value = data;
   } catch {
     if (request === ticket) message.value = "Couldn’t load VNDB matches. Try again when you’re connected.";
@@ -66,7 +69,7 @@ async function save() {
   message.value = "";
   try {
     const result = await action<Result>("desktop_page_review", {
-      mode:"choose-vndb", media, approval:row.approval,
+      mode:"choose-vndb", media, approval:row.approval, ...(comparedId.value && {vndbId:comparedId.value}),
     });
     if (request !== ticket) return;
     selected.value = comparison.value = undefined;
@@ -95,18 +98,27 @@ async function save() {
 </script>
 <template>
   <div class="vndb-review" :aria-busy="phase !== 'ready'" :data-unsaved-edit="phase === 'saving' || undefined">
-    <button type="button" :disabled="busy" @click="compare">
+    <button type="button" :disabled="busy" @click="compare()">
       {{ phase === 'comparing' ? 'Checking VNDB…' : comparison ? 'Compare again' : 'Compare VNDB' }}
     </button>
     <small v-if="busy && phase === 'ready'">
       {{ db.updatePending ? 'Desktop is preparing to restart.' : !db.accountGeneration ? 'Sign in to compare VNDB.' : 'Wait for the current library task to finish.' }}
     </small>
+    <details>
+      <summary>Link by VNDB ID</summary>
+      <form @submit.prevent="validId(manualId) && compare(manualId)">
+        <label>Look up a VNDB ID <input v-model.trim="manualId" placeholder="v1234" maxlength="13"
+          :disabled="busy" @input="reset" /></label>
+        <button type="submit" :disabled="busy || !validId(manualId)">Look up ID</button>
+      </form>
+    </details>
     <template v-if="comparison">
       <p>Compare with <strong>{{ comparison.title }}</strong><template v-if="comparison.developer"> · {{ comparison.developer }}</template></p>
       <p v-if="comparison.reason || !comparison.supported">
         {{ comparison.reason || 'Compare only. This Website cannot attach VNDB matches yet.' }}
       </p>
       <p v-if="!comparison.candidates.length && comparison.supported && !comparison.reason">No VNDB matches found for this title.</p>
+      <p v-if="comparedId && comparison.candidates.length">Showing the record for {{ comparedId }}. Check the edition before linking.</p>
       <ul v-if="comparison.candidates.length">
         <li v-for="row in comparison.candidates" :key="row.id">
           <div>

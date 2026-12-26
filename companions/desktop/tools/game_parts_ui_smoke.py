@@ -1255,14 +1255,20 @@ def check_vndb(page):
         expect(panel).to_contain_text(text)
         expect(confirm).to_have_count(0)
     page.evaluate("() => {window.held=false;window.holdSave=true}")
-    first.click()
+    panel.get_by_text("Link by VNDB ID",exact=True).click()
+    panel.get_by_placeholder("v1234").fill("v0")
+    expect(button("Look up ID")).to_be_disabled()
+    panel.get_by_placeholder("v1234").fill("v124")
+    button("Look up ID").click()
+    expect(panel).to_contain_text("Showing the record for v124")
     eligible.click()
     confirm.click()
     page.wait_for_function("typeof finishSave==='function'")
     expect(button("Saving…")).to_be_disabled()
     expect(panel).to_have_attribute("data-unsaved-edit","true")
     assert len(writes())==4
-    for request in writes():
+    assert writes()[-1]==dict(op="desktop_page_review",mode="choose-vndb",media="d",approval="b"*64,vndbId="v124")
+    for request in writes()[:-1]:
         assert request==dict(op="desktop_page_review",mode="choose-vndb",media="d",approval="b"*64)
     page.evaluate("finishSave()")
     page.wait_for_function("!testLibrary.busy && testLibrary.message.includes('Recent page updates')")

@@ -79,6 +79,21 @@ def as_install(row, *, read_package=True):
     return install, roots, authored
 
 
+def title_queries(terms):
+    # Long SAM queries can return the unfiltered popular games list. Keep
+    # complete words where possible. Only retrieval uses the shorter phrase.
+    queries = []
+    for term in terms:
+        if len(term) > 30:
+            term = term[:31].rsplit(" ", 1)[0][:30]
+        base = re.sub(r"\s+(?:ultimate edition|demo|free|v\d{3,})$", "", term, flags=re.I)
+        if meaningful(base):
+            term = base
+        if meaningful(term) and term not in queries:
+            queries.append(term)
+    return queries[:4]
+
+
 def prepare(row, *, read_package=True):
     install, roots, authored = as_install(row, read_package=read_package)
     if install["fileIdentity"]["conflictingTitles"]:
@@ -116,9 +131,10 @@ def prepare(row, *, read_package=True):
     original = original_spelling(install, labels)
     if meaningful(original) and original.casefold() not in {term.casefold() for term in terms}:
         terms.append(original)
+    terms = title_queries(terms)
     if not terms:
         return result("missing_file_title")
-    return install, roots, authoritative, terms[:4]
+    return install, roots, authoritative, terms
 
 
 def query(connector, cache, field, term, stop, *, one_page=False):

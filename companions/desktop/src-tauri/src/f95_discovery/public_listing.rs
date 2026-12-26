@@ -270,7 +270,7 @@ fn lookup_with(
     // Importantly, no SQLite snapshot or cache lock survives this call.
     let listing = request()?;
     recheck()?;
-    let ticket = listing.ticket(id, key)?;
+    let ticket = listing.ticket(id, key, db.scoped)?;
     let mut state = cache();
     if state.entries.len() >= 32 {
         state.entries.remove(0);
@@ -286,7 +286,7 @@ struct Listing {
     change: u64,
 }
 impl Listing {
-    fn ticket(self, id: &str, key: &str) -> Result<Ticket> {
+    fn ticket(self, id: &str, key: &str, scoped: bool) -> Result<Ticket> {
         let thread = json!({"id":id, "title":self.title,"creator":self.creator});
         let expires = now() + TTL.as_secs();
         let token = format!(
@@ -305,7 +305,7 @@ impl Listing {
             key: key.to_owned(),
             until: Instant::now() + TTL,
             preview: json!({"thread":thread,"byId":true,"listingSource":"checker-cache","fromSearch":false,
-                "canLookup":false,"canEnrich":false,"listedVersion":self.version,"expiresAt":expires,"reviewToken":token}),
+                "canLookup":false,"canEnrich":scoped,"listedVersion":self.version,"expiresAt":expires,"reviewToken":token}),
         })
     }
 }
@@ -534,6 +534,22 @@ mod tests {
     }
 
     static TEST_DRIVER: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn scoped_public_check_keeps_the_verified_credit_for_enrollment() -> Result<()> {
+        let _guard = TEST_DRIVER.lock().unwrap_or_else(|e| e.into_inner());
+        let (_temp, mut db, evidence, _) = game()?;
+        db.scoped = true;
+        let bare = preview(&db, &evidence)?;
+        let looked = lookup_with(&db, "copy-0", &evidence, "314",
+            bare["reviewToken"].as_str().unwrap(), provider)?;
+        assert_eq!(looked["canEnrich"], true);
+        confirm(&db, &evidence, &looked)?;
+        let saved: String = db.db.query_row("SELECT thread FROM desktop_link_candidate
+            WHERE installation='copy-0' AND reason='manual_review' AND approved=1", [], |r| r.get(0))?;
+        assert_eq!(serde_json::from_str::<Value>(&saved)?, looked["thread"]);
+        Ok(())
+    }
 
     #[test]
     fn explicit_public_check_only_local_and_reversible() -> Result<()> {

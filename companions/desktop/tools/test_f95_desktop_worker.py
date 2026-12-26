@@ -29,6 +29,16 @@ class Search:
 
 
 class DesktopWorkerTest(unittest.TestCase):
+    def test_short_queries_keep_full_title_for_matching(self):
+        title = "Harbor Lights Another Journey Home"
+        prepared = prepare(row(title))
+        self.assertEqual(prepared[0]["title"], title)
+        self.assertEqual(prepared[-1][0], "Harbor Lights Another Journey")
+        replies = {("search", prepared[-1][0].lower(), 1): [candidate("72", "Harbor Lights Another Journey")]}
+        outcome, _ = self.search(row(title), replies)
+        self.assertIsNone(outcome["thread"])
+        self.assertEqual(prepare(row("Harbor Lights 2 Free"))[-1][0], "Harbor Lights 2")
+
     def search(self, install, replies):
         return lookup(Search(replies), prepare(install), {}, threading.Event())
 

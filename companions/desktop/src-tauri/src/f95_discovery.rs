@@ -954,10 +954,16 @@ impl Library {
                 "listingSource":if by_id {"saved-id"} else if candidate.is_some() {"search"} else {"local"},
                 "byId":by_id,"canLookup":can_lookup,"canEnrich":can_enrich,"reviewToken":token}));
         }
+        let mut verified_lookup = false;
         if let Some(check) = checked {
             ensure!(by_id || can_lookup,
                 "The listing or installation changed. Preview it again.");
             if let Some(listing) = check.verified(&token)? {
+                // Fresh ID results are not search candidates. The expiring ticket
+                // binds the exact listing to the account, install and prior choice.
+                verified_lookup = self.scoped && can_lookup && listing["id"] == id
+                    && listing["creator"].as_str().is_some_and(|s| !s.trim().is_empty())
+                    && listing["title"].as_str().is_some_and(|s| !s.trim().is_empty());
                 thread = listing;
             }
         } else {
@@ -978,7 +984,7 @@ impl Library {
         // Keep the exact, credited listing the owner selected. A bare number
         // remains a local choice. It cannot prove a public title or developer,
         // and a previous rejection must never be replaced in the background.
-        if can_enrich && review_token.is_some() {
+        if (can_enrich || verified_lookup) && review_token.is_some() {
             // A withdrawn match is specific to its thread. An explicit
             // choice of a different credited listing keeps the old decision
             // in history and records fresh, installation-bound evidence.

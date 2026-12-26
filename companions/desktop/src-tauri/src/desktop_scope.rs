@@ -1212,9 +1212,9 @@ pub fn desktop_action(
             ensure!(account.is_some(), "Sign in to save page selections");
             library.hold_reviewed_pages(&pages)
         }
-        Request::DesktopPageReview { mode, approval, receipt, media } => {
+        Request::DesktopPageReview { mode, approval, receipt, media, vndb_id } => {
             ensure!(account.is_some(), "Sign in to check existing pages");
-            library.review_installed_pages(&mode, approval.as_deref(), receipt.as_deref(), media.as_deref())
+            library.review_installed_pages(&mode, approval.as_deref(), receipt.as_deref(), media.as_deref(), vndb_id.as_deref())
         }
         Request::DesktopLinkConfirm { thread, snapshot } => {
             ensure!(account.is_some(), "Sign in to verify game matches");

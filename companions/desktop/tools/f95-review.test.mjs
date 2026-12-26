@@ -37,6 +37,8 @@ test("preview stays offline and only an explicit check names the number", async 
   assert.match(review.lookupDisclosure,/Only the F95 thread number/);
   await assert.rejects(review.lookupThread("one","stamp",result));
   assert.equal(calls.length,2);
+  globalThis.omniListTestAction=()=>({...external,canEnrich:true});
+  assert.match(review.confirmationEffect(await review.lookupThread("one","stamp",seen)),/existing page/);
 });
 
 test("saved and searched alternatives cannot issue a public lookup or share approval", async t => {
@@ -59,7 +61,7 @@ test("a mismatched, expired, uncredited or promoted title check cannot replace a
   t.after(()=>{delete globalThis.omniListTestAction});
   for (const change of [
     {thread:{...external.thread,id:"315"}},{thread:{...external.thread,creator:""}},{thread:null},
-    {reviewToken:"offline"},{reviewToken:""},{expiresAt:1},{canEnrich:true},{fromSearch:true},
+    {reviewToken:"offline"},{reviewToken:""},{expiresAt:1},{canEnrich:"yes"},{fromSearch:true},
     {listingSource:"search"},{canLookup:true},{byId:false},
   ]) {
     globalThis.omniListTestAction=()=>({...external,...change});

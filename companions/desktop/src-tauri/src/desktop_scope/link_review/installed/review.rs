@@ -572,6 +572,7 @@ impl Library {
         approval: Option<&str>,
         receipt: Option<&str>,
         media: Option<&str>,
+        vndb_id: Option<&str>,
     ) -> Result<Value> {
         let token = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
         if matches!(mode, "vndb" | "choose-vndb") {
@@ -584,8 +585,9 @@ impl Library {
                         || mode == "choose-vndb" && approval.is_some_and(token)),
                 "Compare VNDB entries before saving."
             );
-            return self.review_vndb(local, approval);
+            return self.review_vndb(local, approval, vndb_id);
         }
+        ensure!(vndb_id.is_none(), "Use VNDB comparison for an explicit ID.");
         if let ("apply", Some(digest), None, Some(id)) = (mode, approval, receipt, media) {
             ensure!(
                 token(digest) && !id.is_empty() && id.len() <= 256,
