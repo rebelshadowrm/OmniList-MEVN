@@ -11,6 +11,9 @@ page.index({nextAttempt:1,leaseUntil:1})
 const artwork = new Schema({
     _id:String,bytes:{type:Buffer,required:true,select:false},mime:String,source:String,
     general:Boolean,storedAt:Date,
+    // The URL identifies the source file. Retain a separate digest of the
+    // optimized rendition when its bytes differ from the download.
+    originalSize:Number,storedHash:String,
     thumbnail: {type:Buffer,select:false},
 }, {collection:'catalogArtwork'})
 artwork.index({source:1,storedAt:-1})
