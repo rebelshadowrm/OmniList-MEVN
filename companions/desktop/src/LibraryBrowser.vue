@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } fr
 import { invoke } from "@tauri-apps/api/core";
 import { action, deferredRelease, displayPath, lastPart, type LibraryAction, type Media, useLibrary, published, tagsFor, threadFor, titleSearchKey } from "./library";
 import Cover from "./Cover.vue";
-import { pageMatches, familyMatches, type ExternalState } from "./externalMatches";
+import { pageMatches, familyMatches, reviewIds, reviewQueue, type ExternalMatch, type ExternalState } from "./externalMatches";
 import { matchesGame, ratingFor } from "./gameFilters";
 import { displayName, libraryFamilies, sharedF95Pages, groupResults, hasProvider, hasMetadata, knownPublication,
   installationsFor, physicalCount, playableChoices, installationTerms } from "./workFamilies";
@@ -350,11 +350,34 @@ const byPage = computed(() => pageMatches(db.media, copiesOf));
 const byGame = computed(() => familyMatches(byPage.value, families.value, new Set(basePool.value.map(m => m.id))));
 const matches = computed(() => expanded.value ? byPage.value : byGame.value);
 const external = (state: ExternalState) => (m:Media) => matches.value.get(m.id)?.state === state;
+const queues = [
+  { id:"multiple", label:"Choose between F95 matches", help:"Compare the developer and screenshots, then select the listing for your installation." },
+  { id:"single", label:"Check one F95 match", help:"One listing fits the title or file evidence. Open the game to check it and confirm." },
+  { id:"vndb", label:"Compare VNDB candidates", help:"No clear F95 listing. Compare VNDB titles and developers for an alternate name or edition." },
+  { id:"conflict", label:"Resolve link conflicts", help:"Compare saved links, separate pages or parts of a series." },
+  { id:"research", label:"Research missing matches", help:"Both F95 and VNDB returned no match. Check the original title and developer, or enter a thread ID." },
+  { id:"pending", label:"Incomplete lookups", help:"At least one source still needs a search, a retry or an installation to check." },
+];
+const queue = computed(() => queues.find(q => "queue-" + q.id === quick.value));
+const reviewing = computed(() => !!queue.value || quick.value === "match-review" || quick.value === "match-unlinked");
+function queueReason(match?: ExternalMatch) {
+  if (!match) return "";
+  const ids = reviewIds(match.copy);
+  switch (reviewQueue(match)) {
+    case "multiple": return ids.length + " F95 matches · Compare listings";
+    case "single": return "Check F95 #" + ids[0];
+    case "research": return "No match on F95 or VNDB";
+    case "pending": return [lookupLabels[lookupState(match.target)],"VNDB · " + vndbLabels[vndbState(match.target)]].join(" · ");
+    default: return match.reason;
+  }
+}
 const views: View[] = [
   { id: "", label: "Quick views · All games", match: () => true },
   { id: "match-linked", label: "Linked", match: external("linked") },
   { id: "match-review", label: "Needs review", match: external("review") },
   { id: "match-unlinked", label: "Unlinked", match: external("unlinked") },
+  ...queues.map(q => ({id:"queue-" + q.id, label:q.label,
+    match:(m:Media) => reviewQueue(matches.value.get(m.id)!) === q.id})),
   { id: "account", label: "On My List", account: true, match: m => !!m.accountTracked },
   { id: "related", label: "Related releases", match: m => (families.value.has(m.id) && !families.value.get(m.id)?.earlierRecord) || multipart.value.has(m.id) },
   { id: "pending", label: "Pending account edits", match: m => !!m.pendingEdits?.length },
@@ -417,6 +440,10 @@ const total = computed(() => visibleCount(scope.value));
 // Choosing any diagnostic expands families. Count the pages its selection
 // will show, including when the current view still displays a mixed family.
 const pageQuickMatch = computed(() => {
+  if (queue.value) {
+    const id = queue.value.id;
+    return (m:Media) => reviewQueue(byPage.value.get(m.id)!) === id;
+  }
   if (quick.value.startsWith("match-")) {
     const state = quick.value.slice(6);
     return (m: Media) => byPage.value.get(m.id)?.state === state;
@@ -501,7 +528,7 @@ function reviewTarget(m: Media) {
   return match?.state === "review" ? match : undefined;
 }
 function selectGame(m: Media) {
-  const question = quick.value === "match-review" ? reviewTarget(m) : undefined;
+  const question = reviewing.value ? reviewTarget(m) : undefined;
   const q = titleSearchKey(search.value);
   // A search may have matched a linked chapter of a mixed series. Keep
   // the card's review action on the chapter that actually needs a decision.
@@ -522,7 +549,7 @@ function selectGame(m: Media) {
   }
   // A unique alias can match the page without matching the executable.
   // Retain the filtered page when its sibling is the preferred release.
-  if ((!stackSize(m) || quick.value === "match-review") && families.value.get(target.id)?.grouped &&
+  if ((!stackSize(m) || reviewing.value) && families.value.get(target.id)?.grouped &&
       !target.primaryMissing && target.installations.length === 1) {
     emit("select", target, undefined, target.installations[0]);
     return;
@@ -698,8 +725,12 @@ function cp(m: Media, field: string) {
       <small v-if="pageDetail === 'no-metadata'">Desktop has no cached description, developer or similar provider details. The OmniList page may still have details and verified links.</small>
       <small v-if="quick === 'unresolved'">These games have issues on this PC. Use Filters → Local issue to narrow the list.</small>
         <small v-if="quick === 'match-linked'">Confirmed on F95 or VNDB, including games whose OmniList page still needs details.</small>
-        <small v-if="quick === 'match-review'">Open a game to compare the suggested listing, edition and developer. If only part of a series is linked, Desktop opens the part to check.</small>
-        <small v-if="quick === 'match-unlinked'">No confirmed F95 or VNDB link or candidate to review. An OmniList page can still exist.</small>
+        <small v-if="queue">{{ queue.help }}</small>
+        <div v-if="reviewing" class="toolbar" role="group" aria-label="Match queues">
+          <button v-for="q in queues" :key="q.id" type="button" class="quiet"
+            :aria-pressed="queue?.id === q.id" :title="q.help"
+            @click="quick = 'queue-' + q.id">{{ q.label }} ({{ counts.get('queue-' + q.id) }})</button>
+        </div>
         <small v-if="quick === 'multiple' || quick === 'related'">Open a game to choose a part or folder. You can keep every installation.</small>
         <small v-if="quick === 'choose-primary'">Use Installations to choose the main folder for this entry.</small>
         <small v-if="quick === 'unavailable'">Desktop couldn't find these past installations. Check that the drive is available.</small>
@@ -978,8 +1009,8 @@ function cp(m: Media, field: string) {
               <strong
                 :title="[stackTitle(m),m.displayTitle ? m.title : '',m.identity?.titleSource === 'suggestion' ? 'Suggested F95 title' : ''].filter(Boolean).join(' · ')"
                 >{{ stackTitle(m) }}</strong
-              ><small v-if="quick === 'match-review' || quick === 'match-unlinked'" class="review-reasons"
-                :title="matches.get(m.id)?.reason">{{ matches.get(m.id)?.reason }}</small>
+              ><small v-if="reviewing" class="review-reasons"
+                :title="matches.get(m.id)?.reason">{{ queueReason(matches.get(m.id)) }}</small>
               <small v-else-if="partInfo.has(m.id) && (stackSize(m)>1 || partInfo.get(m.id)!.parts>1)" class="listing-copy-count">
                 {{ partInfo.get(m.id)!.parts>1 ? partInfo.get(m.id)!.parts+' parts' : 'One game' }} · {{ partInfo.get(m.id)?.copies }} copies
               </small>

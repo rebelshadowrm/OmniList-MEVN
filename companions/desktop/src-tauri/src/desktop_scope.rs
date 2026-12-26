@@ -12,6 +12,8 @@ mod bindings;
 mod page_covers;
 mod game_copies;
 mod catalog_evidence;
+pub(crate) use catalog_evidence::review_keys;
+pub(crate) use link_review::package_match::open as open_review_catalogue;
 mod parts;
 pub use parts::PartEdit;
 mod f95_connection;
@@ -210,6 +212,7 @@ impl Library {
             if evidence["partial"].is_object() { entry["f95ReviewHit"] = evidence["partial"].clone(); }
             if evidence["reference"].is_object() { entry["f95Reference"] = evidence["reference"].clone(); }
             if evidence["limited"] == true { entry["f95Limited"] = json!(true); }
+            if evidence["choices"].is_array() { entry["f95Choices"] = evidence["choices"].clone(); }
             if entry["summary"] == true {
                 entry["f95Reason"] = evidence["reason"].clone();
                 if evidence["work"].is_object() { entry["f95Work"] = evidence["work"].clone(); }

@@ -48,6 +48,28 @@ pub(crate) fn submit(db: &mut Library, row: &Installation, response: Value) -> R
 }
 
 #[test]
+fn compare_full_titles_without_promoting_sequels_or_keyword_hits() -> Result<()> {
+    let (_dir, db) = fixture(1)?;
+    let mut row = db.f95_queue(false)?.remove(0);
+    row.title = "InternalProject".into();
+    row.file_identity = json!({});
+    row.path = "games/Garden Walk Week 2-0.9-pc".into();
+    let mut answer = reply(&row, "competing_threads");
+    answer["candidates"] = json!([
+        {"id":"314","title":"Garden Walk","creator":"Green Games"},
+        {"id":"315","title":"Garden Walk 2","creator":"Green Games"},
+        {"id":"316","title":"Garden Walk","creator":"Other Studio"},
+        {"id":"317","title":"Through the Garden","creator":"Another Studio"}
+    ]);
+    let decision: Decision = serde_json::from_value(answer)?;
+    assert_eq!(decision.choices(&row), BTreeSet::from(["314","316"]));
+    row.path = "games/Garden Walk 2-0.9-pc".into();
+    assert_eq!(decision.choices(&row), BTreeSet::from(["315"]));
+    assert_eq!(decision.review_list().len(), 4);
+    Ok(())
+}
+
+#[test]
 fn typed_project_prefix_never_discloses_a_namespace() {
     let mut details = json!({"engine":"Ren'Py","namespaceSource":"RPA options.rpy",
         "namespace":"MyGardenWalk-1678952031",

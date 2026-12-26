@@ -699,7 +699,7 @@ fn numbered_parts(text: &str) -> Vec<(usize, usize, Part)> {
     static PART: OnceLock<Regex> = OnceLock::new();
     let pattern = PART.get_or_init(|| {
         Regex::new(
-            r"(?ix)(?:^|[\s_.:\[(\-])(chapter|ch|episode|ep|part|season|book|volume|vol|s)[\s._-]*
+            r"(?ix)(?:^|[\s_.:\[(\-])(chapter|ch|episode|ep|part|season|week|book|volume|vol|s)[\s._-]*
         ([0-9]{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)",
         )
         .unwrap()
@@ -737,6 +737,7 @@ fn numbered_parts(text: &str) -> Vec<(usize, usize, Part)> {
                 "ep" | "episode" => "episode",
                 "part" => "part",
                 "season" => "season",
+                "week" => "week",
                 "s" if caps[2].starts_with(|c: char| c.is_ascii_digit()) => "season",
                 "book" => "book",
                 "vol" | "volume" => "volume",
@@ -782,6 +783,28 @@ fn review_name(text: &str) -> ReviewName {
             .map(|m| metadata::identity_key(m.as_str()))
             .unwrap_or_default(),
     }
+}
+
+// Comparison only. Never strip a bare sequel number or a named edition.
+pub(crate) fn review_keys(title: &str, file: &Value, path: &str) -> BTreeSet<String> {
+    static PACKAGE: OnceLock<Regex> = OnceLock::new();
+    let package = PACKAGE.get_or_init(|| Regex::new(
+        r"(?i)(?:[\s_-]+(?:(?:v|vers\.?|version)\s*\d+(?:\.\d+){0,4}|\d+(?:\.\d+){1,4})[a-z]{0,2})?(?:[\s_-]+(?:pc|win(?:dows)?(?:32|64)?|linux|mac|market))?(?:[\s_-]+(?:public|final|compressed))?$"
+    ).unwrap());
+    let mut keys = BTreeSet::new();
+    for name in [Some(title), file["title"].as_str(),
+        Path::new(path).file_name().and_then(|name| name.to_str())].into_iter().flatten() {
+        let name = package.replace(name.trim(), "");
+        let name = name.trim_end_matches([' ', '-', '_']);
+        let key = metadata::identity_key(name);
+        if key.chars().count() < 4 || !file_identity::meaningful(name) { continue; }
+        keys.insert(key);
+        let parsed = review_name(name);
+        if !parsed.parts.is_empty() && parsed.edition.is_empty() && parsed.base.len() >= 5 {
+            keys.insert(parsed.base);
+        }
+    }
+    keys
 }
 
 fn part_clue(left: &[Part], right: &[Part]) -> Option<(&'static str, bool)> {

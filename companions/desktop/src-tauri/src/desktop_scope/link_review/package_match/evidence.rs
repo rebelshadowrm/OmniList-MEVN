@@ -418,7 +418,13 @@ pub(super) fn package(
     let script = trusted_namespace(details, title, true);
     let declared = identity["title"].as_str();
     let hints = exact_build_hint(identity, title);
-    let names = same_name(folder, title) && same_name(stem, title);
+    // Some Ren'Py folders append the dotted build directly to the full
+    // executable name. The launcher must independently identify this work.
+    static ATTACHED_BUILD: OnceLock<Regex> = OnceLock::new();
+    let attached = length >= 10 && name_key(stem) == name && details["engine"] == "Ren'Py"
+        && folder.strip_prefix(stem).is_some_and(|tail|
+            ATTACHED_BUILD.get_or_init(|| Regex::new(r"(?i)^v?\d+(?:\.\d+){1,3}[a-z]?(?:-pc)?$").unwrap()).is_match(tail));
+    let names = attached || (same_name(folder, title) && same_name(stem, title));
     let credit = listing["creator"].as_str()?;
     if let Some(reason) = credited_initials(row, details, listing, folder, stem, db) {
         return Some(reason);

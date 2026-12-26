@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, shallowRef, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
-import { action, useLibrary, type Entry, type Media } from "./library";
+import { action, lastPart, useLibrary, type Entry, type Media } from "./library";
 import { displayName, installationsFor, sharedF95Pages, type Family } from "./workFamilies";
-import { confirmedThread, familyMatches, pageMatch, type ExternalMatch } from "./externalMatches";
+import { confirmedThread, familyMatches, pageMatch, reviewQueue, type ExternalMatch } from "./externalMatches";
+import { lookupLabels, lookupState, vndbLabels, vndbState } from "./pageDiagnostics";
 import { cluesFor, previewThread, reviewScope, sameListing, type RankedCopy, type Thread } from "./f95Review";
 import VndbReview from "./VndbReview.vue";
 
@@ -26,9 +27,20 @@ const review = computed(() => {
   }
   const here = pages.get(props.game.id);
   if (here?.state === "review") return here;
-  if (!family?.grouped || here?.state !== "unlinked") return;
+  if (here?.state !== "unlinked") return;
+  if (!family?.grouped) return props.game.installed ? here : undefined;
   const group = familyMatches(pages,new Map([[family.id,family]])).get(props.game.id);
   if (group?.state === "review" && group.target.id === props.game.id) return group;
+  return props.game.installed ? here : undefined;
+});
+const queue = computed(() => review.value && reviewQueue(review.value));
+const needsLookup = computed(() => queue.value === "research" || queue.value === "pending");
+const heading = computed(() => {
+  if (queue.value === "research") return "No match on F95 or VNDB";
+  if (queue.value === "pending") return "Lookup incomplete";
+  if (queue.value === "single" && review.value?.copy?.f95Reason === "competing_threads")
+    return "Check the closest F95 match";
+  return review.value?.reason || "Find details on VNDB";
 });
 const alternatives = computed(() => {
   const task = review.value;
@@ -51,18 +63,36 @@ async function reconcile() {
       : "Recheck the match in Library tools.";
   });
 }
-const copy = computed(() => review.value?.copy);
+const copy = computed(() => review.value?.copy ?? (queue.value === "vndb"
+  ? installationsFor(props.game,props.entries).find(row => row.available && !row.embeddedIn) : undefined));
 const candidate = computed(() => copy.value?.f95Work ?? copy.value?.f95Reference ?? copy.value?.f95ReviewHit);
 const file = computed(() => copy.value?.details.fileIdentity);
 const listings = computed(() => {
   const ranked = copy.value?.f95Candidates ?? [];
   return candidate.value ? [candidate.value, ...ranked.filter(row => row.id !== candidate.value?.id)] : ranked;
 });
-const canChoose = computed(() => review.value?.action === "thread" && copy.value &&
+const shortlist = computed(() => {
+  const ids = copy.value?.f95Choices;
+  return ids ? listings.value.filter(row => ids.includes(row.id)) : listings.value;
+});
+const installed = computed(() => {
+  const ids = new Set(listings.value.map(row => row.id));
+  const other = new Map<string,Media>();
+  if (ids.size) for (const game of db.media) {
+    if (game.id === props.game.id || !game.installed) continue;
+    const known = new Set(game.accountThreads);
+    if (game.identity?.confirmed && game.identity.id) known.add(game.identity.id);
+    for (const ref of game.providers ?? []) if (ref.provider.toUpperCase() === "F95") known.add(ref.id);
+    for (const id of known) if (ids.has(id) && !other.has(id)) other.set(id,game);
+  }
+  return other;
+});
+const visible = computed(() => showAll.value ? listings.value : shortlist.value.slice(0,3));
+const canChoose = computed(() => (review.value?.action === "thread" || queue.value === "vndb") && copy.value &&
   !["confirmed_thread", "recorded_link", "bundled_thread", "conflicting_recorded_links"].includes(copy.value.f95Reason || ""));
 const showAll = ref(false);
 const selected = shallowRef<Thread>();
-const chosen = computed(() => canChoose.value ? listings.value.find(item => sameListing(item,selected.value)) : undefined);
+const chosen = computed(() => canChoose.value ? visible.value.find(item => sameListing(item,selected.value)) : undefined);
 const error = ref("");
 const saving = ref(false);
 let mounted = true;
@@ -131,14 +161,25 @@ async function confirm() {
 </script>
 <template>
   <section v-if="review || canCompare" class="panel" aria-label="Match review">
-    <h2>{{ review?.reason || 'Find details on VNDB' }}</h2>
+    <h2>{{ heading }}</h2>
     <template v-if="review">
     <p v-if="file?.title || file?.creator"><strong>Game files</strong> · {{ [file.title,file.creator].filter(Boolean).join(" · ") }}</p>
     <p v-else-if="review.copy"><strong>Installation</strong> · {{ review.copy.detectedTitle || review.copy.title }}</p>
     <p v-if="review.copy?.version"><strong>Installed version</strong> · {{ review.copy.version }}</p>
     <p v-if="game.accountThreads?.length"><strong>OmniList</strong> · {{ game.accountThreads.map(id => "F95 #" + id).join(" · ") }}</p>
-    <p v-if="canChoose && listings.length">Select the listing for this installation. Open F95 to compare release details or screenshots.</p>
-    <div v-for="item in (showAll ? listings : listings.slice(0,3))" :key="item.id">
+    <template v-if="needsLookup || queue === 'vndb'">
+      <p><strong>F95</strong> · {{ lookupLabels[lookupState(game)] }} · <strong>VNDB</strong> · {{ vndbLabels[vndbState(game)] }}</p>
+      <p v-if="copy"><strong>Folder</strong> · {{ lastPart(copy.path) }}<template v-if="copy.launcher"> · {{ lastPart(copy.launcher) }}</template></p>
+      <p v-if="queue === 'research'">Check the title screen or credits for another name and the developer. If you find the thread, choose Review F95 matches → Link thread by URL or ID.</p>
+      <p v-else-if="queue === 'vndb'">Compare VNDB titles and developers to identify this release. You can also enter a known F95 thread.</p>
+      <p v-else-if="game.f95Lookup === 'interrupted'">The search stopped early. In F95 settings, choose Search unresolved again.</p>
+    </template>
+    <p v-if="canChoose && visible.length">Select the listing for this installation. Open F95 to compare release details or screenshots.</p>
+    <p v-for="[id,other] in installed" :key="id">
+      Already linked to another installation · F95 #{{ id }}
+      <button type="button" @click="emit('select',other.id)">View {{ displayName(other) }}<template v-if="other.version"> · {{ other.version }}</template></button>
+    </p>
+    <div v-for="item in visible" :key="item.id">
       <div class="comparison">
         <div>
           <strong>F95 #{{ item.id }}</strong> · {{ item.title }} · {{ item.creator || "Developer unknown" }}
@@ -155,7 +196,7 @@ async function confirm() {
         <small v-if="!saving && (disabled || db.busy) && !db.updatePending">Confirmation is available when the current library task finishes.</small>
       </div>
     </div>
-    <button v-if="listings.length > 3 && !showAll" type="button" @click="showAll = true">Show all {{ listings.length }} listings</button>
+    <button v-if="listings.length > visible.length" type="button" @click="showAll = true">Show all {{ listings.length }} listings</button>
     <p v-for="item in alternatives" :key="item.id">
       <button type="button" @click="emit('select',item.id)">Compare {{ displayName(item) }}<template v-if="item.version"> · {{ item.version }}</template></button>
       <template v-if="item.identity?.id"> F95 #{{ item.identity.id }}</template>
@@ -163,7 +204,7 @@ async function confirm() {
     <p v-if="game.vndbLookup === 'review' && !canCompare">Check the developer and edition on the current OmniList page.</p>
     <button v-if="canReconcile" type="button" :disabled="disabled || db.busy || db.updatePending"
       @click="reconcile">Use existing F95 page</button>
-    <button v-if="review.action !== 'page' && game.installed" type="button"
+    <button v-if="(review.action !== 'page' || queue === 'vndb') && game.installed" type="button"
       :disabled="disabled || db.updatePending" @click="emit('review',review.copy?.id)">Review F95 matches</button>
     <button v-if="game.accountEntity && (review.action !== 'thread' || game.vndbLookup === 'review')" type="button"
       @click="emit('page')">{{ canCompare ? 'Open OmniList page ↗' : 'Compare sources on OmniList ↗' }}</button>

@@ -82,6 +82,7 @@ export interface Entry {
   observing?: boolean;
   canRevealSave?: boolean;
   f95Reason?: string;
+  f95Choices?: string[];
   folderGrade?: string | null;
   importEvidence?: { category: string; grade: string; source: string } | null;
   f95Work?: { id: string; title: string; creator: string; tags?: string[] } | null;

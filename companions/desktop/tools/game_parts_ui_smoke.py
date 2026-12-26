@@ -435,6 +435,9 @@ def check_matches(page):
     print("Linked / Needs review / Unlinked and page diagnostics matched all displayed cards")
 
     quick.select_option("match-review")
+    page.get_by_role("button",name=re.compile("^Choose between F95 matches")).click()
+    expect(quick).to_have_value("queue-multiple")
+    expect(cards.filter(has_text="Garden")).to_have_count(1)
     # The search hits the already linked sibling. The action in this
     # particular quick view must still land on the unresolved part.
     search = page.get_by_label("Search titles and aliases",exact=True)
@@ -444,6 +447,8 @@ def check_matches(page):
     expect(page.locator(".hero .path")).to_contain_text("Season 2")
     section=page.locator('section[aria-label="Match review"]')
     expect(section).to_contain_text("F95 #101")
+    expect(section).to_contain_text("Already linked to another installation")
+    expect(section.get_by_role("button",name=re.compile("^View Garden"))).to_be_enabled()
     expect(section).to_contain_text("Installed version · 2.0")
     expect(section).to_contain_text("Listed version v2.0 · Exact title · Developer matches the package")
     expect(section).to_contain_text("Listed version v1.3 · Listing omits a sequel number")

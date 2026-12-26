@@ -11,7 +11,7 @@ mod new_tests;
 pub(super) mod receipt;
 pub(super) mod unity_project;
 
-pub(in crate::desktop_scope) fn open(home: &Path) -> Option<Connection> {
+pub(crate) fn open(home: &Path) -> Option<Connection> {
     let path = home.join("f95-catalogue.sqlite3");
     if !path.is_file() || ordinary(&path).is_err() {
         return None;

@@ -10,6 +10,25 @@ export type ExternalMatch = {
   copy?: Entry;
   other?: Media;
 };
+export function reviewIds(copy?: Entry) {
+  if (copy?.f95Choices) return copy.f95Choices;
+  const ids = [copy?.f95Work, copy?.f95Reference, copy?.f95ReviewHit, ...copy?.f95Candidates ?? []]
+    .flatMap(item => item?.id ? [item.id] : []);
+  return [...new Set(ids)];
+}
+export function reviewQueue(match: ExternalMatch) {
+  if (match.state === "linked") return "linked";
+  if (match.state === "unlinked") {
+    return match.target.f95Lookup === "no-match" && match.target.vndbLookup === "no-match"
+      ? "research" : "pending";
+  }
+  if (match.action === "parts" || match.other || match.target.identity?.state === "conflict" ||
+      match.copy?.f95Reason?.startsWith("conflicting_") || match.target.accountThreads?.length) return "conflict";
+  if (match.action === "page" && match.target.vndbLookup === "review") return "vndb";
+  const count = reviewIds(match.copy).length;
+  if (count) return count > 1 ? "multiple" : "single";
+  return "conflict";
+}
 const questions: Record<string, string> = {
   conflicting_recorded_links: "Different F95 links are saved",
   competing_threads: "Several F95 listings fit",
@@ -70,6 +89,9 @@ export function pageMatch(game: Media, copies: readonly Entry[], shared: boolean
   if (linked) return {state:"linked", target:game, reason:"Confirmed on F95 or VNDB", action:"none"};
   const partial = live.find(e => e.f95ReviewHit && e.f95Reason === "search_limited");
   if (partial) return ask("Same title in a limited search. Compare F95 #" + partial.f95ReviewHit!.id, partial);
+  const recovered = live.find(e => e.f95Choices?.length);
+  if (recovered) return ask(recovered.f95Choices!.length > 1
+    ? "Several F95 listings fit" : "Check the F95 listing suggested by the game files", recovered);
   if (game.vndbLookup === "review") return ask("Check the VNDB candidates", undefined, "page");
   const reason = game.f95Lookup === "interrupted" ? "F95 search stopped early" :
     game.f95Lookup === "no-title" ? "No usable search title" :

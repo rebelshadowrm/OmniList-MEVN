@@ -3,13 +3,24 @@ import assert from "node:assert/strict";
 import { buildSync } from "esbuild";
 
 const result = buildSync({ entryPoints:["src/externalMatches.ts"], bundle:true, format:"esm", write:false });
-const { pageMatch, pageMatches, familyMatches, confirmedThread } =
+const { pageMatch, pageMatches, familyMatches, confirmedThread, reviewQueue } =
   await import("data:text/javascript;base64," + Buffer.from(result.outputFiles[0].contents).toString("base64"));
 const game = (id,extra={})=>({id,installed:true,providers:[],...extra});
 const confirmed = game("a",{accountEntity:"page-a",accountTracked:true,accountNeedsDetails:true,
   identity:{state:"confirmed",confirmed:true,local:true,id:"21"}});
 const observed = (props={})=>({id:"copy",media:"a",available:true,...props});
 const suggestion = observed({f95Reason:"filename_match",f95Work:{id:"31",title:"Garden"}});
+test("shortlists, exhausted searches and incomplete lookups are separate decisions",()=>{
+  const classify=(props,copy={})=>reviewQueue(pageMatch(game("x",props),[observed(copy)],false));
+  const missing={f95Lookup:"no-match",vndbLookup:"no-match"};
+  assert.equal(classify(missing),"research");
+  assert.equal(classify({...missing,vndbLookup:"waiting"}),"pending");
+  assert.equal(classify({...missing,f95Lookup:"interrupted"}),"pending");
+  assert.equal(classify({...missing,vndbLookup:"review"}),"vndb");
+  assert.equal(classify(missing,{f95Choices:["31","32"]}),"multiple");
+  assert.equal(classify(missing,{...suggestion,f95Candidates:[{id:"31"},{id:"32"}],f95Choices:["31"]}),"single");
+  assert.equal(classify({accountThreads:["32"]},suggestion),"conflict");
+});
 test("a confirmed ID and a page awaiting enrichment are independent",()=>{
   for (const entry of [confirmed,{...confirmed,accountTracked:false},{...confirmed,vndbLookup:"review"},
     game("b",{accountProviders:["VNDB"]}),game("c",{providers:[{provider:"F95",id:"8"}]})]) {

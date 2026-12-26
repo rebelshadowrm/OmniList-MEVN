@@ -183,7 +183,47 @@ pub(super) fn key(path: &str, title: &str, launcher: Option<&str>, details: &Val
     ))
 }
 
+impl Installation {
+    fn review_keys(&self) -> BTreeSet<String> {
+        crate::desktop_scope::review_keys(&self.title, &self.file_identity, &self.path)
+    }
+}
+
 impl Decision {
+    // Count plausible choices, not every keyword hit returned by the forum.
+    // Keep all the other results available in the expanded comparison.
+    fn choices(&self, install: &Installation) -> BTreeSet<&str> {
+        let mut ids = BTreeSet::new();
+        if let Some(winner) = &self.thread { ids.insert(winner.id.as_str()); }
+        if let Some(reference) = self.reference() { ids.insert(reference.id.as_str()); }
+        let mut keys = install.review_keys();
+        if let Some(winner) = &self.thread {
+            keys.insert(crate::metadata::identity_key(&winner.title));
+        }
+        for candidate in &self.candidates {
+            if keys.contains(&crate::metadata::identity_key(&candidate.title)) {
+                ids.insert(&candidate.id);
+            }
+        }
+        if ids.is_empty() {
+            let credit = install.file_identity["creator"].as_str().map(crate::metadata::identity_key);
+            for item in &self.candidates {
+                let subtitle = item.title.split([':', '–', '—', '/']).flat_map(|part| part.split(" - "));
+                let same_creator = item.creator.split('/').any(|name| credit.as_ref().is_some_and(|key|
+                    key.len() >= 5 && crate::metadata::identity_key(name) == *key));
+                if same_creator || subtitle.map(crate::metadata::identity_key)
+                    .any(|part| part.len() >= 7 && keys.contains(&part)) {
+                    ids.insert(item.id.as_str());
+                }
+            }
+        }
+        if (ids.is_empty() && !matches!(self.reason,Reason::NoTitleCandidate | Reason::SearchLimited))
+            || matches!(self.reason,Reason::ConflictingTieEvidence) {
+            ids.extend(self.candidates.iter().map(|c| c.id.as_str()));
+        }
+        ids
+    }
+
     pub(super) fn by_id(&self, id: &str) -> bool {
         self.reference_id.as_deref()==Some(id)
     }
@@ -593,15 +633,40 @@ impl Library {
              AND NOT EXISTS(SELECT 1 FROM decision c WHERE c.installation=i.id)")?
             .query_map([scope], |r|Ok((r.get::<_,String>(0)?,(r.get::<_,String>(1)?,r.get::<_,String>(2)?))))?
             .collect::<rusqlite::Result<HashMap<_,_>>>()?;
-        if hints.is_empty() {return Ok(result)}
+        let catalogue = crate::desktop_scope::open_review_catalogue(&self.home);
+        let mut matches = catalogue.as_ref().and_then(|db| db.prepare(
+            "SELECT DISTINCT thread,json_extract(metadata,'$.title'),json_extract(metadata,'$.creator')
+             FROM listing WHERE label IN (SELECT value FROM json_each(?1))
+               AND thread=json_extract(metadata,'$.id') LIMIT 2").ok());
+        let mut held = self.db.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM f95_declined_match WHERE installation=?1 AND thread_id=?2)
+             OR EXISTS(SELECT 1 FROM desktop_link_candidate WHERE installation=?1)
+             OR EXISTS(SELECT 1 FROM decision WHERE installation=?1)")?;
         for row in &mut result {
-            let Some((key,raw))=hints.remove(&row.install.installation) else {continue};
-            if key!=row.install.evidence || !row.saved.is_empty(){ continue }
+            if !row.saved.is_empty() || row.install.file_identity.is_null() {continue}
             let Some((evidence,d))=row.previous.as_mut() else {continue};
-            if evidence!=&key || d.thread.is_some() || d.failure.is_some()
+            if evidence!=&row.install.evidence || d.thread.is_some() || d.failure.is_some()
                 || !matches!(d.reason, Reason::NoTitleCandidate | Reason::SearchLimited | Reason::SimilarTitles)
             {continue}
-            let Ok(hint) = serde_json::from_str::<Thread>(&raw) else {continue};
+            let hint = if let Some((key,raw))=hints.remove(&row.install.installation) {
+                if key!=row.install.evidence {continue}
+                let Ok(hint) = serde_json::from_str::<Thread>(&raw) else {continue};
+                hint
+            } else {
+                // A package can declare an internal project name while its
+                // folder names the published work. Only offer a unique local hit.
+                let Some(query) = matches.as_mut() else {continue};
+                let keys = row.install.review_keys();
+                if keys.is_empty() {continue}
+                let Ok(found) = query.query_map([serde_json::to_string(&keys)?], |r| Ok(Thread {
+                    id:r.get(0)?, title:r.get(1)?, creator:r.get(2)?, tags:vec![],
+                })).and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>()) else {continue};
+                let mut found = found.into_iter();
+                let Some(hint) = found.next() else {continue};
+                if found.next().is_some() || !keys.contains(&crate::metadata::identity_key(&hint.title))
+                    || held.query_row(params![row.install.installation,hint.id],|r| r.get::<_,bool>(0))? {continue}
+                hint
+            };
             if !public_thread(&hint.id) || hint.title.trim().is_empty() || hint.creator.trim().is_empty()
                 || d.candidates.iter().any(|c|c.id==hint.id) {continue}
             d.reference_id=Some(hint.id.clone());
@@ -625,6 +690,14 @@ impl Library {
             if row.saved.is_empty() && !row.install.file_identity.is_null() {
                 if let Some(answer) = decision {
                     let mut evidence = json!({"reason":answer.reason});
+                    if !matches!(answer.reason, Reason::ConfirmedThread | Reason::BundledThread | Reason::RecordedLink) {
+                        let mut choices = answer.choices(&row.install);
+                        if matches!(answer.reason,Reason::NoTitleCandidate | Reason::SearchLimited) {
+                            choices.retain(|id| !held.query_row(params![row.install.installation,id],
+                                |r| r.get::<_,bool>(0)).unwrap_or(true));
+                        }
+                        evidence["choices"] = json!(choices);
+                    }
                     if let Some(hit) = answer.reference() {
                         if !held.query_row(params![row.install.installation,hit.id], |r| r.get::<_,bool>(0))? {
                             evidence["reference"] = json!({"id":hit.id,"title":hit.title,"creator":hit.creator});
