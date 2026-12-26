@@ -322,6 +322,12 @@ test("a competing lookup doesn't split two declarations under one exact title di
   assert.equal(playableChoices(games,[a,chosen]).recommended.part,"Earlier chapters");
   assert.deepEqual(groupResults([games[0]],selected.families,false).shown,[games[0]]);
   assert.equal(display([a,{...chosen,partView:{...chosen.partView,family:"separate"}}]).shown.length,2);
+  const threads = [a,b].map((entry,i) => ({
+    ...entry, f95Reason:"confirmed_thread",
+    f95Work:{id:String(100+i),title:"Autumn Falls",creator:"Studio " + i},
+  }));
+  const matched = games.map((game,i) => ({...game,accountThreads:[threads[i].f95Work.id]}));
+  assert.deepEqual(display(threads,matched).shown.map(game=>game.id).sort(),["base","pack"]);
 });
 
 test("chapter ranges never consume a build number or percentage",()=>{
