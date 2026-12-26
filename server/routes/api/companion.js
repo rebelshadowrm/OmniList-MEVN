@@ -358,9 +358,10 @@ router.get('/game-interests', wrap(async (req,res) => {
 router.post('/game-interests', wrap(async (req,res) => {
     requireRevision()
     const device = requireReadingBrowser(req)
-    const {confirmed,content,details} = shape(req.body,['confirmed','content','details'],'game interests')
+    const {confirmed,content,details,archiveById=false} = shape(req.body,['confirmed','content','details','archiveById'],'game interests')
+    if (typeof archiveById!=='boolean') invalid('archive by F95 ID')
     if (confirmed !== true) invalid('explicit interest confirmation')
-    res.json(await saveInterests(owner(req),device,key(req.get('Idempotency-Key')),content,details))
+    res.json(await saveInterests(owner(req),device,key(req.get('Idempotency-Key')),content,details,archiveById))
 }))
 
 router.post('/imports', wrap(async (req, res) => {

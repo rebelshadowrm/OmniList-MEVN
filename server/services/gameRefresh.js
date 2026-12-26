@@ -68,6 +68,44 @@ async function runRefreshJob() {
     }
     return true
 }
+// Lease only explicitly requested public IDs. The page is built entirely
+// from provider data. No owner, tab text or return URL goes to the catalog.
+async function archiveInterest() {
+    const {Observation}=require('../models/discovery')
+    const {sourceIdentity}=require('../utils/gameInput')
+    const {verifiedGameSource}=require('./gamePageDetails')
+    const {materializeSource}=require('./gameCatalog')
+    const lease=new Date(Date.now()+120000)
+    const filter={provider:'F95',kind:'discovered',state:'watchlist',decision:'unresolved',entityId:null}
+    const row=await Observation.findOneAndUpdate({...filter,archiveAt:{$lte:new Date()}},
+        {$set:{archiveAt:lease},$inc:{archiveAttempts:1}},{new:true,sort:{archiveAt:1}})
+        .select('threadId +archiveAttempts').lean()
+    if (!row) return false
+    const locked={...filter,_id:row._id,archiveAt:lease}
+    let retry
+    try {
+        const identity=sourceIdentity('F95',row.threadId)
+        const key={source:'F95',externalId:row.threadId}
+        const source=await Source.findOne(key).lean()
+        if (!verifiedGameSource(source)) {
+            const result=await fetchSource(identity)
+            if (!verifiedGameSource({...identity,metadata:result.metadata,lastSuccessAt:new Date()})) throw Error('Unexpected thread')
+            const saved=await gameArtwork(result)
+            if (await Observation.exists(locked)) {
+                if (source) {
+                    const updated=await saveGameSnapshot(source,saved)
+                    if (updated) await refreshGamePage(updated.entityId)
+                } else if (!await Source.exists(key)) await materializeSource(identity,saved,undefined)
+            }
+        }
+    } catch (error) {
+        if (error.code==='rate_limited'||row.archiveAttempts<5&&!['not_found','disabled'].includes(error.code))
+            retry=new Date(Date.now()+1000*Math.max(error.retryAfter||0,Math.min(3600,15*2**row.archiveAttempts)))
+    }
+    await Observation.updateOne(locked,retry?{$set:{archiveAt:retry}}:{$unset:{archiveAt:1,archiveAttempts:1}})
+    return true
+}
+
 // A single web dyno can drain the same durable, leased jobs as the standalone worker.
 // Only jobs already queued by the application are eligible. Never scan the user's library.
 function startRefreshWorker() {
@@ -75,7 +113,7 @@ function startRefreshWorker() {
     async function tick() {
         let worked = false
         try {
-            worked = await runRefreshJob() || await runPageLookup()
+            worked = await runRefreshJob() || await runPageLookup() || await archiveInterest()
         } catch (error) {
             console.error('Game refresh queue unavailable', error.code ?? 'unknown')
         }
@@ -89,4 +127,4 @@ function startRefreshWorker() {
     }
 }
 
-module.exports = {runRefreshJob, startRefreshWorker}
+module.exports = {archiveInterest, runRefreshJob, startRefreshWorker}

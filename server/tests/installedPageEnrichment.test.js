@@ -27,6 +27,43 @@ const cache = (id,title,patch={}) => rememberGameEvidence('F95',[{externalId:id,
 const read = item => Item.findById(item.trackingId).select('+notes +installedVersion +savedVersion +companion +mediaIdentityId').lean()
 const result = value => value.results[0].outcome.saved
 
+test('planning and Desktop intake converge in both orders without resetting play state',async()=>{
+    await withSite(async({account,send,restart})=>{
+        const a=await account('opposite-game')
+        await restart('',false,'http://127.0.0.1:1')
+        const write=(client,row,status=200)=>send(api+'/imports',client,body(row),status,randomUUID())
+        const plan=id=>({baseRevision:0,media:{kind:'GAME',title:'F95 thread '+id,allowPublicPlaceholder:true,
+            externalRefs:[{domain:'GAME',provider:'F95',externalId:id}]},patch:{status:'planning',visibility:'public'}})
+        const install=(key,title)=>{const row=create(key,title);row.media.developer='Ocean Works';return row}
+        await cache('80801','Blue Harbor')
+        const first=result(await write(a.desktop,install('a','Blue Harbor')))
+        const linked=result(await write(a.browser,plan('80801')))
+        assert.equal(linked.mediaId,first.mediaId)
+        assert.equal(linked.trackingId,first.trackingId)
+        assert.equal(linked.providerRefs[0].externalId,'80801')
+        assert.equal((await read(first)).rating,8)
+        assert.equal((await read(first)).status,'playing')
+        assert.equal(result(await write(a.browser,plan('80801'))).trackingId,first.trackingId)
+        await cache('80802','Sunrise')
+        const second=result(await write(a.browser,plan('80802')))
+        assert.equal(result(await write(a.desktop,install('b','Sunrise'))).mediaId,second.mediaId)
+        await write(a.desktop,create('c','Cloud Nine'))
+        await cache('80803','Cloud Nine')
+        await write(a.browser,plan('80803'),409)
+        assert.equal(await Item.countDocuments({user:a.owner}),3)
+        const local=result(await write(a.desktop,install('d','West Wind')))
+        const identity=sourceIdentity('F95','80804')
+        const archived=await require('../services/gameCatalog').materializeSource(identity,{metadata:{
+            title:'West Wind',developer:'Ocean Works',threadId:'80804',threadUrl:identity.url}},undefined)
+        const joined=result(await write(a.browser,plan('80804')))
+        assert.equal(joined.mediaId,String(archived))
+        assert.equal(joined.trackingId,local.trackingId)
+        assert.equal((await read(local)).rating,8)
+        assert.equal((await read(local)).status,'playing')
+        assert.equal(await Item.countDocuments({user:a.owner}),4)
+    })
+})
+
 test('a confirmed VNDB ID can identify a launcher only with fresh matching provider credit',async()=>{
     await withSite(async({account,send,restart})=>{
         await restart(undefined,false,undefined,undefined,true)

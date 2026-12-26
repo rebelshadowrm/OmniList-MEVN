@@ -3,7 +3,7 @@ const {createHash, randomUUID} = require('node:crypto')
 const {isDeepStrictEqual} = require('node:util')
 const Catalog = require('./companionCatalog')
 const InstalledPages = require('./installedPageEnrichment')
-const {gameEvidenceProjection,gamePagePatch,syntheticGameTitle} = require('./gamePageDetails')
+const {gameEvidenceProjection,gamePagePatch,syntheticGameTitle,verifiedGameSource} = require('./gamePageDetails')
 const {trackingDelta} = require('./companionDelta')
 const {queueVndb,initialLookup} = require('./gamePageLookup')
 const Enrichment = require('./readingEnrichment')
@@ -533,7 +533,55 @@ async function fillProviderIntake({owner,session},row,page,ref,result) {
     return {entity:updated,resolution:'identified'}
 }
 
-async function enrollmentIdentity(context, row, previews, previous) {
+// A provider key and a Desktop intake key can describe the same work. Search
+// only this owner's opposite intake path, never a different user's placeholders.
+async function oppositeGame(context, row, metadata, tracking, preview, target) {
+    const {owner, session} = context
+    const fromInstall = !row.media.externalRefs?.length
+    const normalize = s => (s || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'')
+    const title = normalize(metadata?.title)
+    if (!title || title.startsWith('unidentifiedgame')) return
+    const list = await Item.find({user:owner,mediaType:'GAME',catalogEntityId:{$ne:null},
+        ...(fromInstall ? {status:'planning'} : {'companion.gameIntake':{$exists:true}})})
+        .select('catalogEntityId +companion').session(session).lean()
+    if (!list.length) return
+    if (target && list.some(i=>String(i.catalogEntityId)===String(target._id))) return
+    const works = await Entity.find({_id:{$in:list.map(i=>i.catalogEntityId)},provisionalOwner:null,
+        mergedInto:null,kind:'GAME',...(!fromInstall && {workState:'details-under-review'})})
+        .select('title aliases developer +workIntakeKey').session(session).lean()
+    const candidates = works.filter(p=>[p.title,...(p.aliases??[]).map(a=>a.title)].some(t=>normalize(t)===title))
+    if (!candidates.length) return
+    const sources = await Source.find({entityId:{$in:candidates.map(p=>p._id)}})
+        .select('entityId source externalId url lastSuccessAt metadata.title metadata.developer metadata.threadId metadata.threadUrl')
+        .session(session).lean()
+    const matches = candidates.filter(p=>{
+        const attached = sources.filter(s=>String(s.entityId)===String(p._id))
+        return fromInstall ? attached.some(s=>s.source==='F95' && verifiedGameSource(s)) : !attached.length
+    })
+    if (!matches.length) return
+    const creator = normalize(metadata.developer)
+    const [page] = matches
+    const ambiguous = () => { throw new ApiError(409,'identity_review_required',
+        'A matching game is already on My List. Compare the developer in Desktop and link the F95 ID on the installed game.') }
+    if (matches.length!==1 || creator.length<3 || /^(unknown|anonymous|defaultcompany|uncredited)$/.test(creator)
+        || creator!==normalize(page.developer) || title!==normalize(page.title)) ambiguous()
+    if (fromInstall) return {entity:await Catalog.byId(null,page._id,session),resolution:'identified'}
+    const item = list.find(i=>String(i.catalogEntityId)===String(page._id))
+    if (!page.workIntakeKey || item.companion?.gameIntake!==page.workIntakeKey) ambiguous()
+    const trackingId = String(item._id)
+    const prior = await tracking.get(trackingId)
+    if (!prior || prior.value.media.id!==String(page._id)) ambiguous()
+    if (target) {
+        // This provider page was archived before the planning click. The
+        // intake key was checked against the owner's item above.
+        return {reconcile:{previous:prior,intake:page.workIntakeKey,row:{...row,patch:{},trackingId,
+            baseRevision:prior.sequence,canonicalPage:{mediaId:String(target._id)},
+            installedMatch:{title:metadata.title,developer:metadata.developer,pageId:String(page._id)}}}}
+    }
+    return InstalledPages.enrich(context,{...row,trackingId,completeGamePage:true},prior,preview,null,true)
+}
+
+async function enrollmentIdentity(context, row, previews, previous, tracking) {
     const {owner,session} = context
     if (row.completeGamePage || row.addF95Source) {
         const [ref] = row.media.externalRefs
@@ -556,6 +604,24 @@ async function enrollmentIdentity(context, row, previews, previous) {
     const intakeKey = gameIntakeKey(owner,media.localKey ?? (media.externalRefs ?? []).map(ref => ref.key).sort())
     const placeholder = media.externalRefs?.length && await Entity.findOne({workIntakeKey:intakeKey})
         .select('+workIntakeKey').session(session).lean()
+    if (tracking && !previous && !row.baseRevision && !row.privatePage && !media.id && !placeholder) {
+        if (installedKey.test(media.localKey ?? '') && !media.externalRefs?.length &&
+            !await Entity.exists({workIntakeKey:intakeKey}).session(session)) {
+            const reuse = await oppositeGame(context,row,media,tracking)
+            if (reuse) return reuse
+        } else if (media.externalRefs?.length===1 && media.externalRefs[0].provider==='F95' &&
+            !media.localKey && row.patch.status==='planning' && matches.length<=1) {
+            const ref = media.externalRefs[0]
+            const fresh = previews.get(ref.key)
+            const source = match && await Source.findOne({entityId:match._id,source:'F95',externalId:ref.externalId})
+                .session(session).lean()
+            const metadata = verifiedGameSource(source) ? source.metadata : fresh?.result?.metadata
+            if (metadata && !(match && await Item.exists({user:owner,catalogEntityId:match._id}).session(session))) {
+                const reuse = await oppositeGame(context,row,metadata,tracking,fresh,match)
+                if (reuse) return reuse
+            }
+        }
+    }
     if (matches.length === 1 && gameKinds.includes(match.kind ?? 'GAME')) {
         if (placeholder) {
             const original = placeholder.mergedInto ? await Catalog.byId(null,placeholder._id,session) : placeholder
@@ -626,20 +692,21 @@ async function importCanonicalGames(owner, key, {rows,existing}, device) {
         for (const [index,row] of rows.entries()) {
             const previous = row.trackingId && await tracking.get(row.trackingId)
             if (row.trackingId && (!previous || previous.sequence !== row.baseRevision)) throw conflict(row.trackingId)
-            if (row.canonicalPage) {
-                const reconciled = await InstalledPages.reconcile(context,row,previous,tracking,
-                    {gameIntakeKey,selected,editTracking,redirectCollections})
+            const decision = !row.canonicalPage && await enrollmentIdentity(context,row,previews,previous,existing==='skip' ? tracking : null)
+            if (row.canonicalPage || decision.reconcile) {
+                const chosen = decision.reconcile ?? {row,previous}
+                const reconciled = await InstalledPages.reconcile(context,chosen.row,chosen.previous,tracking,
+                    {gameIntakeKey,selected,editTracking,redirectCollections,verifiedIntake:chosen.intake})
                 await saveGameSourceClaims(owner,reconciled.trackingId,row.media.externalRefs,session)
                 const item = await Item.findOne({_id:reconciled.trackingId,user:owner}).select(selected).session(session).lean()
                 const binding = await saveTrackingBinding(context,item,reconciled.entity)
                 results.push({revision:binding.trackingRevision,row:index,state:'saved',
                     outcome:{state:'linked',resolution:'identified',
-                        reconciledFrom:{mediaId:previous.value.media.id,trackingId:row.trackingId},
+                        reconciledFrom:{mediaId:chosen.previous.value.media.id,trackingId:chosen.row.trackingId},
                         saved:{...binding,historyCompleteness:'not-supplied'}},
                     acceptedEventKeys:[],skippedEventKeys:[]})
                 continue
             }
-            const decision = await enrollmentIdentity(context,row,previews,previous)
             const media = await Catalog.serialize(decision.entity,session)
             const attach = row.privatePage && row.trackingId
             if (attach) {
@@ -678,7 +745,7 @@ async function importCanonicalGames(owner, key, {rows,existing}, device) {
             if (decision.recovery) {
                 // Only the public provider set changed. Leave the list item,
                 // including explicit status, progress and rating, untouched.
-                trackingId = row.trackingId
+                trackingId = decision.recovery.trackingId
             } else if (skip) {
                 trackingId = String(current.resourceId)
             } else {
