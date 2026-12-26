@@ -4,7 +4,8 @@ import {test} from 'node:test';
 import {createRequire} from 'node:module';
 import {join} from 'node:path';
 import {accountKey} from '../extension/core/account-scope.js';
-import {aniListUrl,browserArchive,importedArchive} from '../extension/core/archive.js';
+import {queueSavedReadingVisit} from '../extension/core/saved-reading-progress.js';
+import {aniListUrl,browserArchive,digest,importedArchive} from '../extension/core/archive.js';
 import {describe,normalizeRule} from '../extension/core/adapters.js';
 import {compareTabs} from '../extension/core/reading-tabs.js';
 import {resolveMangaKSeries} from '../extension/core/mangak-migration.js';
@@ -224,6 +225,35 @@ test('account rows remain independent from links, alternate sites and derived ch
     url:'https://reader.example/title/book/12',origin:'https://reader.example',pattern:'^/title/([^/]+)/([^/]+)/?$',series:'book',
     positions:[{url:'https://alternate.example/title/book/12',chapter:'12'},{url:'https://alternate.example/title/other/12',chapter:'12'}]}]};
   assert.deepEqual(accountWorks([exact])[0].positions.map(p=>p.url),['https://reader.example/title/book/12','https://alternate.example/title/book/12']);
+});
+
+test('a dropped account page retries only that cursor, and throttling is passed through',async t=>{
+  const acct={origin:'https://hosted.example.test',userId:oid(3)};
+  const page={ownerId:acct.userId,accountList:true};
+  const cursors=[];
+  t.mock.method(globalThis,'fetch',async url=>{
+    cursors.push(new URL(url).searchParams.get('after'));
+    if (cursors.length===1) return Response.json({...page,rows:[row],next:row.trackingId});
+    if (cursors.length===2) throw new TypeError('Failed to fetch');
+    if (cursors.length===3) return Response.json({...page,rows:[]});
+    return new Response(null,{status:429,headers:{'Retry-After':'60'}});
+  });
+  assert.deepEqual(await readReadingShelf(acct),[row]);
+  await assert.rejects(readReadingShelf(acct),{status:429,retryAfter:'60'});
+  assert.deepEqual(cursors,[null,row.trackingId,row.trackingId,null]);
+});
+
+test('a live MangaK visit advances the case-sensitive source captured by the scanner',async()=>{
+  const url='https://mangak.io/titles/p29JQp8G-fixture/p2q3q34Y-chapter-20';
+  const {parsed,recipe,root}=parseReadingPosition(url);
+  const sourceKey=await digest([recipe.origin,parsed.key]);
+  const owner='reader-visit';
+  await put('settings',{id:'reading-batch|'+owner+'|source|'+sourceKey,root,
+    binding:{sourceKey,revision:1,sourceRevision:1,observedAt:'2026-12-01T00:00:00Z'}});
+  const visit={url,chapter:'20',observedAt:'2026-12-02T00:00:00Z'};
+  assert.equal(await queueSavedReadingVisit(owner,{...visit,url:url.toLowerCase()}),false);
+  assert.equal(await queueSavedReadingVisit(owner,visit),true);
+  assert.equal((await get('settings','saved-reading-progress|'+owner+'|'+sourceKey)).observation.resumeChapter,parsed.chapter);
 });
 
 test('an older links-only page, a different owner or crossed tracking ID cannot replace the account list',async t=>{

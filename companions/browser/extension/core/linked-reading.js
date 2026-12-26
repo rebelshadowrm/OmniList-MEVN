@@ -17,13 +17,30 @@ const positionKey=position=>JSON.stringify([position.sourceKey,position.url,posi
 const positionOk=position=>readerPosition(position.url,position.chapter,position.recipe);
 const invalid=()=>new Error('The Website could not confirm the complete reading list for this account.');
 
+export function temporaryShelfFailure(error) {
+  return error?.name==='TimeoutError' || (error instanceof TypeError && /failed to fetch|networkerror/i.test(error.message)) ||
+    [502,503,504].includes(error?.status);
+}
+
+// Retry a dropped GET at its cursor, without re-fetching every preceding page.
+// Leave throttling, session renewal and invalid responses to their own handlers.
+async function shelfPage(account,after) {
+  const path='/library?account=1'+(after?'&after='+after:'');
+  try { return await readingBatchRequest(account,path); }
+  catch (error) {
+    if (!temporaryShelfFailure(error)||error.retryAfter||globalThis.navigator?.onLine===false) throw error;
+    await new Promise(resolve=>setTimeout(resolve,500));
+    return readingBatchRequest(account,path);
+  }
+}
+
 // A source is optional. Never treat a partial page, a v119 links-only reply or
 // a local capture as the owner's complete list.
 export async function readReadingShelf(account) {
   const rows=[], seenSources=new Set(),seenTracking=new Set();
   let after;
   do {
-    const page=await readingBatchRequest(account,'/library?account=1'+(after?'&after='+after:'')).catch(error=>{
+    const page=await shelfPage(account,after).catch(error=>{
       if ([400,404].includes(error.status)) throw new Error('The account reading list is unavailable on this Website version.');
       throw error;
     });
@@ -195,6 +212,7 @@ export async function cachedLinkedReading(owner) {
   if (cache?.owner===owner) {
     cache.works=cache.works.filter(work=>kinds.has(work.kind)&&id(work.trackingId)&&
       (id(work.mediaId)||work.mediaId===null&&!work.positions?.length));
+    cache.legacyLinks=cache.works.some(work=>!Array.isArray(work.seriesLinks));
     for (const work of cache.works) {
       work.seriesLinks=(work.seriesLinks??[]).filter(link=>link.trackingId===work.trackingId&&seriesPage(link));
       work.positions=work.positions.filter(value=>value.trackingId===work.trackingId&&positionOk(value));

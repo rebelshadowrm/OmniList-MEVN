@@ -1013,6 +1013,9 @@ document.addEventListener('click',action(async event=>{
 window.addEventListener('hashchange',action(async()=>{
   if (location.hash==='#conflicts') await showView('conflicts');
 }));
+window.addEventListener('online',action(async()=>{
+  if (currentView==='library') return readingPanel.focusLibrary(true);
+}));
 window.addEventListener('focus',action(async()=>{
   if (document.querySelector('dialog[open]')) return;
   if (currentView==='conflicts') return readingPanel.conflicts();

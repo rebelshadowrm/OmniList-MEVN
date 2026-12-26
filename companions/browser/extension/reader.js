@@ -1,9 +1,15 @@
 (() => {
-  if (globalThis.omniListReader) return;
-  globalThis.omniListReader = true;
+  const runtime = globalThis.chrome?.runtime;
+  if (!runtime?.id || !runtime.onMessage || typeof runtime.sendMessage !== 'function') return;
+  if (globalThis.omniListReader?.runtime === runtime) return;
+  globalThis.omniListReader?.stop?.();
+  const lifetime = new AbortController();
+  const {signal} = lifetime;
+  const reader = {runtime, stop};
+  globalThis.omniListReader = reader;
   let url = '', started = 0, last = 0, chapter = null, config = null, movement = 0, completionSent = false;
   let timer, scrollTimer, epoch = 0;
-  const visible = () => document.visibilityState === 'visible' && document.hasFocus();
+  const visible = () => !signal.aborted && document.visibilityState === 'visible' && document.hasFocus();
   const text = selector => {
     if (!selector) return null;
     try {
@@ -13,7 +19,27 @@
       return null;
     }
   };
-  const send = payload => chrome.runtime.sendMessage(payload).catch(() => null);
+  function stop() {
+    lifetime.abort();
+    clearTimeout(timer);
+    clearTimeout(scrollTimer);
+    epoch++;
+    try { runtime.onMessage.removeListener(onMessage); } catch { /* Already detached. */ }
+    if (globalThis.omniListReader === reader) delete globalThis.omniListReader;
+  }
+  function connected() {
+    try { return globalThis.chrome?.runtime === runtime && runtime.id && typeof runtime.sendMessage === 'function'; }
+    catch { return false; }
+  }
+  async function send(payload) {
+    // An open chapter can outlive its extension context. Access itself can throw.
+    if (!connected()) return stop();
+    try { return await runtime.sendMessage(payload); }
+    catch (error) {
+      if (!connected() || /extension context invalidated/i.test(error?.message)) stop();
+      return null;
+    }
+  }
   const schedule = () => {
     clearTimeout(timer);
     if (visible()) timer = setTimeout(() => { void observe(); }, 1800);
@@ -46,6 +72,7 @@
     }
     chapter = current;
     const root = document.scrollingElement;
+    if (!root) return;
     const bottom = Math.max(0, root.scrollHeight - root.clientHeight);
     const fraction = bottom ? Math.min(1, root.scrollTop / bottom) : 0;
     let end = false;
@@ -77,17 +104,20 @@
       scrollTimer = null;
       void observe();
     }, 200);
-  }, {passive: true});
-  for (const event of ['focus', 'pageshow', 'popstate', 'hashchange']) addEventListener(event, schedule);
+  }, {passive: true, signal});
+  for (const event of ['focus', 'pageshow', 'popstate', 'hashchange']) addEventListener(event, schedule, {signal});
   document.addEventListener('visibilitychange', () => {
     if (!visible()) {
       clearTimeout(timer);
       started = Date.now();
       movement = 0;
     } else schedule();
-  });
-  chrome.runtime.onMessage.addListener(message => {
-    if (message.type === 'reader-navigation') schedule();
-  });
+  }, {signal});
+  function onMessage(message, sender, reply) {
+    if (message?.type === 'reader-ping') reply(true);
+    if (message?.type === 'reader-navigation') schedule();
+  }
+  try { runtime.onMessage.addListener(onMessage); }
+  catch { return stop(); }
   schedule();
 })();

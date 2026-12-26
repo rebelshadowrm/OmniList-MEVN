@@ -147,7 +147,7 @@ test('isolated Vivaldi panel uses saved reading decisions, preserves positions a
         assert.notEqual(getOrigin(),origin);
         await launch('first',false,me);
         await view('library');
-        await match('#linkedStatus',/Showing verified links/);
+        await match('#linkedStatus',/Reading list unavailable.*Showing saved data from/);
         assert.equal(await text('#recordCount'),'2 titles');
         await view('conflicts');
         await match('#conflictStatus',/Could not check/);

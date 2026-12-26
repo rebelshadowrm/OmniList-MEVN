@@ -115,9 +115,14 @@ function parameters() {
 }
 
 export function setupReadingLibrary({paged,statusLine}) {
-  let sequence=0,library,account,pending;
+  let sequence=0,library,account,pending,retryTimer,retryAt;
+  function cancelRetry() {
+    clearTimeout(retryTimer);
+    retryAt=undefined;
+  }
   const currentOwner=()=>message('linked-reading-owner');
   function reset() {
+    cancelRetry();
     sequence++;
     pending=library=account=undefined;
     for (const id of ['linkedRows','recordCount','linkedStatus','linkedVisible','linkedBreakdown']) $(id).replaceChildren();
@@ -173,23 +178,24 @@ export function setupReadingLibrary({paged,statusLine}) {
     selectChoices('linkedWebsite','All websites',data.works.flatMap(websites));
     filter();
   }
-  async function focus() {
+  async function focus(online=false) {
     const v=sequence;
     const owner=await currentOwner();
     if (v!==sequence) return;
     if (account&&owner!==account.owner) reset();
-    if (owner&&!library) return loadLibrary();
+    if (owner&&(!library||retryAt&&(online||Date.now()>=retryAt))) return loadLibrary();
   }
-  function loadLibrary({afterSync=false}={}) {
+  function loadLibrary({afterSync=false,automaticRetry=false}={}) {
     if (pending) {
       const before=sequence;
       return afterSync?pending.then(()=>before===sequence&&loadLibrary()):pending;
     }
+    cancelRetry();
     const v=++sequence;
-    pending=refresh(v).finally(()=>{if (v===sequence) pending=undefined;});
+    pending=refresh(v,automaticRetry).finally(()=>{if (v===sequence) pending=undefined;});
     return pending;
   }
-  async function refresh(v) {
+  async function refresh(v,automaticRetry) {
     statusLine('linkedStatus','Checking your reading list…');
     $('linkedRefresh').textContent='Refresh';
     try {
@@ -219,8 +225,14 @@ export function setupReadingLibrary({paged,statusLine}) {
       if (v!==sequence) return;
       if (owner!==active) return reset();
       if (data.error) {
-        statusLine('linkedStatus',data.error+(data.checkedAt?' Showing verified links from '+dateLabel(data.checkedAt)+
-          (data.accountList?'.':' only. Full list unavailable.'):''),true);
+        const saved=data.checkedAt?' Showing saved data from '+dateLabel(data.checkedAt)+'.':'';
+        const warning=data.legacyLinks?' This copy omits series-only links.':'';
+        const retry=data.retryable&&!automaticRetry&&navigator.onLine!==false;
+        statusLine('linkedStatus',data.error+saved+warning+(retry?' Retrying in 15 seconds.':''),true);
+        if (data.retryable) retryAt=Date.now()+15000;
+        if (retry) retryTimer=setTimeout(()=>{
+          if (v===sequence && !document.hidden) void loadLibrary({automaticRetry:true});
+        },15000);
         $('linkedRefresh').textContent='Retry';
       } else statusLine('linkedStatus','');
       if (!data.works) return;
@@ -244,5 +256,5 @@ export function setupReadingLibrary({paged,statusLine}) {
   });
   onClick('linkedAll',()=>{resetFilters(false);filter();});
   onClick('linkedRefresh',loadLibrary);
-  return {loadLibrary,focus,reset,leave:()=>{sequence++;pending=undefined;}};
+  return {loadLibrary,focus,reset,leave:()=>{cancelRetry();sequence++;pending=undefined;}};
 }

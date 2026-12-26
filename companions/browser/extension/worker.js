@@ -21,11 +21,11 @@ import {backupPrivateReading,restorePrivateReading} from './core/transfer.js';
 import {accountOperation, beginLink, cancelLink, checkLink, checkWebsite, disconnectLink, linkedAccount, linkedIdentity, linkedStatus, openLinkPage, storeLinkResult} from './core/linked-account.js';
 import {setGameState} from './core/games.js';
 import {scanInbox,planInbox,applyInbox,closeInbox,resumeInbox,discardInbox,readInboxRecovery} from './core/game-inbox.js';
-import {cachedLinkedReading,refreshLinkedReading,linkedHistory,openLinkedReading,readingReview,setReadingFavorite} from './core/linked-reading.js';
+import {temporaryShelfFailure,cachedLinkedReading,refreshLinkedReading,linkedHistory,openLinkedReading,readingReview,setReadingFavorite} from './core/linked-reading.js';
 import {readDecisions,readEditionDecisions,readReadingIssues,decideReading} from './core/reading-decisions.js';
 import {listReadingRecovery,restoreReadingRecovery} from './core/reading-recovery.js';
 import {advanceReadingMatches,closeVerifiedReading,currentReadingPlan,previewReadingMatches,
-  previewVerifiedReading} from './core/reading-review.js';
+  parseReadingPosition,previewVerifiedReading} from './core/reading-review.js';
 import {advanceInterests,beginInterests,interestStatus,refreshInterestPages,retryInterestsLater,stopInterests} from './core/game-interests.js';
 import {refreshReadingLinks,saveReadingLink} from './core/reading-links.js';
 import {advanceGameJob,beginGameJob,gameJobStatus,pauseGameJob} from './core/game-enrollment.js';
@@ -198,7 +198,22 @@ async function configureReaders() {
   const script = {id: 'reader', matches, js: ['reader.js'], runAt: 'document_idle', persistAcrossSessions: true};
   if (registered.length) await chrome.scripting.updateContentScripts([script]);
   else await chrome.scripting.registerContentScripts([script]);
+  const [tab]=await chrome.tabs.query({active:true,lastFocusedWindow:true,windowType:'normal'});
+  if (tab) await attachReader(tab).catch(()=>{});
 }
+
+// Registration covers future loads. Reconnect already-open readers only when used.
+// Pin injection to the checked document so a navigation cannot change the target.
+async function attachReader(tab) {
+  if (!tab.active || tab.incognito || tab.discarded || tab.pendingUrl || tab.status!=='complete' || !tab.url) return;
+  if (!await canReadUrl(await get('settings','preferences'),tab.url)) return;
+  const frame=await chrome.webNavigation.getFrame({tabId:tab.id,frameId:0});
+  if (!frame?.documentId || frame.url!==tab.url) return;
+  const {documentId}=frame;
+  if (await chrome.tabs.sendMessage(tab.id,{type:'reader-ping'},{documentId}).catch(()=>false)) return;
+  await chrome.scripting.executeScript({target:{tabId:tab.id,documentIds:[documentId]},files:['reader.js']});
+}
+chrome.tabs.onActivated.addListener(({tabId})=>void chrome.tabs.get(tabId).then(attachReader).catch(()=>{}));
 
 async function aliasContext(id) {
   const {account} = await linkedStatus();
@@ -399,7 +414,7 @@ async function restoreInbox(expectedOwner) {
 async function readingPanel(owner,review) {
   const {account}=await linkedStatus();
   if ((account?accountKey(account):null)!==owner) throw Error('The linked account changed. Refresh this view.');
-  let cache,rows,error,editionBatches;
+  let cache,rows,error,retryable,editionBatches;
   if (owner) {
     try {
       const current=await readingBatchAccount(owner);
@@ -411,14 +426,16 @@ async function readingPanel(owner,review) {
         if (errors.length) error=errors.join(' · ');
       }
     } catch (failure) {
-      error=failure.message;
+      const temporary=temporaryShelfFailure(failure);
+      retryable=temporary && !failure.retryAfter;
+      error=temporary?'Reading list unavailable. Couldn’t reach OmniList.':failure.message;
       cache??=await cachedLinkedReading(owner);
     }
     await localAccount(owner);
   }
   return review?{...await readingReview(owner,cache,rows,editionBatches),
     plan:owner&&await currentReadingPlan(owner,rows,editionBatches??new Map()),error}:
-    {works:cache?.works,checkedAt:cache?.checkedAt,accountList:cache?.accountList,error};
+    {works:cache?.works,checkedAt:cache?.checkedAt,accountList:cache?.accountList,legacyLinks:cache?.legacyLinks,error,retryable};
 }
 
 async function gameRecovery(account,id) {
@@ -919,7 +936,8 @@ async function readFromTab(message, sender) {
   });
   return accountOperation(async () => {
     const {account} = await linkedStatus();
-    const metadata = describe(message.url,null,privateRulesForAccount(config,account ? accountKey(account) : null),{allowAliases:false});
+    const rules=privateRulesForAccount(config,account ? accountKey(account) : null);
+    const metadata = describe(message.url,null,rules,{allowAliases:false}) ?? parseReadingPosition(message.url,rules)?.parsed;
     if (!metadata || metadata.kind !== 'reading') return null;
     const {chapter, rule} = metadata;
     return {chapter,titleSelector:rule?.titleSelector,chapterSelector:rule?.chapterSelector,

@@ -2,7 +2,7 @@ import {readReadingInventory,readReadingObservations,readSavedWorkCapabilities,r
 import {accountKey} from './account-scope.js';
 import {aniListUrl,digest,webUrl} from './archive.js';
 import {all,get,put,transaction} from './db.js';
-import {mangaK,mangaKLocator} from './mangak-migration.js';
+import {mangaK,mangaKPage} from './mangak-migration.js';
 import {safeChapter} from './private-chapters.js';
 
 const sourcePrefix=owner=>'reading-batch|'+owner+'|source|';
@@ -36,9 +36,15 @@ export async function queueSavedReadingVisit(owner,{url,chapter,observedAt}) {
   if (!owner || !safeChapter(chapter) || !Number.isFinite(Date.parse(observedAt))) return false;
   const location=webUrl(url);
   if (location?.origin!==mangaK) return false;
-  const locator=mangaKLocator(location);
-  if (!locator || location.pathname===new URL(locator.root).pathname) return false;
-  const sourceKey=await digest([mangaK,'reading:mangak.io:'+new URL(locator.root).pathname.slice(1).toLowerCase()]);
+  const locator=mangaKPage(location);
+  if (!locator?.chapter) return false;
+  // Keep the same case-sensitive identity and chapter token as tab ingestion.
+  if (locator.pattern) {
+    if (chapter!==locator.chapter && chapter!==locator.display) return false;
+    chapter=locator.chapter;
+  }
+  const series=locator.pattern?locator.series:locator.series.toLowerCase();
+  const sourceKey=await digest([mangaK,'reading:mangak.io:'+series]);
   const source=await get('settings',sourcePrefix(owner)+sourceKey);
   if (!source?.binding || source.root!==locator.root) return false;
   for (const id of source.entryIds??[]) {
