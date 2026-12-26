@@ -10,6 +10,37 @@ const {Reference} = require('../models/companion')
 const mongoose = require('mongoose')
 const {setTimeout:delay} = require('node:timers/promises')
 
+test('artwork writers share capacity and recover when space becomes available',async()=>{
+    const {artworkBudget}=require('../services/artworkBudget')
+    let time=0, checks=0, dataSize=1024*1024-12000
+    const take=artworkBudget(1,async()=>{
+        checks++
+        return {dataSize,indexSize:1000}
+    },()=>time)
+    assert.deepEqual(await Promise.all([take(6000),take(6000)]),[true,false])
+    assert.equal(checks,1)
+    assert.equal(await take(),false)
+    time=11000
+    dataSize=1024*1024-500
+    assert.equal(await take(),false)
+    time=22000
+    dataSize=0
+    assert.equal(await take(6000),true)
+    assert.equal(checks,3)
+})
+
+test('archived PNGs retain dimensions and pixels while using less space',async()=>{
+    const sharp=require('sharp')
+    const input=await sharp({create:{width:1100,height:400,channels:4,background:'#2288aaff'}})
+        .png({compressionLevel:0}).toBuffer()
+    const result=await require('../services/pageArtwork').pageRendition(input,'image/png')
+    assert.equal(result.originalSize,input.length)
+    assert.equal(result.mime,'image/webp')
+    assert.ok(result.bytes.length<input.length)
+    const rgba=bytes=>sharp(bytes).ensureAlpha().raw().toBuffer({resolveWithObject:true})
+    assert.deepEqual(await rgba(result.bytes),await rgba(input))
+})
+
 test('large game banners keep a bounded offline rendition with source and stored sizes',async()=>{
     const sharp=require('sharp')
     const source=await sharp({create:{width:1920,height:1080,channels:3,noise:{type:'gaussian',mean:128,sigma:42}}})

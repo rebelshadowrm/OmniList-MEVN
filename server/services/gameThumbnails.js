@@ -4,6 +4,7 @@ const Item=require('../models/mediaListItem')
 const {Artwork}=require('../models/pageArchive')
 const {Entity,Source,pageCover,repairGameImage}=require('./gameCatalog')
 const {own,prefix,imageType,publicImage}=require('./pageArtwork')
+const {reserveArtwork}=require('./artworkBudget')
 const {thumbnail}=require('./thumbnailImage')
 const {verifiedGameSource}=require('./gamePageDetails')
 
@@ -38,6 +39,7 @@ function canSupply(work,entry,sources) {
 }
 
 async function savePackage(ownerId,work,entry,jpeg) {
+    if (!await reserveArtwork(jpeg.length*2)) return
     const hash=digest(jpeg),path=prefix+hash
     let committed
     await Entity.db.transaction(async session=>{
@@ -62,7 +64,7 @@ async function preview(hash) {
     const bytes=Buffer.from(record.bytes)
     if (imageType(bytes)!==record.mime) return
     const jpeg=await thumbnail(bytes)
-    await Artwork.updateOne({_id:hash,thumbnail:null},{$set:{thumbnail:jpeg}})
+    if (await reserveArtwork(jpeg.length)) await Artwork.updateOne({_id:hash,thumbnail:null},{$set:{thumbnail:jpeg}})
     return jpeg
 }
 
@@ -131,7 +133,7 @@ async function read(ownerId,body) {
             const hash=selected.path.slice(prefix.length)
             const stored=cache.get(hash)
             const revision=digest('thumbnail-v1:'+selected.source+':'+hash)
-            if (stored?.thumbnail?.length && request.known===revision) {
+            if (stored && request.known===revision) {
                 Object.assign(row,{state:'unchanged',revision,source:selected.source})
                 continue
             }

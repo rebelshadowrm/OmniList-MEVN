@@ -1,6 +1,7 @@
 const {randomUUID} = require('node:crypto')
 const {Page} = require('../models/pageArchive')
 const {archiveArtwork,retainedArtwork,own} = require('./pageArtwork')
+const {reserveArtwork} = require('./artworkBudget')
 const {budgeted,cooldown} = require('../providers/budget')
 const {aniListDetail} = require('../utils/anilistProvider')
 const {bookDetail} = require('../utils/openLibraryProvider')
@@ -123,9 +124,12 @@ async function persist(ref,mediaId,{detail,refresh=false,artOnly=false,base}={})
     const merged = mergeGood(before?.detail,next)
     const artwork = retainedArtwork(merged,before?.artwork,latest)
     const retry = artwork.some(image=>!image.path)
-    const attempts = retry ? (before?.attempts??0)+1 : 0
+    // Capacity deferrals must never exhaust the connector retry allowance.
+    const deferred = retry && !await reserveArtwork()
+    const attempts = retry && !deferred ? (before?.attempts??0)+1 : 0
     const patch = {mediaId,domain:ref.domain,reference:ref,detail:merged,artwork,attempts,
-        enrich:false,savedAt:artOnly?before.savedAt:new Date(),nextAttempt:retry && attempts<6?new Date(Date.now()+60000*attempts):null}
+        enrich:false,savedAt:artOnly?before.savedAt:new Date(),nextAttempt:deferred ? new Date(Date.now()+3600000) :
+            retry && attempts<6?new Date(Date.now()+60000*attempts):null}
     // An intervening refresh wins. Never replace newer fields with a stale result.
     const result = await Page.findOneAndUpdate({_id:ref.key,revision:before?.revision??0},
         {$set:patch,$inc:{revision:1},$unset:{leaseUntil:1,lease:1}},
