@@ -9,6 +9,11 @@
     </div>
 
     <form class="settings-form" @submit.prevent="$emit('save')">
+      <div class="field">
+        <label><input type="checkbox" :checked="modelValue.profilePrivate"
+                      @change="updateField('profilePrivate', $event.target.checked)"> Private profile and lists</label>
+        <small>By default others can see your lists, ratings and progress. Only you can see install locations, reader sites and resume links.</small>
+      </div>
       <div class="image-row">
         <img
             class="avatar-preview"

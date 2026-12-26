@@ -1,5 +1,5 @@
-// Companion interests reuse private discovery records. This endpoint does not
-// enroll a game or publish captured titles. Only the public ID may enter the lookup queue.
+// Compatibility reads for old capture clients. Browser enrollment uses the same
+// canonical import as Desktop. Never publish captured URLs or tab text.
 const {Observation} = require('../models/discovery')
 const {readCards,mergeDetails,providerDetails,project,storeCard}=require('./privateGameCards')
 const Source = require('../models/entitySource')
@@ -38,10 +38,33 @@ async function listInterests(owner,after,thread,limit) {
     return thread===undefined ? page : {...page,thread}
 }
 
-async function saveInterests(owner,device,key,content,details,archiveById=false) {
+async function saveInterests(owner,device,key,content,details,archiveById=true) {
     const parsed = parseInterest(content)
     const extra=requestedDetails(details,new Set(parsed.map(p=>p.identity.externalId)))
-    const digest = hash({mode:'save-game-interests',parsed,...(archiveById&&{archiveById}),...(extra.size&&{details:[...extra]})})
+    if (archiveById) {
+        // 1.0.17 and 1.0.18 send automatic captures here. They need a
+        // legacy-shaped receipt, but no second discovery/watchlist record.
+        const {enrollmentRow}=require('../utils/gameEnrollmentInput')
+        const {importCanonicalGames}=require('./companion')
+        const unique=[...new Map(parsed.map(p=>[p.identity.externalId,p])).values()]
+        const rows=unique.map(({identity:{externalId:id}})=>enrollmentRow({baseRevision:0,
+            media:{kind:'GAME',title:'F95 thread '+id,allowPublicPlaceholder:true,
+                externalRefs:[{domain:'GAME',provider:'F95',externalId:id}]},
+            patch:{status:'planning',visibility:'public'},returnLinks:extra.get(id)?.links}))
+        await importCanonicalGames(owner,key,{rows,existing:'skip'},device)
+        return transaction(owner,async({session})=>{
+            await fenceReadingDevice(owner,device,session)
+            const records=await Source.find({source:'F95',externalId:{$in:parsed.map(p=>p.identity.externalId)}})
+                .select('externalId entityId').session(session).lean()
+            const byThread=new Map(records.map(r=>[r.externalId,r]))
+            const saved=await project(owner,unique.map(({identity:{externalId:id}})=>{
+                const source=byThread.get(id)
+                return {_id:source?._id,threadId:id,entityId:source?.entityId,trackedOnly:true,state:'discovered'}
+            }),session)
+            return {ownerId:String(owner),rows:saved}
+        })
+    }
+    const digest = hash({mode:'save-game-interests',parsed,...(extra.size&&{details:[...extra]})})
     return transaction(owner,async ({session}) => {
         await fenceReadingDevice(owner,device,session)
         const prior = await Receipt.findOne({owner,key}).session(session).lean()
@@ -58,7 +81,6 @@ async function saveInterests(owner,device,key,content,details,archiveById=false)
             const entityId = known.get(threadId)?.entityId
             const filter = {user:owner,key:row.key}
             const initial = {origin:'browser',provider:'F95',providerId:threadId,threadId,title:row.title,
-                ...(archiveById&&!entityId&&{archiveAt:new Date()}),
                 kind:'discovered',state:'watchlist',decision:entityId ? 'source' : 'unresolved',
                 ...(entityId && {entityId}),personal:row.evidence.record}
             await Observation.updateOne(filter,{$setOnInsert:initial},{upsert:true,session,runValidators:true})

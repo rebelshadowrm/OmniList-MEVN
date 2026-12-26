@@ -1,5 +1,5 @@
 <template>
-  <section class="my-library" aria-label="Private library">
+  <section class="my-library" aria-label="My library">
     <div class="library-head">
       <div>
         <p class="eyebrow">{{ mode }} <span v-if="owner"> · {{ user.userName }}</span></p>
@@ -18,7 +18,7 @@
     <template v-else-if="!ready"><p role="status">Checking account storage…</p></template>
     <template v-else-if="!owner">
       <p v-if="local">Create a separate account on this PC. Use a new password. Your hosted library stays separate.</p>
-      <p v-else>Sign in to see your private library.</p>
+      <p v-else>Sign in to manage your list and return links.</p>
       <LoginRegister :redirect-after-login="false" />
     </template>
     <template v-else>
@@ -46,7 +46,7 @@ const lookup=ref('')
 const account=useUser().getUser()
 const user=computed(()=>account.value.user??{}),owner=computed(()=>user.value._id)
 const ready=ref(false),error=ref(''),local=ref(false),showBackup=ref(false),generation=ref(0)
-const mode=computed(()=>local.value?'This PC · Private':ready.value?'Hosted · Private':'Private')
+const mode=computed(()=>local.value?'This PC':ready.value?'OmniList':'My List')
 watch(owner,()=>{showBackup.value=false})
 onMounted(async()=>{
   try{
@@ -55,7 +55,7 @@ onMounted(async()=>{
     local.value=caps.libraryMode==='personal'
     lookup.value=({'checker-cache':'F95Checker cache','self-hosted':'the configured F95 indexer'})[caps.savedWork?.gameInterests?.lookup]||''
     if(!result.ok||!caps.available||!caps.savedWork?.gameInterests?.privateDetails||!caps.savedWork?.privateReading?.revision){
-      error.value='This Website needs the private library update before you can save here.'
+      error.value='This Website needs a library update before you can save here.'
       return
     }
     ready.value=true

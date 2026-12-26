@@ -70,6 +70,7 @@ export default {
       userState: null,
       form: {
         userName: '',
+        profilePrivate: false,
         email: '',
         firstName: '',
         lastName: '',
@@ -122,6 +123,7 @@ export default {
     loadForm(user) {
       this.form = {
         userName: user?.userName ?? '',
+        profilePrivate: user?.profilePrivate === true,
         email: user?.email ?? '',
         firstName: user?.firstName ?? '',
         lastName: user?.lastName ?? '',
@@ -199,6 +201,7 @@ export default {
         lastName: this.form.lastName,
         img: this.form.img,
         imgAlt: this.form.imgAlt,
+        profilePrivate: this.form.profilePrivate,
         bgImg: this.form.bgImg,
         dateOfBirth: this.form.dateOfBirth,
         bio: this.form.bio,

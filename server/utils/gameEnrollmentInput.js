@@ -17,7 +17,7 @@ function event(value) {
 }
 
 function enrollmentRow(value) {
-    const row = shape(value, ['media','trackingId','baseRevision','patch','history'], 'game enrollment row')
+    const row = shape(value, ['media','trackingId','baseRevision','patch','history','returnLinks'], 'game enrollment row')
     const {allowPublicPlaceholder, allowPrivatePlaceholder, completeGamePage, addF95Source, installedMatch, canonicalPage, aliases, engine, ...valueMedia} = shape(row.media,
         ['id','kind','title','aliases','developer','engine','externalRefs','localKey','allowPublicPlaceholder','allowPrivatePlaceholder','completeGamePage','addF95Source','installedMatch','canonicalPage'], 'game identity')
     const media = identity(valueMedia)
@@ -99,7 +99,14 @@ function enrollmentRow(value) {
     if (row.history !== undefined && !Array.isArray(row.history)) invalid('game history')
     const history = (row.history ?? []).map(event)
     if (new Set(history.map(value => value.eventKey)).size !== history.length) invalid('distinct game history event keys')
-    return {media, allowPublicPlaceholder:allowPublicPlaceholder === true, patch, history, baseRevision:revision(row.baseRevision),
+    let returnLinks
+    if (row.returnLinks!==undefined) {
+        const ref=media.externalRefs?.[0]
+        if (ref?.provider!=='F95'||media.externalRefs.length!==1||media.localKey||media.id||row.trackingId||
+            row.baseRevision!==0||patch.status!=='planning'||allowPrivatePlaceholder) invalid('F95 list links')
+        returnLinks=require('./privateLibraryInput').details({links:row.returnLinks},ref.externalId).links
+    }
+    return {media,...(returnLinks?.length&&{returnLinks}), allowPublicPlaceholder:allowPublicPlaceholder === true, patch, history, baseRevision:revision(row.baseRevision),
         ...(allowPrivatePlaceholder && {privatePage:true}),
         ...(completeGamePage && {completeGamePage:true}),
         ...(addF95Source && {addF95Source:true}),

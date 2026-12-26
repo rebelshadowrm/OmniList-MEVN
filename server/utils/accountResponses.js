@@ -77,7 +77,7 @@ function ownerAccount(user) {
         ...scalars(home, ['style', 'updatedAt']),
         interests: scalars(home.interests, ['anime', 'manga', 'movies', 'books', 'tv']),
     }}
-    return {...profile, ...pick(user, ['email', 'firstName', 'lastName', 'dateOfBirth', 'role', 'status',
+    return {...profile, ...pick(user, ['profilePrivate', 'email', 'firstName', 'lastName', 'dateOfBirth', 'role', 'status',
         'userNameChangeCount', 'userNameChangedAt', 'createdAt', 'updatedAt'])}
 }
 

@@ -29,7 +29,7 @@ async function seed(a,send) {
         'companion.resumeSourceKey':saved.sourceKey,updatedAt:new Date(date)}})
     const content = {format:'omnilist.game-discovery',version:1,exportedAt:date,records:['99101','99102'].map(externalId=>({
         title:'Same title',id:randomUUID(),aliases:['Fixture'],discoveredAt:date,sources:[{provider:'F95',externalId}]}))}
-    const interests = await send(api+'/game-interests',a.browser,{confirmed:true,content})
+    const interests = await send(api+'/game-interests',a.browser,{confirmed:true,archiveById:false,content})
     const item = interests.rows[1]
     await send('/api/discovery/'+item.id,a.website,{action:'state',state:'ignored',revision:item.revision},200,randomUUID(),'PATCH')
     const draft = await send('/api/discovery/preview',a.website,{content:[{path:'X:\\Fixture\\Only',title:'Synthetic install',
@@ -144,7 +144,8 @@ test('fresh database keeps versions, claim IDs, collections and play history wit
         await Entity.updateOne({_id:game.mediaId},{$set:{aliases}})
         const source=await Source.create({entityId:game.mediaId,source:'F95',externalId:'99101',
             url:'https://f95zone.to/threads/99101/',metadata:{title:'Synthetic Game'},lastSuccessAt:new Date(date)})
-        await Item.updateOne({_id:game.trackingId},{$set:{'installedVersion.sourceRecordId':source._id}})
+        await Item.updateOne({_id:game.trackingId},{$set:{'installedVersion.sourceRecordId':source._id,
+            'companion.gameLinks.99101':['https://f95zone.to/threads/99101/page-2']}})
         backup=await send(path,a.website)
         const entry=backup.library.items.find(row=>row.id===game.trackingId)
         assert.deepEqual(backup.library.works.find(work=>work.kind==='GAME').aliases,aliases)
@@ -163,6 +164,7 @@ test('fresh database keeps versions, claim IDs, collections and play history wit
         assert.deepEqual(summary(copy),summary(backup.library))
         const item=copy.items.find(row=>row.personal.installedVersion)
         assert.equal(item.personal.visibility,'private')
+        assert.deepEqual(item.gameLinks,{'99101':['https://f95zone.to/threads/99101/page-2']})
         assert.deepEqual(item.personal.installedVersion,{value:'1.0'})
         assert.deepEqual(item.personal.lastPlayedVersion,{value:'0.9'})
         assert.deepEqual(item.personal.lastSavedVersion,{value:'0.95'})

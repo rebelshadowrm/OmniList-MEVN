@@ -2,7 +2,7 @@
   <main v-if="owner" :key="owner" class="discovery">
     <h1>Discovery &amp; local library</h1>
     <div class="controls">
-      <RouterLink to="/discovery/games">My private games</RouterLink>
+      <RouterLink to="/discovery/games">My games</RouterLink>
       <RouterLink to="/discovery/reading">My reading places</RouterLink>
     </div>
     <p>Import Browser game discoveries, saved F95 records, or local-game exports. Review exact source IDs and any title suggestions before saving.</p>
@@ -74,7 +74,7 @@
           <button :disabled="busy || !matches[record._id]" @click="saveMatch(record)">{{ record.entityId ? 'Replace match manually' : 'Save manual match' }}</button>
           <button :disabled="busy || !record.entityId" @click="addLibrary(record)">Add to library (preserve existing)</button>
           <button :disabled="busy || !record.entityId" @click="checkUpdates(record)">Check updates</button>
-          <router-link v-if="record.threadId && record.kind === 'discovered'" :to="'/discovery/games/' + record.threadId">Private game page</router-link>
+          <router-link v-if="record.threadId && record.kind === 'discovered'" :to="'/discovery/games/' + record.threadId">My List details</router-link>
           <router-link v-if="record.entityId" :to="`/games/${record.entityId}`">Open game / edit personal fields</router-link>
         </div>
         <p v-if="record.rejectedEntities.length">{{ record.rejectedEntities.length }} rejected candidates retained</p>

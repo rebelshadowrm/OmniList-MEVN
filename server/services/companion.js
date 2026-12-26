@@ -256,7 +256,7 @@ function listShape(media) {
     }
 }
 
-async function editTracking(context, entry, current, media, {publicTracking = false, refreshIdentity = false, gameIntake} = {}) {
+async function editTracking(context, entry, current, media, {publicTracking = Boolean(media && !media.provisional), refreshIdentity = false, gameIntake} = {}) {
     const {owner, session} = context
     if ((current?.sequence ?? 0) !== entry.baseRevision) throw conflict(current ? String(current.resourceId) : entry.id)
     if (current?.value.media.provisional && (entry.delete || (media && current.value.media.id !== media.id))) {
@@ -581,6 +581,53 @@ async function oppositeGame(context, row, metadata, tracking, preview, target) {
     return InstalledPages.enrich(context,{...row,trackingId,completeGamePage:true},prior,preview,null,true)
 }
 
+// A slug is a search hint. Only verified catalog data can add a source to
+// somebody else's page. Keep sequel numbers when stripping release labels.
+function slugTitle(links,id) {
+    for (const link of links??[]) {
+        const slug=new URL(link).pathname.split('/')[2]
+        if (!slug?.endsWith('.'+id)) continue
+        const name=slug.slice(0,-id.length-1).replace(/-/g,' ')
+            .replace(/\s+(?:(?:ch(?:apter)?s?|week|episode|ep|season|part)\s*\d+\b|v(?:ersion)?\s*\d+\b).*$/i,'')
+            .trim()
+        if (/^[\p{L}\p{N} ][\p{L}\p{N} ]{1,179}$/u.test(name)) return name
+    }
+}
+
+// The same work can already be in OmniList through VNDB, a manual page
+// or a different user's installation. Do not fork it on a browser import.
+async function matchCatalogGame({owner,session},row,ref,result) {
+    const norm=s=>String(s??'').normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ')
+    const metadata=result?.metadata
+    const keys=[metadata?.title||slugTitle(row.returnLinks,ref.externalId)]
+        .filter(v=>typeof v==='string'&&v.trim()).map(norm)
+    if (!keys.length) return
+    const pages=await Entity.find({kind:{$in:gameKinds},mergedInto:null,provisionalOwner:null,titleKeys:{$in:keys}})
+        .select('+workIntakeKey').limit(21).session(session).lean()
+    if (!pages.length) return
+    if (pages.length>20) reviewGameIdentity()
+    const sources=await Source.find({entityId:{$in:pages.map(p=>p._id)}})
+        .select('entityId source externalId url metadata.title metadata.developer lastSuccessAt').session(session).lean()
+    const creator=norm(metadata?.developer)
+    const candidates=pages.filter(page=>{
+        const refs=sources.filter(s=>String(s.entityId)===String(page._id))
+        if (refs.some(s=>s.source==='F95')) return false
+        const existing=norm(page.developer||refs.find(s=>s.source==='VNDB'&&verifiedGameSource(s))?.metadata?.developer)
+        if (creator&&existing&&creator!==existing) return false
+        if (!creator||!existing||creator.length<3||/^(unknown|anonymous|defaultcompany|uncredited)$/.test(creator)||
+            ![page.title,...(page.aliases??[]).map(a=>a.title)].some(t=>norm(t)===norm(metadata?.title))) reviewGameIdentity()
+        return true
+    })
+    if (!candidates.length) return
+    if (candidates.length!==1) reviewGameIdentity()
+    const [page]=candidates
+    const identity=sourceIdentity('F95',ref.externalId)
+    await Source.create([{...identity,entityId:page._id,linkedBy:owner,...snapshotPatch(result,undefined,identity)}],{session})
+    await require('./gameCatalog').refreshGamePage(page._id,{session})
+    await Entity.updateOne({_id:page._id},{$inc:{identityRevision:1}},{session})
+    return {entity:await Catalog.byId(null,page._id,session),resolution:'identified'}
+}
+
 async function enrollmentIdentity(context, row, previews, previous, tracking) {
     const {owner,session} = context
     if (row.completeGamePage || row.addF95Source) {
@@ -643,6 +690,11 @@ async function enrollmentIdentity(context, row, previews, previous, tracking) {
     const [ref] = media.externalRefs ?? []
     const preview = media.externalRefs?.map(ref => previews.get(ref.key)).find(value => value?.resolution === 'identified')
     const discoveredRef = media.externalRefs?.find(ref => previews.get(ref.key) === preview)
+    if (!matches.length && !placeholder && ref?.provider==='F95' && media.externalRefs.length===1 &&
+        tracking && !previous && row.patch.status==='planning' && row.patch.visibility!=='private') {
+        const reuse=await matchCatalogGame(context,row,ref,preview?.result)
+        if (reuse) return reuse
+    }
     if (matches.length === 0 && preview?.result && discoveredRef) {
         if (placeholder) return fillProviderIntake(context,row,placeholder,discoveredRef,preview.result)
         const id = await materializeSource(sourceIdentity(discoveredRef.provider,discoveredRef.externalId), preview.result, owner,
@@ -650,6 +702,15 @@ async function enrollmentIdentity(context, row, previews, previous, tracking) {
         return {entity:await Catalog.byId(null,id,session), resolution:'identified'}
     }
     if (!row.allowPublicPlaceholder) throw new ApiError(409,'identity_review_required','Select an existing game or explicitly save a public placeholder.')
+    if (ref?.provider==='F95' && media.externalRefs.length===1 && tracking && !previous && row.patch.status==='planning' && row.patch.visibility!=='private') {
+        if (matches.length || placeholder) reviewGameIdentity()
+        // A missing provider response must not mint an owner-specific identity.
+        const identity=sourceIdentity('F95',ref.externalId)
+        const id=await materializeSource(identity,null,owner,{session,title:slugTitle(row.returnLinks,ref.externalId)||'F95 '+ref.externalId})
+        const source=await Source.findOne({entityId:id,source:'F95',externalId:ref.externalId}).session(session)
+        await require('./gameRefreshQueue').enqueueRefresh(source,false,{session})
+        return {entity:await Catalog.byId(null,id,session),resolution:'incomplete'}
+    }
     const desktop = media.kind === 'GAME' && installedKey.test(media.localKey ?? '') && !ref
     const entity = await Catalog.ensureSharedPlaceholder(media,intakeKey,session,
         desktop ? await initialLookup(media,session) : undefined)
@@ -680,11 +741,23 @@ async function saveGameSourceClaims(owner, trackingId, refs, session) {
     }})),{session})
 }
 
+// Return URLs are personal data on the same list membership as progress.
+async function rememberGameLinks(context,row,trackingId) {
+    if (!row.returnLinks?.length) return
+    const id=row.media.externalRefs[0].externalId
+    const result=await Item.updateOne({_id:trackingId,user:context.owner,mediaType:'GAME'},
+        {$addToSet:{['companion.gameLinks.'+id]:{$each:row.returnLinks}}},{session:context.session})
+    if (!result.matchedCount) throw missing()
+}
+
 async function importCanonicalGames(owner, key, {rows,existing}, device) {
     if (existing !== 'skip' && rows.some(row => row.privatePage || row.completeGamePage || row.addF95Source)) invalid('installed game import mode')
+    if (!device && rows.some(row=>row.returnLinks)) throw browserDenied()
     const authorize = rows.some(row=>row.completeGamePage || row.addF95Source) ?
-        InstalledPages.authorize(owner,device) : undefined
+        InstalledPages.authorize(owner,device) : rows.some(row=>row.returnLinks) ? session=>fenceReadingDevice(owner,device,session) : undefined
     const previews = await Receipt.exists({owner,key}) ? new Map() : await gameDiscovery(rows)
+    const inventory=rows.some(row=>row.returnLinks) ?
+        await require('./desktopInventory').read(owner,device.sessionVersion) : null
     return mutate(owner,key,{rows,existing},'saved-work-game-import',async (context,tracking) => {
         const {session} = context
         const results = []
@@ -697,6 +770,7 @@ async function importCanonicalGames(owner, key, {rows,existing}, device) {
                 const chosen = decision.reconcile ?? {row,previous}
                 const reconciled = await InstalledPages.reconcile(context,chosen.row,chosen.previous,tracking,
                     {gameIntakeKey,selected,editTracking,redirectCollections,verifiedIntake:chosen.intake})
+                await rememberGameLinks(context,row,reconciled.trackingId)
                 await saveGameSourceClaims(owner,reconciled.trackingId,row.media.externalRefs,session)
                 const item = await Item.findOne({_id:reconciled.trackingId,user:owner}).select(selected).session(session).lean()
                 const binding = await saveTrackingBinding(context,item,reconciled.entity)
@@ -749,12 +823,20 @@ async function importCanonicalGames(owner, key, {rows,existing}, device) {
             } else if (skip) {
                 trackingId = String(current.resourceId)
             } else {
-                // Desktop requests profile visibility. Private discovery saves
-                // from older clients keep their separate visibility contract.
-                const entry = current ? row : {...row,patch:{visibility:'private',...row.patch}}
+                const entry = current ? row : {...row,patch:{visibility:media.provisional?'private':'public',...row.patch}}
+                if (!current && row.returnLinks && entry.patch.status==='planning') {
+                    const local=inventory.records.find(r=>r.externalId===row.media.externalRefs[0].externalId)
+                    // An installation alone says nothing about play. Existing
+                    // status choices were handled above and always win.
+                    if (local?.played && !local.ambiguous) {
+                        entry.patch.status=local.playedStatus??'playing'
+                        if (local.playedVersion) entry.patch.lastPlayedVersion={value:local.playedVersion}
+                    }
+                }
                 trackingId = (await editTracking(context,entry,current,media,{publicTracking:!media.provisional,
                     refreshIdentity:decision.refreshIdentity,gameIntake:decision.gameIntake})).id
             }
+            await rememberGameLinks(context,row,trackingId)
             if (!skip) await saveGameHistory(owner,trackingId,row.history,session)
             if (!decision.recovery) await saveGameSourceClaims(owner,trackingId,row.media.externalRefs,session)
             const item = await Item.findOne({_id:trackingId,user:owner}).select(selected).session(session).lean()

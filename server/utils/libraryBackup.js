@@ -193,7 +193,7 @@ function checkLibrary(library) {
     }
     const items = new Map()
     for (const item of library.items) {
-        shape(item,['id','workId','title','createdAt','updatedAt','personal','resumeSourceKey','exactResume','catalogued'],'entry')
+        shape(item,['id','workId','title','createdAt','updatedAt','personal','gameLinks','resumeSourceKey','exactResume','catalogued'],'entry')
         id(item.id)
         if (!works.has(item.workId) || items.has(item.id)) invalid('tracking identity')
         bool(item.catalogued)
@@ -202,6 +202,15 @@ function checkLibrary(library) {
         if (item.updatedAt != null) date(item.updatedAt)
         validatePersonal(item.personal,true)
         if (item.exactResume) exact(item.exactResume)
+        if (item.gameLinks!==undefined) {
+            const work=works.get(item.workId)
+            if (!gameKinds.includes(work.kind)||!item.gameLinks||typeof item.gameLinks!=='object'||Array.isArray(item.gameLinks))
+                invalid('game links')
+            for (const [thread,links] of Object.entries(item.gameLinks)) {
+                privateInput.externalId(thread)
+                privateInput.details({links},thread)
+            }
+        }
         if (item.resumeSourceKey) sourceKey(item.resumeSourceKey)
         items.set(item.id,works.get(item.workId))
     }
