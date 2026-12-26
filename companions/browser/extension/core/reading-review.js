@@ -60,7 +60,10 @@ export function parseReadingPosition(raw,rules=[]) {
   if (!target) return;
   const page=mangaKPage(target);
   if (page&&!page.chapter||target.origin===mangaK&&target.pathname.startsWith('/titles/')&&!page) return;
-  const custom=describe(value,null,rules,{allowAliases:false});
+  const manhua=target.origin==='https://manhuaus.com'&&!target.search&&!target.hash&&
+    /^\/manga\/[a-z0-9][a-z0-9_-]{0,179}\/chapter-\d+(?:\.\d+)?\/?$/i.test(target.pathname);
+  const custom=describe(value,null,manhua?[...rules,{host:'manhuaus.com',origin:target.origin,kind:'reading',
+    path:'^/manga/([^/]+)/chapter-([^/]+)/?$'}]:rules,{allowAliases:false});
   const native=page?.chapter&&{kind:'reading',sourceSeriesId:page.series,
     key:'reading:mangak.io:'+(page.pattern?page.series:page.series.toLowerCase()),
     title:slugTitle(page.slug),chapter:page.chapter,rule:{path:page.pattern}};

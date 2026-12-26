@@ -171,6 +171,31 @@ test('a real chapter must match the reader, source, chapter and safe URL, includ
   assert.equal(parseReadingPosition(chapter.replace('mangak.io','www.mangabuddy.com/manga')).value,chapter);
 });
 
+test('saved chapter, completed progress and published length are independent',()=>{
+  const record=(chapter,index)=>({...row,trackingId:oid(index),resumeChapter:chapter,
+    sources:[{...row.sources[0],chapter,url:root+'/chapter-'+chapter}]});
+  const works=accountWorks([record('456',1),record('262-man-hater',2),{...record('181',3),chapterCount:260},
+    {...record('204',4),chaptersRead:204}]);
+  const hits=metric=>filterWorks(works,{minimum:200,metric,linked:true}).map(r=>r.work.trackingId).sort();
+  assert.deepEqual(hits('saved'),[oid(1),oid(2),oid(4)]);
+  assert.deepEqual(hits('read'),[oid(4)]);
+  assert.deepEqual(hits('total'),[oid(3)]);
+  const manual='https://manhuaus.com/manga/test-city/chapter-333/';
+  assert.equal(parseReadingPosition(manual).chapter,'333');
+  assert.equal(parseReadingPosition(manual+'?token=private'),undefined);
+  assert.equal(parseReadingPosition(manual.replace('chapter-333','news')),undefined);
+});
+
+test('series pages are reader links without becoming progress or unlocking arbitrary URLs',()=>{
+  const link={...row.sources[0],url:root,series:'hidden-moon',chapter:null};
+  const make=source=>accountWorks([{...row,resumeChapter:null,sources:[source]}]);
+  assert.equal(filterWorks(make(link),{linked:true,view:'planning',website:'mangak.io'}).length,1);
+  assert.equal(make(link)[0].resume,null);
+  for (const url of [catalog,root+'/chapter-6','https://example.com/hidden-moon',root+'-other']) {
+    assert.equal(filterWorks(make({...link,url}),{linked:true}).length,0);
+  }
+});
+
 test('account rows remain independent from links, alternate sites and derived chapter counts',()=>{
   const privateRow={trackingId:oid(3),mediaId:null,path:'/library#tracking-'+oid(3)};
   assert.equal(pathFor(privateRow),privateRow.path);

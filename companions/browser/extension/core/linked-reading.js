@@ -3,6 +3,8 @@ import {readingBatchRequest,readReadingObservations} from './account.js';
 import {get,put,transaction} from './db.js';
 import {aniListUrl} from './archive.js';
 import {readerEntry} from './reader-library.js';
+import {mangaKPage} from './mangak-migration.js';
+import {safeReaderUrl} from './reading-links.js';
 import {readerPosition} from './reader-position.js';
 import {privateSourceResumeUrl} from './private-reading.js';
 import {exactHostAlternate} from './exact-resume.js';
@@ -47,6 +49,14 @@ export async function readReadingShelf(account) {
   return rows;
 }
 
+// A saved landing page can be opened without creating a chapter observation.
+function seriesPage(link) {
+  const url=safeReaderUrl(link?.url);
+  const page=mangaKPage(url);
+  return !!page&&!page.chapter&&url.href===link.url&&sourceId(link.sourceKey)&&
+    (!link.series||link.series===page.series);
+}
+
 function positionsFor(row,source) {
   const {series,pattern,origin}=source;
   const recipe=origin?{origin,series,pattern}:undefined;
@@ -64,7 +74,7 @@ export function accountWorks(rows) {
   const works=new Map();
   for (const row of rows) {
     const work=works.get(row.trackingId)??{mediaId:row.mediaId,title:row.title,status:row.status,kind:row.kind,
-      trackingId:row.trackingId,anilistId:row.anilistId,path:row.path,positions:[],resume:null,
+      trackingId:row.trackingId,anilistId:row.anilistId,path:row.path,positions:[],resume:null,seriesLinks:[],
       favorite:row.favorite===true,format:row.format??row.kind,chaptersRead:count(row.chaptersRead),
       chapterCount:row.chapterCount>0?count(row.chapterCount):null,publishedComplete:row.publishedComplete===true,
       lastReadAt:time(row.lastReadAt)};
@@ -79,6 +89,12 @@ export function accountWorks(rows) {
         (Date.parse(b.observedAt)||0)-(Date.parse(a.observedAt)||0));
     const positions=new Map(work.positions.map(item=>[positionKey(item),item]));
     for (const source of sources) {
+      if (source.chapter==null) {
+        const link={url:source.url??source.seriesUrl,series:source.series,sourceKey:source.sourceKey,trackingId:row.trackingId};
+        if (seriesPage(link)&&!work.seriesLinks.some(item=>item.url===link.url)) work.seriesLinks.push(link);
+        continue;
+      }
+      if (sourceId(source.sourceKey)&&source.positions.length>=10) work.historyAvailable=true;
       const options=positionsFor(row,source);
       if (!options.length||options[0].url!==source.url||options[0].chapter!==source.chapter) continue;
       for (const item of options) positions.set(positionKey(item),item);
@@ -180,6 +196,7 @@ export async function cachedLinkedReading(owner) {
     cache.works=cache.works.filter(work=>kinds.has(work.kind)&&id(work.trackingId)&&
       (id(work.mediaId)||work.mediaId===null&&!work.positions?.length));
     for (const work of cache.works) {
+      work.seriesLinks=(work.seriesLinks??[]).filter(link=>link.trackingId===work.trackingId&&seriesPage(link));
       work.positions=work.positions.filter(value=>value.trackingId===work.trackingId&&positionOk(value));
       work.resume=work.resume&&work.positions.find(item=>positionKey(item)===positionKey(work.resume))||null;
     }
@@ -241,6 +258,8 @@ export async function linkedHistory(account,mediaId,trackingId) {
 export async function openLinkedReading(owner,mediaId,position) {
   const cache=await cachedLinkedReading(owner);
   const work=cache?.works.find(item=>item.mediaId===mediaId&&item.trackingId===position?.trackingId);
+  const landing=work?.seriesLinks.find(link=>link.sourceKey===position?.sourceKey&&link.url===position.url);
+  if (landing&&seriesPage(landing)) return chrome.tabs.create({url:landing.url}).then(()=>undefined);
   const match=work?.positions.find(item=>item.trackingId===position?.trackingId&&positionKey(item)===positionKey(position));
   if (!match||!positionOk(match)) throw new Error('This saved position changed. Refresh the reading library.');
   await chrome.tabs.create({url:match.url});

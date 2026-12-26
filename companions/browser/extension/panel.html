@@ -37,9 +37,12 @@
       <div id="linkedOptions" class="form" hidden>
         <label>Format<select id="linkedFormat"><option value="">All formats</option></select></label>
         <label>Reader website<select id="linkedWebsite"><option value="">All websites</option></select></label>
-        <label>Chapters read<select id="linkedMinimum"><option value="">Any number</option><option value="50">50 or more</option>
-          <option value="100">100 or more</option><option value="200">200 or more</option><option value="custom">Custom minimum</option></select></label>
-        <label id="linkedCustomField" hidden>Minimum read<input id="linkedCustom" type="number" min="0" step="1" placeholder="Chapters"></label>
+        <label>Filter chapters by<select id="linkedMetric">
+          <option value="saved">Saved chapter</option><option value="read">Chapters marked read</option>
+          <option value="total">Total chapters in series</option></select></label>
+        <label>Minimum<select id="linkedMinimum"><option value="">Any number</option><option value="50">50 or more</option>
+          <option value="100">100 or more</option><option value="150">150 or more</option><option value="200">200 or more</option><option value="custom">Custom minimum</option></select></label>
+        <label id="linkedCustomField" hidden>Minimum number<input id="linkedCustom" type="number" min="0" step="1" placeholder="Chapters"></label>
         <label>Sort by<select id="linkedSort"><option value="">Default order</option><option value="remaining">Fewest chapters remaining</option></select></label>
         <div class="filter-flags">
           <label class="check"><input type="checkbox" id="linkedPublished"> Finished publishing</label>
@@ -49,16 +52,18 @@
       </div>
       <div class="reading-quick">
         <select id="linkedFilter" aria-label="Reading list view">
-          <option value="browse" hidden selected>My list</option>
-          <option value="all">All titles</option><option value="reading">Reading</option><option value="favorites">Favorites</option>
+          <option value="all" selected>All statuses</option><option value="reading">Reading</option>
+          <option value="planning">Plan to Read</option><option value="paused">On hold</option>
+          <option value="dropped">Dropped</option><option value="favorites">Favorites</option>
           <option value="recent">Recently read</option><option value="completed">Completed</option>
         </select>
-        <label class="check"><input id="linkedResume" type="checkbox" checked> Has resume link</label>
+        <label class="check"><input id="linkedResume" type="checkbox" checked> Has reader link</label>
       </div>
       <div class="view-heading reading-counts">
         <p role="status" id="linkedVisible"></p><button id="linkedAll" hidden>Show all titles</button>
         <button id="linkedRefresh">Refresh</button>
       </div>
+      <p id="linkedBreakdown" class="scan-hint"></p>
       <p role="status" id="linkedStatus"></p>
       <div id="linkedRows"></div>
     </section>

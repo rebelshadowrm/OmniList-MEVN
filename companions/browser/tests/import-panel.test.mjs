@@ -43,7 +43,7 @@ test('Vivaldi can create a chosen missing page, plan a series, and open the exac
       try {
         await d.launch('first',false,me);
         await click('nav [data-view=library]');
-        await has('#linkedVisible',/^0 of 0 titles$/);
+        await has('#linkedVisible',/^0 titles on your account$/);
         const ids=await d.createTabs([chapter,second,landing,ambiguous,catalog]);
         const hits=d.readerHits().length;
         await click('nav [data-view=settings]');
@@ -101,13 +101,17 @@ test('Vivaldi can create a chosen missing page, plan a series, and open the exac
         await d.stop();
         await d.launch('second',false,me);
         await click('nav [data-view=library]');
-        await has('#linkedVisible',/^2 of 3 titles$/);
+        await has('#linkedVisible',/^3 titles on your account$/);
         assert.equal((await d.db('entries')).length,0);
         await has('#linkedRows',/Open Ch\. 9/);
         assert.equal(await ev(()=>document.querySelector('.resume[aria-label="Resume Paper Kite at chapter 9"]').title),chapter);
+        await has('#linkedBreakdown',/2 with chapters .* 1 with series/);
+        await ev(()=>{const s=document.querySelector('#linkedFilter');s.value='planning';s.dispatchEvent(new Event('change'));});
+        await has('#linkedRows',/Open series/);
+        assert.equal(await ev(()=>document.querySelector('.resume[aria-label="Open series for Distant Cloud"]').title),landing);
+        await click('.resume[aria-label="Open series for Distant Cloud"]');
+        await until(async()=>(await tabs()).some(t=>t.url===landing),'open saved landing page');
         await click('#linkedAll');
-        await has('#linkedVisible',/^3 of 3 titles$/);
-        assert.equal(await ev(()=>[...document.querySelectorAll('.linked-work')].find(t=>t.innerText.includes('Distant Cloud')).querySelector('.resume')),null);
         await screenshot('import-fresh-library.png',{height:780});
         await click('.resume[aria-label="Resume Paper Kite at chapter 9"]');
         await until(async()=>(await tabs()).some(t=>t.url===chapter&&t.status==='complete'),'resume exact chapter');

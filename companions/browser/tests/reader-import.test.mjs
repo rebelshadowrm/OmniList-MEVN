@@ -162,6 +162,17 @@ test('unseeded Website accepts explicit chapter and series imports, returns real
       const current=accountWorks(await readReadingShelf(connection));
       assert.equal(current.length,6);
       assert.equal(current.find(w=>w.title==='Distant Cloud').resume.url,land+'/chapter-6');
+      const city='https://manhuaus.com/manga/hidden-city/chapter-333/';
+      live.push({...tabs([city])[0],id:102,index:102});
+      const cityScan=await scan();
+      const cityRow=cityScan.rows.find(r=>r.title==='Hidden City');
+      assert.equal(cityRow.state,'unmatched');
+      let savedCity=await advanceReadingMatches(connection,{token:cityScan.token,mode:'create',selection:[cityRow.sourceKey]});
+      while(savedCity.task) savedCity=await advanceReadingMatches(connection,{token:cityScan.token,mode:'create'});
+      const resultCity=accountWorks(await readReadingShelf(connection)).find(w=>w.title==='Hidden City');
+      assert.equal(resultCity.resume.url,city);
+      assert.equal(resultCity.resume.chapter,'333');
+      assert.equal(resultCity.status,'reading');
       assert.equal(calls.length,0);
     });
   });

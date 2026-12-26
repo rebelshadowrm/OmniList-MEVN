@@ -193,6 +193,9 @@ dialog::backdrop { background: #0009; }
 .linked-work small, .linked-work summary { font-size: .84rem; }
 .linked-work > details > summary { position: absolute; right: 0; top: .5rem; width: 1.7rem; padding: .35rem 0; text-align: center; cursor: pointer; }
 .linked-work > details[open] { margin-top: .35rem; }
+.linked-work > details[open] > small { display: block; margin-bottom: .25rem; }
+#linkedBreakdown { margin: 0 0 .45rem; }
+#linkedBreakdown:empty { display: none; }
 .reading-position { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: .55rem; }
 .source-links { display: flex; gap: 1rem; margin: .45rem 0 .8rem; flex-wrap: wrap; font-size: .9rem; }
 #conflictRows article { padding: .85rem 0; }

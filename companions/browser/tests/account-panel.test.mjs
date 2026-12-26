@@ -63,7 +63,7 @@ test('disposable Vivaldi reads 195 account titles, saves exact chapters, resolve
       const match=(selector,re)=>until(async()=>re.test(await text(selector)),selector+' '+re);
       const visible=selector=>until(()=>ev(s=>Boolean(document.querySelector(s)?.getClientRects().length)&&
         !document.querySelector(s).closest('[inert]'),selector),selector);
-      const count=number=>match('#linkedVisible',new RegExp('^'+number+' of 195 titles$'));
+      const count=number=>match('#linkedVisible',number===195?/^195 titles on your account$/:new RegExp('^'+number+' titles? shown$'));
       const examine=async()=>{
         await click('nav [data-view=settings]');
         await click('#settingsAdvanced > summary');
@@ -76,7 +76,7 @@ test('disposable Vivaldi reads 195 account titles, saves exact chapters, resolve
         await d.launch('first',false,me);
         await view('library');
         await count(0);
-        assert.match(await shelfLabel(),/No saved chapters yet/);
+        assert.match(await shelfLabel(),/No saved reader links yet/);
         assert.equal(await text('#linkedAll'),'Show all 195 titles');
         // A large selection starts with only the first 30 rows rendered. A
         // later checkbox must not implicitly reselect its hidden source.
@@ -119,6 +119,7 @@ test('disposable Vivaldi reads 195 account titles, saves exact chapters, resolve
         await count(6);
         await click('#linkedResume');
         await count(0);
+        await click('#linkedResume');
         await select('#linkedFilter','all');
         await count(195);
         assert.equal(await ev(()=>document.querySelector('#linkedResume').checked),false);
@@ -140,6 +141,8 @@ test('disposable Vivaldi reads 195 account titles, saves exact chapters, resolve
         await click('#linkedFilters');
         assert.deepEqual(await ev(()=>[...document.querySelector('#linkedFormat').options].map(x=>x.value)),
           ['','MANGA','MANHUA','MANHWA','WEBCOMIC']);
+        await select('#linkedMinimum','200');await count(0);
+        await select('#linkedMetric','read');
         await select('#linkedMinimum','50');await count(4);
         await select('#linkedMinimum','100');await count(2);
         await select('#linkedMinimum','200');await count(1);
@@ -320,14 +323,14 @@ test('disposable Vivaldi reads 195 account titles, saves exact chapters, resolve
         assert.equal(await ev(()=>document.querySelectorAll('#linkedRows article').length),6);
         assert.equal(await ev(sel=>document.querySelector(sel+' .favorite').getAttribute('aria-pressed'),imported),'true');
         assert.equal(await ev(sel=>document.querySelector(sel+' .resume').title,imported),current);
-        assert.match(await shelfLabel(),/chapter-39/);
+        assert.match(await shelfLabel(),/Chapter 39/);
         await click(imported+' .resume');
         await until(async()=>(await remaining()).includes(current),'restored resume points to the exact chapter');
         assert.equal((await remaining()).includes(catalog),false);
         await d.stop();
         await d.launch('second',false,other);
         await view('library');
-        await match('#linkedVisible',/^0 of 0 titles$/);
+        await match('#linkedVisible',/^0 titles on your account$/);
         assert.equal((await d.message('reading-recovery-list')).length,0);
         assert.equal(await d.message('reading-match-current'),null);
         assert.equal(calls.length,0);

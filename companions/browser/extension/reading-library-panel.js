@@ -1,7 +1,7 @@
 import {$,dateLabel,message,node,onClick,option} from './ui.js';
 import {cachedLinkedReading} from './core/linked-reading.js';
 import {chapterLabel} from './core/mangak-migration.js';
-import {filterWorks,formatLabel,remaining,statusLabel,websites} from './core/reading-views.js';
+import {chapterMetric,filterWorks,formatLabel,hasReader,readerName,remaining,statusLabel,websites} from './core/reading-views.js';
 
 const titleCount=count=>count+(count===1?' title':' titles');
 export const pathFor=work=>{
@@ -16,20 +16,30 @@ function linkedCard(work,account,changed,stale) {
   const {owner,origin}=account;
   const path=pathFor(work);
   const open=position=>message('linked-reading-open',{owner,mediaId,position});
+  const series=work.seriesLinks??[];
+  const destination=resume??series[0];
   const list=node('div');
+  const details=node('details',{},node('summary',{'aria-label':'Reading details for '+work.title,title:'Reading details'}));
   function positions(items) {
-    list.replaceChildren(...items.map(item=>node('div',{class:'reading-position'},
-      node('button',{text:'Chapter '+chapterLabel(item.url,item.chapter),click:()=>open(item)}),
-      node('small',{text:(item.local?'On this browser · ':'')+item.url}))));
-  }
-  positions(work.positions);
-  const label='Reading details for '+work.title;
-  const details=node('details',{},node('summary',{'aria-label':label,title:label}),list);
-  if (work.positions.some(item=>!item.sourceKey.startsWith('exact:'))) {
-    details.append(node('button',{text:'Load full history',click:async()=>{
-      const history=await message('linked-reading-history',{owner,mediaId,trackingId});
-      if (!stale()) positions(history);
-    }}));
+    list.replaceChildren();
+    const links=[...series,...items].filter(item=>item.url!==destination?.url);
+    const seen=new Set();
+    const unique=links.filter(item=>!seen.has(item.url)&&seen.add(item.url));
+    let offset=0;
+    function more() {
+      for (const item of unique.slice(offset,offset+6)) {
+        const text=item.chapter?'Chapter '+chapterLabel(item.url,item.chapter):'Series page';
+        list.append(node('div',{class:'reading-position'},
+          node('button',{text,title:item.url,click:()=>open(item)}),
+          node('small',{text:readerName(item)+(item.local?' · On this browser':'')})));
+      }
+      offset+=6;
+      if (offset<unique.length) {
+        const next=node('button',{text:'Show more saved links',click:()=>{next.remove();more();}});
+        list.append(next);
+      }
+    }
+    more();
   }
   const starText=(favorite?'Remove star from ':'Star ')+work.title;
   const star=node('button',{class:'favorite','aria-pressed':favorite,'aria-label':starText,title:starText,
@@ -46,22 +56,45 @@ function linkedCard(work,account,changed,stale) {
     $('linkedFilter').value==='recent'&&work.lastReadAt?'Read '+shortDate(work.lastReadAt):null];
   if ($('linkedSort').value==='remaining') info.push(remaining(work)==null?'Remaining unknown':remaining(work)+' left');
   const progress=node('small',{text:info.filter(Boolean).join(' · ')});
-  list.before(progress);
+  details.append(progress);
+  if (destination) details.append(node('small',{text:readerName(destination)}));
+  if (series.length+work.positions.length>1) {
+    positions(work.positions);
+    details.append(list);
+  }
+  // The account already includes ten recent observations per source.
+  // Request older links only when a source could have more to show.
+  if (work.historyAvailable) {
+    const older=node('button',{text:'Check for older saved chapters',click:async()=>{
+      const history=await message('linked-reading-history',{owner,mediaId,trackingId});
+      if (stale()) return;
+      const before=new Set(work.positions.map(item=>item.url));
+      work.positions=history;
+      positions(history);
+      if (!list.isConnected) details.append(list);
+      older.replaceWith(node('small',{text:history.some(item=>!before.has(item.url))?
+        'All saved chapters loaded.':'No older chapters saved.'}));
+    }});
+    details.append(older);
+  }
   const heading=path?node('a',{href:origin+path,target:'_blank',rel:'noopener noreferrer',text:work.title}):work.title;
   return node('article',{class:'review-row linked-work','data-media-id':mediaId,'data-tracking-id':trackingId},
     node('div',{class:'work-title'},...(mediaId?[star]:[]),node('h3',{},heading),
-      ...(resume?[node('button',{class:'resume',title:resume.url,text:'Open Ch. '+chapterLabel(resume.url,resume.chapter),
-        'aria-label':'Resume '+work.title+' at chapter '+chapterLabel(resume.url,resume.chapter),click:()=>open(resume)})]:[])),
-    ...(!work.positions.length?[progress]:!resume?[node('small',{text:'Choose a chapter in reading details.'})]:[]),
-    ...(work.positions.length?[details]:[]));
+      ...(destination?[node('button',{class:'resume',title:destination.url,
+        text:resume?'Open Ch. '+chapterLabel(resume.url,resume.chapter):'Open series',
+        'aria-label':resume?'Resume '+work.title+' at chapter '+chapterLabel(resume.url,resume.chapter):'Open series for '+work.title,
+        click:()=>open(destination)})]:[])),
+    ...(!hasReader(work)?[progress]:!destination?[node('small',{text:'Choose a chapter in reading details.'})]:[]),
+    ...(hasReader(work)?[details]:[]));
 }
 
-const choiceIds=['linkedFilter','linkedFormat','linkedWebsite','linkedSort','linkedMinimum','linkedCustom'];
+const choiceIds=['linkedFilter','linkedFormat','linkedWebsite','linkedSort','linkedMinimum','linkedCustom','linkedMetric'];
 const boolIds=['linkedResume','linkedPublished','linkedUnfinished','linkedGroup'];
 function resetFilters(linked) {
   $('linkedSearch').value='';
   for (const id of choiceIds) $(id).value='';
-  $('linkedFilter').value=linked?'browse':'all';
+  $('linkedFilter').value='all';
+  $('linkedMetric').value='saved';
   for (const id of boolIds) $(id).checked=false;
   $('linkedResume').checked=linked;
   $('linkedOptions').hidden=$('linkedCustomField').hidden=true;
@@ -75,10 +108,10 @@ function selectChoices(id,heading,list,label=value=>value) {
   if (values.includes(prior)) $(id).value=prior;
 }
 function parameters() {
-  const [view,format,website,sort,min,custom]=choiceIds.map(id=>$(id).value);
+  const [view,format,website,sort,min,custom,metric]=choiceIds.map(id=>$(id).value);
   const [linked,published,unfinished,group]=boolIds.map(id=>$(id).checked);
   const minimum=min==='custom'?Math.max(0,Number(custom)):Number(min);
-  return {view,format,website,sort,minimum,linked,published,unfinished,group,text:$('linkedSearch').value};
+  return {view,format,website,sort,minimum,metric,linked,published,unfinished,group,text:$('linkedSearch').value};
 }
 
 export function setupReadingLibrary({paged,statusLine}) {
@@ -87,7 +120,7 @@ export function setupReadingLibrary({paged,statusLine}) {
   function reset() {
     sequence++;
     pending=library=account=undefined;
-    for (const id of ['linkedRows','recordCount','linkedStatus','linkedVisible']) $(id).replaceChildren();
+    for (const id of ['linkedRows','recordCount','linkedStatus','linkedVisible','linkedBreakdown']) $(id).replaceChildren();
     $('linkedAll').hidden=true;
     resetFilters(true);
     selectChoices('linkedFormat','All formats',[]);
@@ -99,7 +132,21 @@ export function setupReadingLibrary({paged,statusLine}) {
     const rows=filterWorks(works,config);
     const active=['format','website','sort','minimum','published','unfinished','group'].filter(key=>config[key]).length;
     $('linkedFilters').textContent='Filters'+(active?' · '+active:'');
-    $('linkedVisible').textContent=rows.length+' of '+titleCount(total);
+    const chapters=rows.filter(({work})=>work.positions.length).length;
+    const series=rows.filter(({work})=>!work.positions.length&&work.seriesLinks?.length).length;
+    const unmatched=rows.length-chapters-series;
+    const filtered=rows.length!==total;
+    $('linkedVisible').textContent=filtered?titleCount(rows.length)+' shown':titleCount(total)+' on your account';
+    const counts=[chapters&&chapters+' with chapters',series&&series+' with series pages',
+      unmatched&&unmatched+' without a confirmed reader link'];
+    if (config.minimum) {
+      const unknown=works.filter(w=>chapterMetric(w,config.metric)==null);
+      const omitted=filterWorks(unknown,{...config,minimum:0}).length;
+      const metric=$('linkedMetric').selectedOptions[0].textContent;
+      counts.unshift(metric+' ≥ '+config.minimum);
+      if (omitted) counts.push(omitted+' unknown, excluded');
+    }
+    $('linkedBreakdown').textContent=counts.filter(Boolean).join(' · ');
     $('linkedAll').hidden=rows.length===total;
     $('linkedAll').textContent='Show all '+titleCount(total);
     paged($('linkedRows'),rows,({work,heading})=>{
@@ -110,10 +157,10 @@ export function setupReadingLibrary({paged,statusLine}) {
       return group;
     });
     if (rows.length) return;
-    const empty=!total?'No titles on this account':!works.some(work=>work.resume)&&config.linked?
-      'No saved chapters yet':'No matching titles';
-    const hint=!total?'Use Import reading tabs to add chapters or series.':
-      empty==='No saved chapters yet'?'Use Import reading tabs to connect your open chapters, or show the full list.':
+    const empty=!total?'No titles on this account':!works.some(hasReader)&&config.linked?
+      'No saved reader links yet':'No matching titles';
+    const hint=!total?'Open a supported chapter or series to sync it automatically.':
+      empty==='No saved reader links yet'?'Open a supported reader or show the full list.':
       'Try a different title or clear the filters.';
     $('linkedRows').append(node('div',{class:'reading-empty'},node('h3',{text:empty}),node('p',{text:hint})));
   }
@@ -186,10 +233,6 @@ export function setupReadingLibrary({paged,statusLine}) {
   }
   for (const id of [...choiceIds,...boolIds,'linkedSearch']) {
     $(id).addEventListener(['linkedSearch','linkedCustom'].includes(id)?'input':'change',()=>{
-      if (id==='linkedFilter'&&$(id).value==='all') $('linkedResume').checked=false;
-      if (id==='linkedResume'&&['all','browse'].includes($('linkedFilter').value)) {
-        $('linkedFilter').value=$(id).checked?'browse':'all';
-      }
       $('linkedCustomField').hidden=$('linkedMinimum').value!=='custom';
       filter();
     });
