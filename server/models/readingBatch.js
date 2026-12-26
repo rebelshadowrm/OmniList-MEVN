@@ -18,12 +18,18 @@ const batch = new Schema({
     key: {type:String, required:true},
     digest: {type:String, required:true},
     allowProviders: {type:Boolean, required:true},
+    queueProviders: Boolean,
+    lookupAt: Date,
+    localPass: Boolean,
+    batchNumber: Number,
+    totalBatches: Number,
     savedWorkRevision: Number,
     rows: {type:[row], required:true},
     lease: {token:String, until:Date},
 }, {timestamps:true, collection:'companionReadingBatches'})
 
 batch.index({owner:1, key:1}, {unique:true})
+batch.index({lookupAt:1}, {sparse:true})
 
 const choice = new Schema({
     owner:{type:ObjectId, required:true},

@@ -130,7 +130,12 @@ function capture(value) {
 }
 
 function request(value) {
-    shape(value, ['savedWorkRevision', 'allowProviders', 'captures', 'expected'], 'reading batch')
+    shape(value, ['savedWorkRevision', 'allowProviders', 'queueProviders', 'batchNumber','totalBatches','captures', 'expected'], 'reading batch')
+    const numbered = value.batchNumber !== undefined || value.totalBatches !== undefined
+    if (numbered && (!Number.isSafeInteger(value.batchNumber) || !Number.isSafeInteger(value.totalBatches) ||
+        value.batchNumber < 1 || value.batchNumber > value.totalBatches || value.totalBatches > 100000)) invalid('batch number')
+    if (value.queueProviders !== undefined && (value.queueProviders !== true || value.savedWorkRevision !== 1 ||
+        value.allowProviders || value.expected)) invalid('background catalog lookup')
     if (value.allowProviders !== undefined && typeof value.allowProviders !== 'boolean') invalid('provider search permission')
     const captures = array(value.captures, maxCaptures, capture, 'reading captures')
     if (!captures.length || new Set(captures.map(item => item.sourceKey)).size !== captures.length) invalid('distinct reading captures')
@@ -149,7 +154,9 @@ function request(value) {
                 mediaRevision:revision(row.mediaRevision),sourceRevision:revision(row.sourceRevision)}
         },'match preview')
     }
-    return {...(savedWorkRevision && {savedWorkRevision}), allowProviders:value.allowProviders === true, captures, ...(expected && {expected})}
+    return {...(savedWorkRevision && {savedWorkRevision}), allowProviders:value.allowProviders === true,
+        ...(numbered && {batchNumber:value.batchNumber,totalBatches:value.totalBatches}),
+        ...(value.queueProviders && {queueProviders:true}), captures, ...(expected && {expected})}
 }
 
 module.exports = {request, sourceKey, observation, validateSeriesObservation}

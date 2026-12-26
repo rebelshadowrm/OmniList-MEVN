@@ -14,6 +14,34 @@ const waitUntil = async retryAt => {
     await delay(Math.max(0,Date.parse(retryAt)-Date.now()+5))
 }
 
+test('background intake returns local IDs and conflicts before connector retries and survives a restart', () =>
+    withSite(async ({send,account,restart}) => {
+        const {browser} = await account('background')
+        const direct = capture('Synthetic Direct 551',1)
+        const first = await send(batches,browser,input(direct),202)
+        const local = (await send(batches+'/'+first.batchId+'/process',browser,{})).outcomes[0]
+        const staged = await send(batches,browser,{savedWorkRevision:1,queueProviders:true,batchNumber:1,totalBatches:1,
+            captures:[direct,capture('Synthetic Retry 552',2),capture('Synthetic Tie 553',3)]},202)
+        assert.equal(staged.requiresClient,false)
+        assert.equal(staged.batchNumber,1)
+        const path = batches+'/'+staged.batchId
+        await restart()
+        let result
+        for (let i=0;i<65;i++) {
+            result = await send(path,browser)
+            if (!result.remaining) break
+            if (result.counts.deferred) assert.equal(result.outcomes[0].mediaId,local.mediaId)
+            await delay(250)
+        }
+        assert.equal(result.remaining,0,JSON.stringify(result.counts))
+        assert.deepEqual(result.outcomes.map(o=>o.state),['linked','linked','review'])
+        assert.equal(result.outcomes[2].conflictId,staged.batchId+':'+capture('',3).sourceKey)
+        const route = batches+'/conflicts/'+result.outcomes[2].conflictId
+        assert.equal((await send(route,browser)).outcome.trackingId,result.outcomes[2].trackingId)
+        await send(route,(await account('unrelated')).browser,undefined,404)
+        assert.equal(await Item.countDocuments({}),3)
+    }))
+
 test('a recovered lookup that collides with existing progress does not strand later rows', () =>
     withSite(async ({send,account}) => {
         const {browser,owner,website} = await account('collision')

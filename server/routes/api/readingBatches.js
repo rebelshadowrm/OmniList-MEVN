@@ -34,7 +34,7 @@ router.post('/', async (req, res) => {
 router.post('/preview',async (req,res)=>{
     requireRevision()
     const input=request(req.body)
-    if (!input.savedWorkRevision || input.expected || input.allowProviders || input.captures.length>50) invalid('reading preview')
+    if (!input.savedWorkRevision || input.expected || input.allowProviders || input.queueProviders || input.captures.length>50) invalid('reading preview')
     res.json(await previewMatches(owner(req),input.captures))
 })
 router.post('/favorite',async (req,res)=>{
@@ -56,6 +56,13 @@ router.get('/:batchId', async (req, res) => {
     const {offset = '0'} = req.query
     if (typeof offset !== 'string' || !/^\d{1,4}$/.test(offset)) invalid('batch offset')
     res.json(await batches.status(owner(req), id(req.params.batchId), Number(offset)))
+})
+router.get('/conflicts/:conflictId', async (req,res) => {
+    const [batch,source,...extra] = req.params.conflictId.split(':')
+    if (extra.length) invalid('reading conflict')
+    const row = await batches.readSource(owner(req),id(batch),sourceKey(source))
+    if (row.outcome.state !== 'review') throw new ApiError(404,'not_found','No open conflict')
+    res.json({conflictId:req.params.conflictId,...row})
 })
 router.post('/:batchId/process', async (req, res) => {
     if (req.body !== undefined) shape(req.body, [], 'reading batch process request')
@@ -80,6 +87,7 @@ router.post('/:batchId/review', async (req, res) => {
 })
 router.use((req, res) => res.status(404).json({code:'not_found', message:'Reading batch endpoint not found'}))
 router.use((error, req, res, next) => {
+    if (error.code==='reading_queue_busy') res.set('Retry-After',String(error.details.retryAfter))
     if (error instanceof ApiError) return res.status(error.status).json({code:error.code, message:error.message, details:error.details})
     if (error.type === 'entity.too.large') return res.status(413).json({code:'body_too_large', message:'Request body exceeds 4 MiB.'})
     if (error.type === 'entity.parse.failed') return res.status(400).json({code:'invalid_request', message:'Invalid JSON body.'})
