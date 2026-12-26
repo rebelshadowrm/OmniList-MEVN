@@ -18,6 +18,7 @@ window.__TAURI_INTERNALS__ = {
   transformCallback: () => 1, unregisterCallback: () => {}, convertFileSrc: () => '',
   invoke: async (cmd,args) => {
     if (cmd === 'f95_status') return {enabled:window.enableF95===true,job:null};
+    if (cmd === 'f95_open_thread') {window.openedF95=args.id;return null;}
     if (cmd === 'vndb_open_work') {window.openedVndb=args.id;return null;}
     if (cmd !== 'library_action') return null;
     const request = args.request, {op,media} = request;
@@ -83,8 +84,8 @@ window.__TAURI_INTERNALS__ = {
         entry.f95Work=row.thread;
         const page=local.media.find(g=>g.id===row.media);
         if(page.installations.length===1) {
-          page.identity.state=confirmed?'confirmed':'suggestion';
-          page.identity.confirmed=page.identity.local=confirmed;
+          page.identity={...page.identity,id:thread.id,state:confirmed?'confirmed':'suggestion',
+                         confirmed,local:confirmed};
         }
       }
       return structuredClone({thread:row.thread,fromSearch:true});
@@ -339,14 +340,16 @@ MATCH_FIXTURE = r"""async () => {
   install('C4','recorded_link','202','The Harbor','Storm Studio',true);
   const competing=[
     {id:'102',title:'Garden II',creator:'Meadow Studio'},
-    {id:'103',title:'Secret Garden',creator:'Flower Studio'}
+    {id:'103',title:'Secret Garden',creator:'Flower Studio'},
+    {id:'104',title:'Garden Story',creator:'Another Studio'}
   ];
   const saved=rows.find(r=>r.installation==='B');
   saved.candidates.push(...competing.slice().reverse());
   entries.find(e=>e.id==='B').f95Candidates=[
     {...saved.thread,clues:['Exact title','Developer matches the package'],listedVersion:'v2.0'},
     {...competing[0],clues:['Listing omits a sequel number'],listedVersion:'v1.3'},
-    {...competing[1],creator:'Old Studio',clues:['Stale listing'],listedVersion:'stale'}
+    {...competing[1],creator:'Old Studio',clues:['Stale listing'],listedVersion:'stale'},
+    competing[2]
   ];
   window.checkedAccount=0;
   window.testLibrary.linkInstalled=async()=>{window.checkedAccount++};
@@ -446,15 +449,24 @@ def check_matches(page):
     expect(section).to_contain_text("Listed version v1.3 · Listing omits a sequel number")
     expect(section).to_contain_text("Secret Garden · Old Studio")
     assert not page.evaluate("window.requests.some(r=>r.op==='f95_discovery')")
-    section.get_by_role("button",name="Preview #102").click()
+    expect(section.get_by_role("button",name=re.compile("^Confirm match"))).to_have_count(0)
+    section.get_by_role("button",name="Open F95 #102",exact=True).click()
+    assert page.evaluate("window.openedF95") == "102"
+    expect(section.get_by_text("Garden Story",exact=False)).to_have_count(0)
+    section.get_by_role("button",name="Show all 4 listings",exact=True).click()
+    section.get_by_role("button",name=re.compile("^Select F95 #104")).click()
+    expect(section.get_by_role("button",name="Confirm match with F95 #104")).to_be_enabled()
+    assert not page.evaluate("window.requests.some(r=>r.op==='f95_review_thread')")
+    section.get_by_role("button",name="Review F95 matches",exact=True).click()
     discovery=page.locator(".discovery-copy")
     expect(discovery).to_have_count(1)
     expect(discovery.first).to_contain_text("Season 2")
     expect(discovery.first).not_to_contain_text("Stale listing")
+    discovery.get_by_role("button",name="Preview #102").click()
     proof=discovery.locator(".record")
     expect(proof).to_contain_text("Garden II · Meadow Studio")
     expect(proof).to_contain_text("Listed version v1.3 · Listing omits a sequel number")
-    expect(proof).to_contain_text("existing public page")
+    expect(proof).to_contain_text("combine a placeholder with the verified F95 page")
     expect(proof).to_contain_text("Ratings, progress and saves stay unchanged")
     last_review("preview","B","102")
     assert page.evaluate("window.requests.filter(r=>r.op==='f95_discovery').map(r=>r.media)")==[["b"]]
@@ -536,17 +548,15 @@ def check_matches(page):
         "bundled_thread","filename_match","confirmed_thread","recorded_link"]
     print("Exact secondary copy, filename match with full thread, preview, confirm and eligible undo passed")
 
-    # A capped search may contain a unique title but no selected thread.
-    # Show the lead before a VNDB prompt, preview just that installation,
-    # and never promote it while opening or cancelling the comparison.
+    # A capped search can return a useful listing with a different release version.
     page.reload()
     page.wait_for_function("document.querySelector('#app').__vue_app__ && !document.body.innerText.includes('Opening OmniList Desktop')")
     page.evaluate(FIXTURE)
     page.evaluate("""async()=>{
-      const title='Beacon', candidate={id:'404',title,creator:'North Star'};
+      const title='Beacon', candidate={id:'404',title,creator:'North Star',listedVersion:'v3.0'};
       Object.assign(window.model.media.find(m=>m.id==='e'),{f95Lookup:'interrupted',vndbLookup:'review'});
       const copy=window.model.entries.find(e=>e.id==='E');
-      Object.assign(copy,{f95Reason:'search_limited',f95Limited:true,f95ReviewHit:candidate});
+      Object.assign(copy,{f95Reason:'search_limited',f95Limited:true,f95ReviewHit:candidate,f95Candidates:[candidate]});
       window.lookups=[{installation:'E',evidence:'etag-E',media:'e',path:copy.path,title,engine:'RenPy',
         version:copy.version,thread:null,savedThread:null,recordedChoices:[],reason:'search_limited',
         fileIdentity:{title,creator:null,source:'config.name',hints:[],conflictingTitles:[]},
@@ -557,14 +567,20 @@ def check_matches(page):
     cards.filter(has_text="Beacon").click()
     expect(section).to_contain_text("Same title in a limited search. Compare F95 #404")
     expect(section).to_contain_text("Beacon · North Star")
-    section.get_by_role("button",name="Preview #404").click()
-    expect(discovery).to_have_count(1)
-    expect(discovery.locator(".record")).to_contain_text("Beacon · North Star")
-    last_review("preview","E","404")
-    button("Cancel").click()
-    assert page.evaluate("window.requests.filter(r=>r.op==='f95_review_thread').map(r=>r.mode)")==["preview"]
+    expect(section).to_contain_text("Listed version v3.0")
+    page.evaluate("window.testLibrary.busy=true")
+    section.get_by_role("button",name=re.compile("^Select F95 #404")).click()
     assert page.evaluate("window.lookups[0].thread===null")
-    print("Capped search gave a scoped candidate preview without selecting it or replacing the VNDB review")
+    expect(discovery).to_have_count(0)
+    confirm = section.get_by_role("button",name="Confirm match with F95 #404")
+    expect(confirm).to_be_disabled()
+    page.evaluate("window.testLibrary.busy=false")
+    confirm.click()
+    expect(page.locator("body")).to_contain_text("Confirmed F95 #404 for Beacon on this PC.")
+    last_review("confirm","E","404")
+    assert page.evaluate("window.requests.filter(r=>r.op==='f95_review_thread').map(r=>r.mode)")==["preview","confirm"]
+    assert page.evaluate("window.lookups[0].thread.id")== "404"
+    print("Capped search saved the chosen F95 match on the game page despite a different listed version")
 
 def check_earlier_record(page):
     page.reload()
@@ -967,19 +983,23 @@ def check_f95_review(page):
     expect(section).to_contain_text("Garden · Studio")
     expect(section).not_to_contain_text("Listed version v2.0")
     # Same ID, different developer. No stale choice is pasted into the manual form.
-    section.get_by_role("button",name="Preview #103").click()
-    review=page.locator(".f95-review")
-    expect(review).to_contain_text("The selected listing changed")
-    expect(review).to_contain_text("Second-copy")
-    expect(review.locator("input")).to_have_count(0)
-    expect(button("Confirm work link")).to_have_count(0)
+    section.get_by_role("button",name=re.compile("^Select F95 #103")).click()
+    section.get_by_role("button",name="Confirm match with F95 #103").click()
+    expect(section.get_by_role("alert")).to_contain_text("The listing or installation changed")
+    expect(section.get_by_role("button",name="Confirm match with F95 #103")).to_have_count(0)
     assert page.evaluate("window.requests.filter(r=>r.op==='f95_discovery').map(r=>r.media)") == [["b","b-old"]]
     assert not page.evaluate("window.requests.some(r=>r.op==='f95_review_thread')")
     page.evaluate("""()=>{
       const row=window.lookups.find(r=>r.installation==='B');
       row.candidates=row.candidates.filter(c=>c.id!=='102');
     }""")
-    button("Preview #102").click()
+    section.get_by_role("button",name=re.compile("^Select F95 #102")).click()
+    section.get_by_role("button",name="Confirm match with F95 #102").click()
+    expect(section.get_by_role("alert")).to_contain_text("The listing or installation changed")
+    assert not page.evaluate("window.requests.some(r=>r.op==='f95_review_thread')")
+    section.get_by_role("button",name="Review F95 matches",exact=True).click()
+    review=page.locator(".f95-review")
+    expect(review).to_contain_text("Second-copy")
     expect(button("Preview #102")).to_have_count(0)
     expect(review.locator("input")).to_have_count(0)
     expect(button("Confirm work link")).to_have_count(0)
@@ -1000,7 +1020,8 @@ def check_f95_review(page):
     assert page.evaluate("window.requests.filter(r=>r.mode==='lookup' && r.reference==='910').length") == 1
     button("Confirm work link").click()
     expect(button("Undo confirmation")).to_be_enabled()
-    assert page.evaluate("window.checkedAccount===0 && window.requests.filter(r=>r.op==='f95_review_thread').at(-1).reviewToken===window.lastProof.token")
+    page.wait_for_function("window.checkedAccount===1")
+    assert page.evaluate("window.requests.filter(r=>r.op==='f95_review_thread').at(-1).reviewToken===window.lastProof.token")
     button("Undo confirmation").click()
     expect(button("Review suggestion")).to_be_enabled()
     assert page.evaluate("!('reviewToken' in window.requests.filter(r=>r.op==='f95_review_thread').at(-1))")
@@ -1035,7 +1056,7 @@ def check_f95_review(page):
     expect(selected).to_contain_text("Garden · Studio")
     expect(selected).not_to_contain_text("Earlier title")
     expect(selected).to_contain_text("Listed version v2.0")
-    expect(selected).to_contain_text("existing public page")
+    expect(selected).to_contain_text("combine a placeholder with the verified F95 page")
     modal.get_by_label("F95 ID or URL").fill("911")
     expect(selected).to_have_count(0)
     button("Check ID").click()

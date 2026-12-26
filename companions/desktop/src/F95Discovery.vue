@@ -47,7 +47,7 @@ const routes: Record<string, string> = {
   forum: "Forum title search", catalogue: "Local catalogue", thread: "Thread evidence",
 };
 
-const props = defineProps<{ media?: string; installation?: string; candidate?: Thread }>();
+const props = defineProps<{ media?: string; installation?: string }>();
 const emit = defineEmits<{ select: [media: string, installation: string] }>();
 const db = useLibrary();
 const result = shallowRef<{ rows: Copy[] }>();
@@ -85,7 +85,6 @@ const previewPanel = ref<HTMLElement[]>([]);
 const checking = ref(false);
 const time = ref(Date.now());
 let request = 0, reviewRequest = 0;
-let pendingCandidate: Thread | undefined;
 let writing = false;
 let interval: ReturnType<typeof setInterval>;
 let alive = false;
@@ -128,16 +127,6 @@ async function load() {
     const loaded = await action<{ rows: Copy[] }>("f95_discovery",{media:[...selected]});
     if (!active()) return;
     result.value = { rows:loaded.rows.filter(copy => selected.has(copy.media)) };
-    const choice = pendingCandidate;
-    pendingCandidate = undefined;
-    if (choice) {
-      const copy = result.value.rows.find(row => row.installation === props.installation);
-      if (copy && editable(copy) && sameListing(choice, lookup(copy,choice.id))) {
-        void inspect(copy,choice.id,choice);
-      } else {
-        error.value = "The selected listing changed. Review the current suggestions.";
-      }
-    }
   } catch (e) {
     if (active()) error.value = String(e);
   } finally {
@@ -333,18 +322,16 @@ const groups = computed(() => {
 
 watch(preview, value => { if (value) previewPanel.value[0]?.focus(); }, {flush:"post"});
 watch([entries,scope], () => { if (!writing && scope.value.size) void load(); });
-watch([() => db.accountGeneration, () => props.media, () => props.installation, () => props.candidate], () => {
+watch([() => db.accountGeneration, () => props.media, () => props.installation], () => {
   review();
   result.value = undefined;
   connection.value = undefined;
-  pendingCandidate = props.candidate;
   if (props.media) void load();
   else void update();
 });
 watch(() => db.updatePending, paused => { if (paused) review(); });
 onMounted(() => {
   alive = true;
-  pendingCandidate = props.candidate;
   if (props.media) void load();
   else {
     void update();

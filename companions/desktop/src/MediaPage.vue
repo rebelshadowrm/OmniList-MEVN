@@ -22,7 +22,6 @@ import ReleaseDownload from "./ReleaseDownload.vue";
 import Cover from "./Cover.vue";
 import GameDetails from "./GameDetails.vue";
 import MatchReview from "./MatchReview.vue";
-import type { Thread } from "./f95Review";
 import CatalogResolver from "./CatalogResolver.vue";
 import ManageInstallation from "./ManageInstallation.vue";
 import Cleanup from "./Cleanup.vue";
@@ -32,7 +31,7 @@ import { displayName, installationsFor, libraryFamilies, physicalCount, playable
 import { progressChanges, savedSelection } from "./gameEdits";
 const attribution = ref("");
 const props = defineProps<{ game: Media; origin: string; intent?: LibraryAction; installation?: string; inSidebar?: boolean }>();
-const emit = defineEmits<{ back: []; select: [string,LibraryAction?,string?]; review: [Media, string?, Thread?] }>();
+const emit = defineEmits<{ back: []; select: [string,LibraryAction?,string?]; review: [Media, string?] }>();
 const db = useLibrary();
 const editor = ref<HTMLElement>();
 
@@ -729,7 +728,7 @@ function searchCatalog() {
       </section>
       <template v-if="tab === 'Overview'">
         <MatchReview :game="game" :family="family" :entries="index" :disabled="waiting || savingEdit" @page="openAccountPage"
-          @review="(copy, candidate) => emit('review',game,copy,candidate)" @select="id => emit('select',id)" />
+          @review="copy => emit('review',game,copy)" @select="id => emit('select',id)" />
         <WorkEvidence :game="game" :copy="entry" :attribution="attribution" />
         <GameDetails :key="game.id + db.accountGeneration" :game="game" :copy="entry" :thread="workThread" @review="emit('review',game,entry?.id)" />
         <ReleaseDownload v-if="workThread" :key="workThread" :thread="workThread" :game="game"

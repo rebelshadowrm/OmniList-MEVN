@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import F95Discovery from "./F95Discovery.vue";
-import type { Thread } from "./f95Review";
 import F95Account from "./F95Account.vue";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { action, useLibrary, type LibraryAction, type LinkStatus, type Media } from "./library";
@@ -43,7 +42,6 @@ const libraryMode = ref(localStorage.getItem("library-view") || "table");
 const browsing = computed(() => page.value === "Library");
 const matchScope = ref<string[]>([]);
 const matchInstallation = ref("");
-const matchCandidate = ref<Thread>();
 const libraryTool = ref<"" | "account" | "f95" | "groups">("");
 const sidebar = computed(() => browsing.value && !libraryTool.value && libraryMode.value === "sidebar");
 let navigationId = 0;
@@ -56,10 +54,9 @@ function closeDetail() {
   navigationId++;
   db.openMedia = gameId.value = "";
 }
-function openTool(tool: typeof libraryTool.value, event?: MouseEvent, scope: readonly Media[] = [], copy = "", candidate?: Thread) {
+function openTool(tool: typeof libraryTool.value, event?: MouseEvent, scope: readonly Media[] = [], copy = "") {
   if (!canLeaveDetail()) return;
   matchInstallation.value = tool === "f95" ? copy : "";
-  matchCandidate.value = tool === "f95" ? candidate : undefined;
   matchScope.value = tool === "account"
     ? scope.flatMap(item => item.localMediaIds?.length ? item.localMediaIds : [item.id])
     : scope.map(item => item.id);
@@ -284,7 +281,6 @@ watch(() => db.accountGeneration, async (generation) => {
   closeDetail();
   libraryTool.value = "";
   matchScope.value = [];
-  matchCandidate.value = undefined;
   selection.value = [];
   scan.value = { running: false };
   void go("Library");
@@ -469,7 +465,7 @@ onUnmounted(() => {
           :intent="gameAction"
           :installation="gameInstallation"
           :in-sidebar="sidebar"
-          @review="(m, copy, candidate) => openTool('f95', undefined, [m], copy, candidate)"
+          @review="(m, copy) => openTool('f95', undefined, [m], copy)"
           @back="back"
           @select="open"
         />
@@ -512,7 +508,7 @@ onUnmounted(() => {
         <div v-if="libraryTool" v-show="!game" class="page">
           <button :disabled="db.busy" @click="openTool('')">← Back to Library</button>
           <GameLinks v-if="libraryTool === 'account'" :scope="matchScope" :key="db.accountGeneration" @select="open" />
-          <F95Discovery v-else-if="libraryTool === 'f95'" :media="matchScope[0]" :installation="matchInstallation" :candidate="matchCandidate" :key="db.accountGeneration"
+          <F95Discovery v-else-if="libraryTool === 'f95'" :media="matchScope[0]" :installation="matchInstallation" :key="db.accountGeneration"
             @select="(media, installation) => open(media, 'installations', installation)" />
           <LibraryTools v-else section="groups" @select="open" />
         </div>
