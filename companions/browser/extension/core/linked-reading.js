@@ -4,6 +4,7 @@ import {get,put,transaction} from './db.js';
 import {aniListUrl} from './archive.js';
 import {readerEntry} from './reader-library.js';
 import {readerPosition} from './reader-position.js';
+import {privateSourceResumeUrl} from './private-reading.js';
 import {exactHostAlternate} from './exact-resume.js';
 
 const kinds=new Set(['MANGA','MANHWA','MANHUA','WEBCOMIC']);
@@ -81,8 +82,20 @@ export function accountWorks(rows) {
       const options=positionsFor(row,source);
       if (!options.length||options[0].url!==source.url||options[0].chapter!==source.chapter) continue;
       for (const item of options) positions.set(positionKey(item),item);
-      // If progress was corrected manually, an older captured URL is an
-      // alternative only. Do not pretend it points at the new chapter.
+      // Numeric reader routes follow the account chapter. A tagged chapter
+      // or an opaque episode ID still needs its original destination.
+      const first=options[0],recipe=first.recipe;
+      if (!work.resume&&row.resumeChapter&&(!row.selectedSourceKey||row.selectedSourceKey===source.sourceKey)&&
+          (row.selectedSourceKey||sources.length===1)&&/^\d+(?:\.\d+)?$/.test(row.resumeChapter)&&
+          /^\d+(?:\.\d+)?$/.test(source.chapter)&&recipe?.origin==='https://mangak.io'&&
+          !recipe.pattern?.includes('/titles/')&&privateSourceResumeUrl(recipe,source.chapter)===source.url) {
+        const url=privateSourceResumeUrl(recipe,row.resumeChapter);
+        const current={...first,url,chapter:row.resumeChapter};
+        if (url&&positionOk(current)) {
+          positions.set(positionKey(current),current);
+          work.resume=current;
+        }
+      }
       if (!work.resume&&(!row.selectedSourceKey||row.selectedSourceKey===source.sourceKey)&&
           (source.chapter===row.resumeChapter||row.resumeChapter==null&&source.selected===true)) {
         work.resume=options[0];
@@ -244,9 +257,12 @@ export async function readingReview(owner,cache,rows,editionBatches=new Map()) {
   const entries=allEntries.map(readerEntry).filter(item=>item?.kind==='reading'&&visibleToAccount(item,owner));
   const jobs=new Map(outbox.filter(item=>owner&&item.accountKey===owner).map(item=>[item.id,item]));
   const edits=new Map(pending.filter(item=>!aniListUrl(item.observation?.resumeUrl)).map(item=>[item.sourceKey,item]));
-  const linked=new Set(cache?.works.flatMap(work=>work.positions.map(position=>position.sourceKey))??[]);
   const hosted=new Map(rows?.flatMap(item=>item.sources.filter(source=>!aniListUrl(source.url))
     .map(source=>[source.sourceKey,{source,item}]))??[]);
+  // A chapter can be reopened before the title is identified. A matching
+  // series can also be fully linked without having any chapter yet.
+  const linked=new Set(rows?[...hosted].filter(([,v])=>v.item.identified&&v.source.resolution==='identified')
+    .map(([key])=>key):cache?.works.filter(w=>!w.detailsPending).flatMap(w=>w.positions.map(p=>p.sourceKey))??[]);
   const queue=[],covered=new Set();
   const names={
     ambiguous:'The edition choices are incomplete or out of date. Retry from Sync options.',

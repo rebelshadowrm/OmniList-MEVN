@@ -10,11 +10,11 @@ const choices={
   ready:{id:'readingSave',mode:'save',title:'Save selected matches',all:'Save all confident matches',
     hint:'Each checked title will be linked to its matching page. You can clear the selection and pick individual titles.'},
   unmatched:{id:'readingCreate',mode:'create',title:'Create selected pages',
-    hint:'Save the selected chapters to My List and create missing OmniList pages. Catalog details may need review. Tabs stay open.'},
+    hint:'Save the selected chapters to My List. Matches use existing pages. Tabs stay open.'},
   series:{id:'readingPlanSeries',mode:'plan',title:'Add to Plan to Read',
     hint:'Add selected titles without setting a chapter. Missing pages will be created. Existing list progress stays intact.'},
   ambiguous:{id:'readingSendDecisions',mode:'decisions',title:'Save to compare editions',
-    hint:'Save selected sources privately to compare editions in Conflicts. OmniList may create catalog pages. Tabs stay open.'},
+    hint:'Compare the matching titles in Conflicts. Your chapter and reader link stay saved.'},
 };
 
 function planRow(row,selection,origin) {
@@ -184,7 +184,7 @@ export function setupReviewMatches({paged,statusLine,refresh}) {
       }
       if (actions.children.length) panel.append(actions);
       if (!task&&(counts.unmatched||counts.series)) panel.append(node('label',{class:'check scan-hint'},
-        node('input',{type:'checkbox',id:'readingAllowProviders'}),'Also look up new titles in external catalogs when saving'));
+        node('input',{type:'checkbox',id:'readingAllowProviders',checked:true}),'Search external catalogs for missing titles'));
     }
     const jump=node('div',{class:'buttons match-jump'});
     if (groups.length>1&&rows.length>8&&!closed) panel.append(jump);

@@ -50,7 +50,8 @@ test('Vivaldi can create a chosen missing page, plan a series, and open the exac
         await ready('[data-match=unmatched] input');
         assert.match(await text('#readingScope'),/3 chapter tabs · 1 series tab · Open tabs only/);
         assert.match(await text('#readingPlan'),/1 ambiguous · 2 unmatched · 1 series/);
-        assert.equal(await ev(()=>document.querySelectorAll('#readingPlan input:checked').length),0);
+        assert.equal(await ev(()=>document.querySelectorAll('[data-match] input:checked').length),0);
+        assert.equal(await ev(()=>document.querySelector('#readingAllowProviders').checked),true);
         assert.equal(await ev(()=>document.querySelector('#readingCreate').disabled),true);
         assert.equal(await ev(()=>document.querySelector('#readingPlanSeries').disabled),true);
         assert.doesNotMatch(await text('#imports'),/anilist\.co|Local capture only/i);
@@ -100,7 +101,7 @@ test('Vivaldi can create a chosen missing page, plan a series, and open the exac
         await click('nav [data-view=library]');
         await has('#linkedVisible',/^2 of 3 titles$/);
         assert.equal((await d.db('entries')).length,0);
-        await has('#linkedRows',/Resume · 9/);
+        await has('#linkedRows',/Open Ch\. 9/);
         assert.equal(await ev(()=>document.querySelector('.resume[aria-label="Resume Paper Kite at chapter 9"]').title),chapter);
         await click('#linkedAll');
         await has('#linkedVisible',/^3 of 3 titles$/);
@@ -108,7 +109,8 @@ test('Vivaldi can create a chosen missing page, plan a series, and open the exac
         await screenshot('import-fresh-library.png',{height:780});
         await click('.resume[aria-label="Resume Paper Kite at chapter 9"]');
         await until(async()=>(await tabs()).some(t=>t.url===chapter&&t.status==='complete'),'resume exact chapter');
-        assert.equal(calls.length,0);
+        assert.ok(calls.some(call=>call.title==='Paper Kite'));
+        assert.ok(calls.some(call=>call.title==='Distant Cloud'));
       } catch(error) {
         const state=await ev(()=>['status','linkedStatus','linkedVisible','readingPlanStatus','readingPlan','conflictStatus','conflictRows']
           .map(id=>document.getElementById(id)?.textContent?.slice(0,750))).catch(()=>[]);

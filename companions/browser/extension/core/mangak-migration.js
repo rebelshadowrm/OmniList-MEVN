@@ -40,7 +40,12 @@ export function mangaKPage(url) {
 
 export function chapterLabel(url,chapter) {
   const page=mangaKPage(webUrl(url));
-  return page?.pattern&&page.chapter===chapter?page.display:chapter;
+  if (!page?.display||![page.chapter,page.display].includes(chapter)) return chapter;
+  const label=page.display;
+  if (/^extra-/i.test(page.chapter)) return 'Extra '+label;
+  // The suffix belongs to the URL, not to the chapter number. Keep ranges
+  // and decimal tokens distinguishable, and never change the stored route.
+  return label.match(/^\d+(?:[.-]\d+)?(?=-[a-z]|$)/i)?.[0]??label;
 }
 
 export function mangaKLocator(url) {

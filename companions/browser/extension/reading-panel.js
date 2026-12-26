@@ -278,5 +278,5 @@ export function setupReadingPanel({openDetails,syncOptions}) {
   onClick('conflictRefresh',conflicts);
   onClick('reviewRefresh',()=>review());
   onClick('openReadingSync',syncOptions);
-  return {reset,loadLibrary:library.loadLibrary,conflicts,review,leave:()=>{version++;library.leave();bulk.reset();}};
+  return {reset,loadLibrary:library.loadLibrary,focusLibrary:library.focus,conflicts,review,leave:()=>{version++;library.leave();bulk.reset();}};
 }

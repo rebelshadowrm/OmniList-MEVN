@@ -72,6 +72,10 @@ test('Vivaldi startup, rule save, decisions, navigation and restart use the sign
         const fresh=await library();
         assert.equal(fresh.find(row=>row.title==='Quiet Meadow').identified,true);
         assert.equal(fresh.find(row=>row.title==='Distant Cloud').status,'planning');
+        assert.equal(fresh.find(row=>row.title==='Paper Kite').status,'reading');
+        assert.equal(state.batches.remaining,0);
+        assert.equal(state.batches.sent,state.batches.total);
+        assert.equal(fresh.find(row=>row.title==='Paper Kite').sources[0].resolution,'no-match');
         assert.equal(fresh.find(row=>row.title==='Paper Kite').sources[0].url,chapter);
         const games=await interests();
         assert.equal(games.length,1);
@@ -127,7 +131,8 @@ test('Vivaldi startup, rule save, decisions, navigation and restart use the sign
         assert.equal(await snapshot(),saved);
         assert.equal((await library(other)).length,0);
         assert.equal((await interests(other)).length,0);
-        assert.equal(calls.length,0);
+        assert.ok(calls.some(call=>call.title==='Paper Kite'));
+        assert.ok(!calls.some(call=>['Quiet Meadow','Silver Grove'].includes(call.title)));
         await present([...initial,next,more,second]);
       } catch (error) {
         console.error('Synthetic test stage',last,await message('automatic-status').catch(()=>null),
@@ -183,7 +188,7 @@ test('automatic intake spans F95 pages and chapter batches without replaying old
         assert.equal(latest.observations,first.observations);
         assert.deepEqual(latest,first);
         assert.equal((await d.tabs()).filter(t=>urls.includes(t.url)).length,urls.length);
-        assert.equal(calls.length,0);
+        assert.deepEqual(calls.map(call=>call.title),['Red Willow','Red Willow']);
       } finally {await d.finish();}
     });
   });

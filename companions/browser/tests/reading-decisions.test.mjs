@@ -17,6 +17,15 @@ const sample={mediaId:oid(1),trackingId:oid(2),kind:'MANGA',title:'Test reader',
   resumeChapter:'8',selectedSourceKey:source(1),sources:[{sourceKey:source(1),sourceRevision:1,resolution:'identified',
     url:url(8),chapter:'8',positions:[{url:url(12),chapter:'12'}]}]};
 
+test('review distinguishes a missing catalog match from a matched series without a chapter',async()=>{
+  const unknown={...sample,identified:false,sources:[{...sample.sources[0],resolution:'no-match'}]};
+  const series={...sample,title:'Series only',trackingId:oid(9),resumeChapter:null,
+    sources:[{sourceKey:source(9),resolution:'identified',positions:[]}]};
+  const result=await readingReview(accountKey(account),{works:linkedWorks([unknown])},[unknown,series]);
+  assert.deepEqual(result.queue.map(row=>row.title),[unknown.title]);
+  assert.match(result.queue[0].reason,/No matching edition/);
+});
+
 test('linked works require a source and honor the selected exact chapter even when it is earlier',()=>{
   const rows=[sample,{...sample,mediaId:oid(3),sources:[]},{...sample,mediaId:oid(4),identified:false},
     {...sample,mediaId:oid(5),sources:[{...sample.sources[0],resolution:'ambiguous'}]},
@@ -26,6 +35,10 @@ test('linked works require a source and honor the selected exact chapter even wh
   assert.equal(work.resume.url,url(8));
   assert.equal(work.positions.length,2);
   assert.equal(linkedWorks([{...sample,resumeChapter:'7'}])[0].resume,null);
+  const route={...sample.sources[0],origin:'https://mangak.io',series:'synthetic-reader',pattern:'^/([^/]+)/chapter-([^/]+)/?$'};
+  const corrected=linkedWorks([{...sample,resumeChapter:'7',sources:[route]}])[0];
+  assert.equal(corrected.resume.url,url(7));
+  assert.ok(corrected.positions.some(p=>p.url===url(8)));
   assert.equal(linkedWorks([sample,sample]).length,1);
 });
 

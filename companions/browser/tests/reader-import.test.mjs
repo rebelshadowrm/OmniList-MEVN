@@ -30,6 +30,9 @@ test('reader scan accepts redirect IDs, short and custom MangaK and legacy chapt
   assert.equal(parsed.recipe.series,'ABcd1234-paper-kite');
   assert.equal(parsed.parsed.title,'Paper Kite');
   assert.equal(chapterLabel(tagged,parsed.chapter),'9');
+  assert.equal(chapterLabel('https://mangak.io/paper-kite/vol-1-chapter-18-finding-a-new-place',
+    'vol-1-chapter-18-finding-a-new-place'),'18');
+  assert.equal(chapterLabel('https://mangak.io/paper-kite/chapter-13-5','13-5'),'13-5');
   assert.ok(readerPosition(tagged,parsed.chapter,parsed.recipe));
   assert.ok(!readerPosition(tagged.replace('ABcd','abcd'),parsed.chapter,parsed.recipe));
   assert.ok(!readerPosition(tagged.replace('Gx4h','gx4h'),parsed.chapter,parsed.recipe));
@@ -104,7 +107,7 @@ test('unseeded Website accepts explicit chapter and series imports, returns real
       });
       const scan=()=>previewReadingMatches(connection,{includeEarlier:false});
       const preview=await scan();
-      assert.deepEqual(preview.scan,{includeEarlier:false,chapters:4,series:1,unsupported:0});
+      assert.deepEqual(preview.scan,{includeEarlier:false,lookupMangaK:false,chapters:4,series:1,unsupported:0});
       const fresh=preview.rows.filter(v=>v.state==='unmatched');
       assert.equal(fresh.length,4,JSON.stringify(preview));
       const series=preview.rows.filter(v=>v.state==='series');

@@ -850,6 +850,7 @@ chrome.runtime.onMessage.addListener(event=>{
   if (event?.type==='f95-assistance-changed') void displayBrowserAssist().catch(report);
 });
 let automaticVersion=0,automaticOwner;
+let lastReadingUpdate=0;
 async function displayAutomatic() {
   const ticket=++automaticVersion;
   const owner=await currentOwnerKey();
@@ -860,6 +861,11 @@ async function displayAutomatic() {
   else $('browserAssist').hidden=true;
   for (const id of ['automaticControls','automaticOverview','automaticGames']) $(id).hidden=!owner;
   if (!owner) return;
+  if (state.readingUpdate>lastReadingUpdate&&state.phase!=='done'&&currentView==='library'&&
+      !document.querySelector('dialog[open]')&&Date.now()-lastReadingUpdate>10000) {
+    lastReadingUpdate=Date.now();
+    void readingPanel.loadLibrary({afterSync:true}).catch(report);
+  }
   $('automaticEnabled').checked=state.enabled;
   const busy=state.enabled&&['reading','games'].includes(state.phase);
   $('automaticCheck').disabled=!state.enabled||busy;
@@ -867,10 +873,17 @@ async function displayAutomatic() {
   $('automaticRetry').hidden=!state.enabled||state.phase!=='blocked';
   const count=(n,word)=>n+' '+word+(n===1?'':'s');
   const gameProgress=state.threads?'Checked '+state.checked+' of '+count(state.threads,'F95 thread'):'No recognized F95 threads';
+  const batches=state.batches;
+  const progress=batches?.total?[
+    'Reading batches '+batches.sent+' of '+batches.total,
+    batches.remaining&&batches.remaining+' awaiting catalog results',
+    state.choices&&count(state.choices,'edition choice'),
+    state.retryAt>Date.now()+4000&&'Next check '+new Date(state.retryAt).toLocaleTimeString()
+  ].filter(Boolean).join(' · '):'Linking recognized reading tabs…';
   const summary=!state.enabled?'Automatic linking is off. Turn it on in Settings.':
     state.phase==='blocked'?'Linking paused. '+state.message:
-    state.retryAt?'Waiting to retry. '+state.message:
-    state.phase==='reading'?'Linking recognized reading tabs…':
+    state.retryAt&&state.message?'Waiting to retry. '+state.message:
+    state.phase==='reading'?progress:
     state.phase==='games'?gameProgress+' · Checking your account…':
     state.phase==='done'?['Checked '+count(state.readingTabs,'reading tab'),
       state.linked&&count(state.linked,'F95 thread')+' in My List',
@@ -878,7 +891,8 @@ async function displayAutomatic() {
       state.choices&&count(state.choices,'edition choice'),
       state.issues.length&&count(state.issues.length,'uncertain link')].filter(Boolean).join(' · '):
       'Checking recognized tabs…';
-  $('automaticProgress').textContent=summary;
+  $('automaticProgress').textContent=state.enabled&&['games','done'].includes(state.phase)
+    ?'Checked '+count(state.readingTabs,'reading tab'):summary;
   $('automaticGames').textContent=summary+'. Tabs stay open. Cleanup and Plan to Play use your selection below.';
 }
 const checkAutomatic=async enabled=>{
@@ -894,7 +908,7 @@ chrome.runtime.onMessage.addListener((event,sender) => {
     if (event.owner!==automaticOwner) return;
     void displayAutomatic().catch(report);
     if (event.complete&&!document.querySelector('dialog[open]')) {
-      if (currentView==='library') void readingPanel.loadLibrary().catch(report);
+      if (currentView==='library') void readingPanel.loadLibrary({afterSync:true}).catch(report);
       if (currentView==='conflicts') void readingPanel.conflicts().catch(report);
     }
     return;
@@ -966,7 +980,7 @@ window.addEventListener('focus',action(async()=>{
   if (document.querySelector('dialog[open]')) return;
   if (currentView==='conflicts') return readingPanel.conflicts();
   if (currentView==='accountLibrary') return accountLibrary();
-  if (currentView==='library') return readingPanel.loadLibrary();
+  if (currentView==='library') return readingPanel.focusLibrary();
   // A reader link may open a new tab while the user is choosing matches.
   // Keep their preview, checkboxes and close confirmation intact on return.
   if (currentView==='imports') return message('account-scope-check');

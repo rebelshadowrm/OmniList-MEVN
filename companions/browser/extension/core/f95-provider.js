@@ -7,7 +7,43 @@ const text=(value,max=180)=>typeof value==='string'||Number.isSafeInteger(value)
   ? String(value).replace(/<[^>]*>|(?:https?|ftp|file):\S+|www\.\S+/ig,' ')
     .replace(/\b(?:password|token|cookie|session)\s*=\s*\S+|\bBearer\s+\S+|\/{2,}/ig,' ')
     .replace(/[\u0000-\u001f\u007f<>\\]/g,' ').replace(/\s+/g,' ').trim().slice(0,max) : '';
-const html=raw=>new DOMParser().parseFromString(raw,'text/html');
+// Chromium checks inline CSS even in DOMParser's detached document. Discard
+// presentation before parsing. The offscreen CSP remains the security boundary.
+export function withoutStyles(raw) {
+  const tags=/<(!--|[a-z][\w:.-]*(?=[\s/>]))/gi;
+  const endTag=/(?:[^<>"']|"[^"]*"|'[^']*')*>/y;
+  const parts=[];
+  let start=0,match;
+  while ((match=tags.exec(raw))) {
+    const name=match[1].toLowerCase();
+    if (name==='!--') {
+      const end=raw.indexOf('-->',tags.lastIndex);
+      if (end<0) break;
+      tags.lastIndex=end+3;
+      continue;
+    }
+    endTag.lastIndex=tags.lastIndex;
+    if (!endTag.test(raw)) continue;
+    tags.lastIndex=endTag.lastIndex;
+    const tag=raw.slice(match.index,tags.lastIndex);
+    // Skip quoted values so a title or data attribute containing "style="
+    // stays intact, including embedded quotes and angle brackets.
+    const clean=tag.replace(/"[^"]*"|'[^']*'|\sstyle\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*)/gi,
+      token=>/^\s/.test(token)?'':token);
+    if (name==='style'||clean!==tag) {
+      parts.push(raw.slice(start,match.index),name==='style'?'':clean);
+      start=tags.lastIndex;
+    }
+    if (['style','script','title','textarea'].includes(name)) {
+      const close=new RegExp('</'+name+'\\s*>','ig');
+      close.lastIndex=tags.lastIndex;
+      tags.lastIndex=close.test(raw)?close.lastIndex:raw.length;
+      if (name==='style') start=tags.lastIndex;
+    }
+  }
+  return parts.length?parts.join('')+raw.slice(start):raw;
+}
+const html=raw=>new DOMParser().parseFromString(withoutStyles(raw),'text/html');
 function fail(failure,retryAfter) { throw Object.assign(Error(failure),{failure,retryAfter}); }
 function cooldown(value) {
   const seconds=Number(value)||Math.ceil((Date.parse(value)-Date.now())/1000);

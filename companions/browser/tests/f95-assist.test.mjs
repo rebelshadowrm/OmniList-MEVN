@@ -6,9 +6,16 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {pilotBrowser} from './pilot-vivaldi.mjs';
-import {game} from '../extension/core/f95-provider.js';
+import {game,withoutStyles} from '../extension/core/f95-provider.js';
 
 const site=process.env.OMNILIST_WEBSITE_SOURCE;
+test('discard CSS without changing account fields, links, or literal text in posts',()=>{
+  const page='<html data-csrf="fixture" style="margin:0"><head><STYLE media="all">p{color:red}</STYLE>'+
+    '<link rel="canonical" href="/threads/17/"></head><body><h1 StYle = \'color:red\' title="a > b style=choice">Game</h1>'+
+    '<article style=color:blue data-style="ok">Use style=original<br>1.2</article></body></html>';
+  assert.equal(withoutStyles(page),'<html data-csrf="fixture"><head><link rel="canonical" href="/threads/17/"></head>'+
+    '<body><h1 title="a > b style=choice">Game</h1><article data-style="ok">Use style=original<br>1.2</article></body></html>');
+});
 test('only allowlisted game fields leave the background parser',()=>{
   assert.deepEqual(game({thread_id:320,title:'Test',secret:'private',creator:'Studio',tags:[{name:'RPG',foo:'private'}],
     cover:'https://example.org/path?private=true'}),{thread_id:'320',title:'Test',creator:'Studio',tags:['RPG']});
@@ -52,6 +59,25 @@ test('Vivaldi detects the actual profile, asks for approval, checks the member a
       const {until,ev,click}=pilot;
       try {
         await pilot.launch('first',false,me);
+        const styles=await ev(async()=>{
+          const frame=document.createElement('iframe');
+          try {
+            await new Promise(resolve=>{
+              frame.onload=resolve;
+              frame.src='feed-parser.html';
+              document.body.append(frame);
+            });
+            const {withoutStyles}=await import('./core/f95-provider.js');
+            const violations=[];
+            frame.contentDocument.addEventListener('securitypolicyviolation',e=>violations.push(e.effectiveDirective));
+            const parser=new frame.contentWindow.DOMParser();
+            const doc=parser.parseFromString(withoutStyles('<html style="padding:0" data-csrf="check">'+
+              '<style>p{color:red}</style><h1 style="color:blue">Test</h1></html>'),'text/html');
+            await new Promise(resolve=>setTimeout(resolve,100));
+            return [violations,doc.documentElement.dataset.csrf,doc.querySelector('h1').textContent];
+          } finally { frame.remove(); }
+        });
+        assert.deepEqual(styles,[[],'check','Test']);
         assert.equal((await call('start',{interactive:false,revision:0})).state,'unavailable');
         const {id}=await call('start',{interactive:true,revision:0});
         assert.ok(id);

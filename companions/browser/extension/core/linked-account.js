@@ -100,6 +100,12 @@ async function clearAccount() {
     storage().remove('account')]);
 }
 
+// A panel can verify the owner of a local cache without waiting behind
+// a network sync. This read never refreshes or changes credentials.
+export async function linkedIdentity() {
+  return accountInfo(await loadAccount());
+}
+
 export async function linkedStatus() {
   const [account,{devicePending,deviceResult,websiteSupport:report}] = await Promise.all([loadAccount(),storage().get(['devicePending','deviceResult','websiteSupport'])]);
   if (account && !accountInfo(account)) await clearAccount();

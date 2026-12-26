@@ -186,10 +186,13 @@ dialog::backdrop { background: #0009; }
   line-height: 1; color: var(--muted); border: 0; background: transparent; }
 #library .favorite[aria-pressed="true"], #library .favorite:hover { color: var(--accent); }
 #library .resume { font-weight: 630; font-size: .85rem; max-width: 45%; min-height: 1.95rem; }
-.linked-work { padding: .65rem 0; }
+.linked-work { padding: .5rem 0; position: relative; }
+.linked-work:has(> details) .work-title { padding-right: 1.8rem; }
+.linked-work .resume { flex: none; white-space: nowrap; }
 .linked-work > small, .linked-work > details { padding-left: 1.95rem; }
 .linked-work small, .linked-work summary { font-size: .84rem; }
-.linked-work > details > summary { min-height: 1.4rem; padding: .12rem 0 0; }
+.linked-work > details > summary { position: absolute; right: 0; top: .5rem; width: 1.7rem; padding: .35rem 0; text-align: center; cursor: pointer; }
+.linked-work > details[open] { margin-top: .35rem; }
 .reading-position { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: .55rem; }
 .source-links { display: flex; gap: 1rem; margin: .45rem 0 .8rem; flex-wrap: wrap; font-size: .9rem; }
 #conflictRows article { padding: .85rem 0; }

@@ -226,7 +226,9 @@ export async function readingCandidates(owner,archive,shelf,{entries,rules,sourc
     if (groups.has(key)) continue;
     const {value,recipe,parsed,tabIds,entries,originals}=group;
     const sourceKey=await digest([recipe.origin,parsed.key]);
-    if (lookup.has(value)||lookup.has(sourceKey)||pending.has(sourceKey)) continue;
+    const prior=lookup.get(sourceKey);
+    const needsLookup=automatic&&prior?.source.resolution==='not-searched'&&prior.source.url===value;
+    if ((!needsLookup&&(lookup.has(value)||lookup.has(sourceKey)))||pending.has(sourceKey)) continue;
     await convertedMetadata(group,scan,owner);
     const fields=cleanMetadata(group);
     if (!fields) continue;
@@ -270,10 +272,11 @@ export async function readingCandidates(owner,archive,shelf,{entries,rules,sourc
     await convertedMetadata(group,scan,owner);
     const fields=cleanMetadata(group);
     row.title=fields?.title??parsed.title;
-    if (prior&&(!group.converted||!group.metadata?.metadata?.title||saved?.sourceEvidence)&&['not-searched','no-match','incomplete','authentication-required','retryable'].includes(prior.source.resolution)&&
+    const needsLookup=automatic&&prior?.source.resolution==='not-searched';
+    if (!needsLookup&&prior&&(!group.converted||!group.metadata?.metadata?.title||saved?.sourceEvidence)&&['not-searched','no-match','incomplete','authentication-required','retryable'].includes(prior.source.resolution)&&
         events.every(observed)) {
       row.state='saved';row.mediaId=prior.row.mediaId;
-      row.reason='Saved to your list. Catalog details are under review. Tabs stay open.';
+      row.reason=lookupMessage(prior.source.resolution);
       continue;
     }
     if (!selected||active.size>1||pending.has(sourceKey)||saved?.resumeChoiceNeeded) {
@@ -291,8 +294,13 @@ export async function readingCandidates(owner,archive,shelf,{entries,rules,sourc
       progress.observedAt=new Date(activity.lastRead).toISOString();
     }
     if (group.converted&&group.metadata) row.sourceEvidence=group.metadata;
-    row.capture={sourceKey,...fields,source,progress};
-    row.state='preview';
+    const page=mangaKPage(webUrl(selected.resumeUrl));
+    const chapter=page?.display??selected.resumeChapter;
+    const started=Number(chapter.match(/^\d+(?=[.-]|$)/)?.[0])>1||
+      Number(page?.chapter?.match(/vol-(\d+)-/i)?.[1])>1;
+    row.capture={sourceKey,...fields,source,progress,
+      ...(progress.observedAt||started?{status:'reading'}:{})};
+    row.state=needsLookup?'unmatched':'preview';
   }
   const occurrences=new Map();
   for (const row of rows) occurrences.set(row.sourceKey,(occurrences.get(row.sourceKey)??0)+1);
@@ -373,7 +381,13 @@ async function checkMatches(account,rows) {
   }
 }
 
-const phaseOrder=['ready','verified','ambiguous','decision','unmatched','series','saved','held','failed','skipped'];
+const lookupMessage=resolution=>({
+  'not-searched':'Saved. No external catalog search has run.',
+  'no-match':'Saved. No matching edition was found.',
+  'authentication-required':'Saved. The catalog requires sign-in.',
+  retryable:'Saved. Waiting to retry the catalog search.',
+}[resolution]??'Saved. The catalog search was inconclusive.');
+const phaseOrder=['ready','verified','ambiguous','decision','unmatched','series','queued','saved','held','failed','skipped'];
 function visiblePlan(plan) {
   if (!plan) return null;
   const rows=plan.rows.map(({sourceKey,title,chapter,url,site,state,reason,positions,tabIds,captured,existing,originals,root,mediaId})=>
@@ -381,7 +395,9 @@ function visiblePlan(plan) {
       converted:originals.some(item=>legacyReader(webUrl(item.url)?.origin))}));
   rows.sort((a,b)=>phaseOrder.indexOf(a.state)-phaseOrder.indexOf(b.state)||a.title.localeCompare(b.title));
   return {token:plan.token,createdAt:plan.archive.capturedAt,rows,task:plan.task?.mode,scan:plan.scan,
-    saved:rows.filter(row=>row.state==='verified').length,closed:plan.closed};
+    saved:rows.filter(row=>row.state==='verified').length,closed:plan.closed,
+    completedBatches:plan.completedBatches??0,totalBatches:plan.totalBatches,waiting:plan.waiting?.length??0,
+    retryAt:plan.task?.retryAt};
 }
 
 async function activePlan(account,token,automatic=false) {
@@ -430,6 +446,11 @@ export async function previewReadingMatches(account,{includeEarlier=true,lookupM
   const urls=new Set(rows.filter(row=>row.state==='ready').flatMap(row=>row.originals.map(item=>item.url)));
   const plan={id:planId(owner,automatic),owner,token:crypto.randomUUID(),rows,scan,
     archive:automatic?{id:archive.id,capturedAt:archive.capturedAt}:restrictReadingArchive(archive,urls)};
+  if (automatic) plan.totalBatches=Object.values(actionStates).reduce((count,state)=>{
+    const group=rows.filter(row=>row.state===state);
+    while (group.length) { group.splice(0,nextChunk(group).length); count++; }
+    return count;
+  },0);
   await put('settings',plan);
   return visiblePlan(plan);
 }
@@ -467,7 +488,7 @@ function enoughEvidence(row,outcome) {
   if (row.expected) return outcome.state==='linked'&&outcome.resolution==='identified'&&
     row.expected.mediaId===outcome.mediaId&&(!row.expected.trackingId||row.expected.trackingId===outcome.trackingId);
   if (outcome.state==='review') return outcome.resolution==='ambiguous'&&outcome.choicesComplete&&outcome.choices?.length>=2;
-  return ['series','unmatched'].includes(row.state)&&(pendingPage(outcome)||
+  return ['series','unmatched','queued'].includes(row.state)&&(pendingPage(outcome)||
     outcome.state==='linked'&&outcome.resolution==='identified'&&outcome.saved.workState==='identified');
 }
 
@@ -521,7 +542,7 @@ async function verifyChunk(account,plan,chunk,receipt,automatic) {
     row.mediaId=binding.mediaId;
     row.state=row.expected&&!row.expected.positionsOnly?'verified':outcome.state==='review'?'decision':'saved';
     row.reason=row.state==='decision'?explain('ambiguous'):row.state==='verified'?undefined:
-      pendingPage(outcome)?'Saved with catalog details under review. Tabs stay open.':
+      pendingPage(outcome)?lookupMessage(outcome.resolution):
       row.seriesOnly?'Saved to your account without a chapter.':'Saved to your account. Scan again to check closure.';
   }
 }
@@ -556,6 +577,7 @@ export async function advanceReadingMatches(account,{token,mode,selection,allowP
     }
   }
   const task=plan.task??={mode,key:crypto.randomUUID(),selection,
+    background:automatic&&['create','plan'].includes(mode),
     allowProviders:['create','plan'].includes(mode)&&allowProviders===true};
   const chosen=task.selection&&new Set(task.selection);
   const included=row=>eligible(row,mode)&&(!chosen||chosen.has(row.sourceKey));
@@ -567,18 +589,30 @@ export async function advanceReadingMatches(account,{token,mode,selection,allowP
       readerPosition(capture.source.resumeUrl,capture.progress.resumeChapter,
       {origin:new URL(capture.source.resumeUrl).origin,pattern:capture.source.chapterPattern,series:capture.source.series})))) throw changed();
   await put('settings',plan);
-  const payload={savedWorkRevision:1,allowProviders:task.allowProviders===true,captures,...(mode==='save'&&{expected:chunk.map(row=>row.expected)})};
+  const payload={savedWorkRevision:1,allowProviders:task.allowProviders===true,...(task.background&&{queueProviders:true}),captures,...(mode==='save'&&{expected:chunk.map(row=>row.expected)})};
+  if (automatic&&plan.totalBatches) {
+    payload.batchNumber=(plan.completedBatches??0)+1;
+    payload.totalBatches=Math.max(payload.batchNumber,plan.totalBatches);
+  }
   const receipt=task.batchId?
-    await readingBatchRequest(account,'/'+task.batchId+'/process',{method:'POST',payload:{}}):
+    task.background?await readingBatchRequest(account,'/'+task.batchId):
+      await readingBatchRequest(account,'/'+task.batchId+'/process',{method:'POST',payload:{}}):
     await readingBatchRequest(account,'',{method:'POST',payload,key:task.key});
   checkReceipt(receipt,task,chunk);
   const previous=task.batchId;
   task.batchId=receipt.batchId;
   await put('settings',plan);
-  if (receipt.remaining===0) {
-    await verifyChunk(account,plan,chunk,receipt,automatic);
+  if (receipt.remaining===0||task.background&&receipt.background&&receipt.counts.queued===0) {
+    if (receipt.remaining) {
+      (plan.waiting??=[]).push({batchId:receipt.batchId,keys:chunk.map(r=>r.sourceKey)});
+      for (const row of chunk) row.state='queued';
+      await applyResults(account,plan,chunk,receipt);
+    } else await verifyChunk(account,plan,chunk,receipt,automatic);
+    plan.completedBatches=(plan.completedBatches??0)+1;
     delete plan.task;
-    if (plan.rows.some(included)) plan.task={mode,key:crypto.randomUUID(),selection:task.selection,allowProviders:task.allowProviders};
+    if (plan.rows.some(included)) plan.task={mode,key:crypto.randomUUID(),selection:task.selection,allowProviders:task.allowProviders,background:task.background};
+  } else if (task.background) {
+    task.retryAt=Date.now()+1200;
   } else if (previous&&(receipt.remaining===task.remaining||receipt.state==='processing'||receipt.retryAt)) {
     throw Error('The Website is still processing this batch. Retry verification in a moment.');
   } else task.remaining=receipt.remaining;
@@ -586,22 +620,52 @@ export async function advanceReadingMatches(account,{token,mode,selection,allowP
   return visiblePlan(plan);
 }
 
+async function applyResults(account,plan,chunk,receipt) {
+  const rows=[],outcomes=[];
+  for (const [index,row] of chunk.entries()) {
+    const outcome=receipt.outcomes[index];
+    if (row.state!=='queued'||['queued','deferred'].includes(outcome.state)) continue;
+    rows.push(row);
+    outcomes.push(outcome);
+  }
+  if (rows.length) await verifyChunk(account,plan,rows,{...receipt,outcomes},true);
+}
+
+async function readPendingBatch(account,plan) {
+  const job=plan.waiting.shift();
+  const chunk=job.keys.map(key=>plan.rows.find(row=>row.sourceKey===key));
+  const receipt=await readingBatchRequest(account,'/'+job.batchId);
+  checkReceipt(receipt,job,chunk);
+  await applyResults(account,plan,chunk,receipt);
+  if (receipt.remaining) {
+    job.retryAt=Date.parse(receipt.retryAt)||Date.now()+2500;
+    plan.waiting.push(job);
+  }
+  plan.waiting.sort((a,b)=>(a.retryAt??0)-(b.retryAt??0));
+  await put('settings',plan);
+  return {...visiblePlan(plan),retryAt:plan.waiting[0]?.retryAt};
+}
+
 // Automatic ingestion has its own journal. It cannot replace a manual
 // selection, generate a cleanup token, or include old local captures.
 export async function automaticReadingStep(account,archive) {
   const owner=accountKey(account);
   const prior=await get('settings',planId(owner,true));
-  const resumed=prior?.task&&prior.archive.id!==archive.id;
-  if (!archive.tabs.length&&!prior?.task) return {complete:true,count:0,issues:[]};
-  let view=prior&&(prior.task||prior.archive.id===archive.id)?visiblePlan(prior):
+  const pending=prior?.task||prior?.waiting?.length;
+  const resumed=pending&&prior.archive.id!==archive.id;
+  if (!archive.tabs.length&&!pending) return {complete:true,count:0,issues:[]};
+  let view=prior&&(pending||prior.archive.id===archive.id)?visiblePlan(prior):
     await previewReadingMatches(account,{includeEarlier:false},archive);
   const next=()=>view.task??Object.keys(actionStates).find(mode=>view.rows.some(row=>eligible(row,mode)));
   const mode=next();
   if (mode) {
     const selection=view.task?undefined:view.rows.filter(row=>eligible(row,mode)).map(row=>row.sourceKey);
     view=await advanceReadingMatches(account,{token:view.token,mode,selection},true);
-  }
-  return {complete:!resumed&&!next(),decisions:view.rows.filter(row=>row.state==='decision').map(row=>row.sourceKey),
+  } else if (view.waiting) view=await readPendingBatch(account,prior);
+  const remaining=view.rows.filter(row=>row.state==='queued').length;
+  return {complete:!resumed&&!next()&&!view.waiting,retryAt:view.retryAt,
+    batches:{sent:view.completedBatches,total:view.totalBatches,remaining},
+    decisions:view.rows.filter(row=>row.state==='decision').map(row=>row.sourceKey),
     issues:view.rows.filter(row=>['failed','held'].includes(row.state))
       .map(({title,reason,url})=>({title,reason,url,kind:'reading'}))};
 }

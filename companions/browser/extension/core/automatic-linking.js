@@ -156,6 +156,11 @@ async function verifyGames(account,job) {
 }
 
 function finish(job) {
+  if (job.catalogPending) {
+    delete job.catalogPending;
+    job.phase='reading';
+    return;
+  }
   job.phase='done';
   job.finishedAt=Date.now();
   // Keep a summary and actionable conflicts, never an archive of these tabs.
@@ -163,9 +168,9 @@ function finish(job) {
 }
 export async function automaticStatus(owner) {
   const enabled=await automaticEnabled(owner);
-  const {phase,readingTabs,threads,checked,linked,interests,issues=[],decisions=[],message,retryAt,finishedAt}=
+  const {phase,readingTabs,threads,checked,linked,interests,issues=[],decisions=[],message,retryAt,finishedAt,batches,readingUpdate}=
     (await get('settings',journal(owner)))??{};
-  return {enabled,phase,readingTabs,threads,checked,linked,interests,issues,choices:decisions.length,message,retryAt,finishedAt};
+  return {enabled,phase,readingTabs,threads,checked,linked,interests,issues,choices:decisions.length,message,retryAt,finishedAt,batches,readingUpdate};
 }
 export async function resolvedAutomaticChoice(owner,sourceKey) {
   const job=await get('settings',journal(owner));
@@ -203,8 +208,15 @@ export async function automaticStep(account) {
   try {
     if (job.phase==='reading') {
       const part=await automaticReadingStep(account,job.reading);
+      const refreshed=job.batches?.sent!==part.batches?.sent||job.batches?.remaining!==part.batches?.remaining;
+      if (refreshed) job.readingUpdate=Date.now();
+      job.batches=part.batches;
+      job.decisions=part.decisions??[];
+      if (!part.complete&&part.batches?.remaining&&part.batches.sent>=part.batches.total&&job.games.length) {
+        job.catalogPending=true;
+        job.phase='games';
+      } else if (!part.complete&&part.retryAt) job.retryAt=part.retryAt;
       if (part.complete) {
-        job.decisions=part.decisions??[];
         job.issues.push(...part.issues);
         job.phase='games';
         if (!job.games.length) finish(job);

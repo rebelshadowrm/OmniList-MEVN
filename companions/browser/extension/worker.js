@@ -18,7 +18,7 @@ import {accountKey, cachedAccountLibrary, compareAccountGames, editEntry, forget
 import {privateRulesForAccount,visibleToAccount} from './core/account-scope.js';
 import {reviewReadingLookup,serialCatalogMatches} from './core/reading-lookup.js';
 import {backupPrivateReading,restorePrivateReading} from './core/transfer.js';
-import {accountOperation, beginLink, cancelLink, checkLink, checkWebsite, disconnectLink, linkedAccount, linkedStatus, openLinkPage, storeLinkResult} from './core/linked-account.js';
+import {accountOperation, beginLink, cancelLink, checkLink, checkWebsite, disconnectLink, linkedAccount, linkedIdentity, linkedStatus, openLinkPage, storeLinkResult} from './core/linked-account.js';
 import {setGameState} from './core/games.js';
 import {scanInbox,planInbox,applyInbox,closeInbox,resumeInbox,discardInbox,readInboxRecovery} from './core/game-inbox.js';
 import {cachedLinkedReading,refreshLinkedReading,linkedHistory,openLinkedReading,readingReview,setReadingFavorite} from './core/linked-reading.js';
@@ -440,6 +440,10 @@ const uiHandlers = {
     previewVerifiedReading(await readingBatchAccount(owner),token)),
   'reading-close-confirm': ({owner,...request})=>accountOperation(async()=>
     closeVerifiedReading(await readingBatchAccount(owner),request)),
+  'linked-reading-owner': async()=>{
+    const account=await linkedIdentity();
+    return account?accountKey(account):null;
+  },
   'linked-reading': ({owner})=>accountOperation(()=>readingPanel(owner,false)),
   'reading-review-list': ({owner})=>accountOperation(()=>readingPanel(owner,true)),
   'reading-retry-edit': ({owner,entryId,sourceKey})=>accountOperation(async()=>{

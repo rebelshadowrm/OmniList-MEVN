@@ -1,6 +1,7 @@
-import {$,currentOwnerKey,dateLabel,message,node,onClick,option} from './ui.js';
+import {$,dateLabel,message,node,onClick,option} from './ui.js';
+import {cachedLinkedReading} from './core/linked-reading.js';
 import {chapterLabel} from './core/mangak-migration.js';
-import {filterWorks,formatLabel,readerName,remaining,statusLabel,websites} from './core/reading-views.js';
+import {filterWorks,formatLabel,remaining,statusLabel,websites} from './core/reading-views.js';
 
 const titleCount=count=>count+(count===1?' title':' titles');
 export const pathFor=work=>{
@@ -22,17 +23,14 @@ function linkedCard(work,account,changed,stale) {
       node('small',{text:(item.local?'On this browser · ':'')+item.url}))));
   }
   positions(work.positions);
-  const identities=new Map(work.positions.map(item=>[item.sourceKey,item.trackingId]));
-  const details=node('details',{},node('summary',{text:[...websites(work),
-    work.positions.length+' position'+(work.positions.length===1?'':'s')].join(' · ')}),list);
+  const label='Reading details for '+work.title;
+  const details=node('details',{},node('summary',{'aria-label':label,title:label}),list);
   if (work.positions.some(item=>!item.sourceKey.startsWith('exact:'))) {
     details.append(node('button',{text:'Load full history',click:async()=>{
       const history=await message('linked-reading-history',{owner,mediaId,trackingId});
       if (!stale()) positions(history);
     }}));
   }
-  details.append(node('details',{},node('summary',{text:'Source IDs'}),node('small',{text:'Media '+mediaId}),
-    ...[...identities].map(([source,id])=>node('small',{text:'Tracking '+id+' · Source '+source}))));
   const starText=(favorite?'Remove star from ':'Star ')+work.title;
   const star=node('button',{class:'favorite','aria-pressed':favorite,'aria-label':starText,title:starText,
     text:favorite?'★':'☆',click:async()=>{
@@ -42,19 +40,19 @@ function linkedCard(work,account,changed,stale) {
         changed();
       }
     }});
-  const info=[statusLabel(work.status),formatLabel(work.format),
+  const info=[statusLabel(work.status),
     chaptersRead!=null?(chapterCount?chaptersRead+' of '+chapterCount:chaptersRead)+' read':null,
     work.publishedComplete?'Finished publishing':null,
     $('linkedFilter').value==='recent'&&work.lastReadAt?'Read '+shortDate(work.lastReadAt):null];
   if ($('linkedSort').value==='remaining') info.push(remaining(work)==null?'Remaining unknown':remaining(work)+' left');
+  const progress=node('small',{text:info.filter(Boolean).join(' · ')});
+  list.before(progress);
   const heading=path?node('a',{href:origin+path,target:'_blank',rel:'noopener noreferrer',text:work.title}):work.title;
   return node('article',{class:'review-row linked-work','data-media-id':mediaId,'data-tracking-id':trackingId},
     node('div',{class:'work-title'},...(mediaId?[star]:[]),node('h3',{},heading),
-      ...(resume?[node('button',{class:'resume',title:resume.url,text:'Resume · '+chapterLabel(resume.url,resume.chapter),
+      ...(resume?[node('button',{class:'resume',title:resume.url,text:'Open Ch. '+chapterLabel(resume.url,resume.chapter),
         'aria-label':'Resume '+work.title+' at chapter '+chapterLabel(resume.url,resume.chapter),click:()=>open(resume)})]:[])),
-    node('small',{text:info.filter(Boolean).join(' · ')}),
-    ...(work.detailsPending?[node('small',{text:'Chapter saved · Catalog details under review'})]:[]),
-    ...(!resume&&work.positions.length?[node('small',{text:'Progress differs. Choose a saved position below.'})]:[]),
+    ...(!work.positions.length?[progress]:!resume?[node('small',{text:'Choose a chapter in reading details.'})]:[]),
     ...(work.positions.length?[details]:[]));
 }
 
@@ -84,10 +82,11 @@ function parameters() {
 }
 
 export function setupReadingLibrary({paged,statusLine}) {
-  let sequence=0,library,account;
+  let sequence=0,library,account,pending;
+  const currentOwner=()=>message('linked-reading-owner');
   function reset() {
     sequence++;
-    library=account=undefined;
+    pending=library=account=undefined;
     for (const id of ['linkedRows','recordCount','linkedStatus','linkedVisible']) $(id).replaceChildren();
     $('linkedAll').hidden=true;
     resetFilters(true);
@@ -96,7 +95,7 @@ export function setupReadingLibrary({paged,statusLine}) {
   }
   function filter() {
     if (!library) return;
-    const v=sequence,config=parameters(),works=library.works,total=works.length;
+    const config=parameters(),works=library.works,total=works.length;
     const rows=filterWorks(works,config);
     const active=['format','website','sort','minimum','published','unfinished','group'].filter(key=>config[key]).length;
     $('linkedFilters').textContent='Filters'+(active?' · '+active:'');
@@ -104,7 +103,7 @@ export function setupReadingLibrary({paged,statusLine}) {
     $('linkedAll').hidden=rows.length===total;
     $('linkedAll').textContent='Show all '+titleCount(total);
     paged($('linkedRows'),rows,({work,heading})=>{
-      const row=linkedCard(work,account,filter,()=>v!==sequence);
+      const row=linkedCard(work,account,filter,()=>works!==library?.works);
       if (!heading) return row;
       const group=document.createDocumentFragment();
       group.append(node('h3',{class:'reader-group',text:heading}),row);
@@ -118,37 +117,67 @@ export function setupReadingLibrary({paged,statusLine}) {
       'Try a different title or clear the filters.';
     $('linkedRows').append(node('div',{class:'reading-empty'},node('h3',{text:empty}),node('p',{text:hint})));
   }
-  async function loadLibrary() {
+  function show(owner,data) {
+    account={owner,origin:owner.split('|')[0]};
+    $('recordCount').textContent=titleCount(data.works.length)+(data.accountList?'':' cached');
+    if (library&&JSON.stringify(library.works)===JSON.stringify(data.works)) return;
+    library=data;
+    selectChoices('linkedFormat','All formats',data.works.map(work=>work.format),formatLabel);
+    selectChoices('linkedWebsite','All websites',data.works.flatMap(websites));
+    filter();
+  }
+  async function focus() {
+    const v=sequence;
+    const owner=await currentOwner();
+    if (v!==sequence) return;
+    if (account&&owner!==account.owner) reset();
+    if (owner&&!library) return loadLibrary();
+  }
+  function loadLibrary({afterSync=false}={}) {
+    if (pending) {
+      const before=sequence;
+      return afterSync?pending.then(()=>before===sequence&&loadLibrary()):pending;
+    }
     const v=++sequence;
+    pending=refresh(v).finally(()=>{if (v===sequence) pending=undefined;});
+    return pending;
+  }
+  async function refresh(v) {
     statusLine('linkedStatus','Checking your reading list…');
     $('linkedRefresh').textContent='Refresh';
-    $('linkedAll').hidden=true;
-    $('recordCount').textContent=$('linkedVisible').textContent='';
-    $('linkedRows').replaceChildren();
-    library=undefined;
     try {
-      const owner=await currentOwnerKey();
+      const owner=await currentOwner();
       if (v!==sequence) return;
       if (!owner) {
         reset();
         $('recordCount').textContent='Sign in to view your list';
         return;
       }
-      if (account&&account.owner!==owner) resetFilters(true);
+      if (account&&account.owner!==owner) {
+        reset();
+        return loadLibrary();
+      }
+      if (!library) {
+        const cache=await cachedLinkedReading(owner).catch(()=>null);
+        if (v!==sequence) return;
+        if (cache?.works?.length&&cache.accountList) {
+          if (owner!==await currentOwner()||v!==sequence) return;
+          show(owner,cache);
+          statusLine('linkedStatus','Showing saved titles while checking for updates…');
+        }
+      }
       const data=await message('linked-reading',{owner});
-      if (v!==sequence||owner!==await currentOwnerKey()||v!==sequence) return;
+      if (v!==sequence) return;
+      const active=await currentOwner();
+      if (v!==sequence) return;
+      if (owner!==active) return reset();
       if (data.error) {
         statusLine('linkedStatus',data.error+(data.checkedAt?' Showing verified links from '+dateLabel(data.checkedAt)+
           (data.accountList?'.':' only. Full list unavailable.'):''),true);
         $('linkedRefresh').textContent='Retry';
       } else statusLine('linkedStatus','');
       if (!data.works) return;
-      account={owner,origin:owner.split('|')[0]};
-      library=data;
-      selectChoices('linkedFormat','All formats',data.works.map(work=>work.format),formatLabel);
-      selectChoices('linkedWebsite','All websites',data.works.flatMap(websites));
-      $('recordCount').textContent=titleCount(data.works.length)+(data.accountList?'':' cached');
-      filter();
+      show(owner,data);
     } catch (error) {
       if (v!==sequence) return;
       $('linkedRefresh').textContent='Retry';
@@ -172,5 +201,5 @@ export function setupReadingLibrary({paged,statusLine}) {
   });
   onClick('linkedAll',()=>{resetFilters(false);filter();});
   onClick('linkedRefresh',loadLibrary);
-  return {loadLibrary,reset,leave:()=>{sequence++;}};
+  return {loadLibrary,focus,reset,leave:()=>{sequence++;pending=undefined;}};
 }
