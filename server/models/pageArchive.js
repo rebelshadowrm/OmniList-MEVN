@@ -4,7 +4,7 @@ const {Schema,model} = require('mongoose')
 const page = new Schema({
     _id:String,mediaId:{type:Schema.Types.ObjectId,required:true,index:true},domain:String,
     reference:{type:Schema.Types.Mixed,required:true},detail:Schema.Types.Mixed,artwork:Schema.Types.Mixed,
-    revision:{type:Number,default:0},savedAt:Date,attempts:Number,nextAttempt:Date,leaseUntil:Date,lease:String,
+    enrich:Boolean,revision:{type:Number,default:0},savedAt:Date,attempts:Number,nextAttempt:Date,leaseUntil:Date,lease:String,
 }, {collection:'catalogPages',minimize:false})
 page.index({nextAttempt:1,leaseUntil:1})
 

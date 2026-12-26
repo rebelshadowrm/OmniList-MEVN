@@ -59,8 +59,9 @@ async function load(ref) {
 async function store(mediaId,source,session) {
     if (!source || !supported(source.source)) return
     const ref=source.entityRef
-    const hasImage=Boolean(source.coverImage?.large||source.bannerImage)
+    // Save the search snapshot in the binding transaction. The archive worker
+    // fetches the full record by exact ID even when search returned no art.
     await Page.updateOne({_id:ref.key},{$setOnInsert:{mediaId,domain:ref.domain,reference:ref,revision:1,attempts:0,
-        savedAt:new Date(),nextAttempt:hasImage?new Date():null,detail:source}},{upsert:true,session})
+        savedAt:new Date(),enrich:true,nextAttempt:new Date(),detail:source}},{upsert:true,session})
 }
 module.exports={recordDetail,detail,supported,load,store}

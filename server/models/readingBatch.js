@@ -21,6 +21,10 @@ const batch = new Schema({
     queueProviders: Boolean,
     lookupAt: Date,
     localPass: Boolean,
+    importId: String,
+    totalEntries: Number,
+    acceptedThrough: Number,
+    resultVersion: Number,
     batchNumber: Number,
     totalBatches: Number,
     savedWorkRevision: Number,
@@ -30,6 +34,9 @@ const batch = new Schema({
 
 batch.index({owner:1, key:1}, {unique:true})
 batch.index({lookupAt:1}, {sparse:true})
+batch.index({owner:1,importId:1,batchNumber:1},{unique:true,partialFilterExpression:{importId:{$exists:true}}})
+batch.index({owner:1,importId:1,'rows.capture.sourceKey':1},{unique:true,partialFilterExpression:{importId:{$exists:true}}})
+batch.index({owner:1,'rows.outcome.ticket':1},{partialFilterExpression:{'rows.outcome.ticket':true}})
 
 const choice = new Schema({
     owner:{type:ObjectId, required:true},

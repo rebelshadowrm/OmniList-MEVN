@@ -52,6 +52,12 @@ router.get('/library', async (req, res) => {
     if (req.query.account!==undefined && req.query.account!=='1') invalid('account list')
     res.json(await browserReadingPage(owner(req), after,req.query.account==='1'))
 })
+router.get('/imports/:importId',async (req,res)=>{
+    requireRevision()
+    const {after='0'}=req.query
+    if (typeof after!=='string'||!/^\d{1,6}$/.test(after)) invalid('import history cursor')
+    res.json(await batches.history(owner(req),key(req.params.importId),Number(after),req.query.summary==='1'))
+})
 router.get('/:batchId', async (req, res) => {
     const {offset = '0'} = req.query
     if (typeof offset !== 'string' || !/^\d{1,4}$/.test(offset)) invalid('batch offset')
@@ -74,7 +80,8 @@ router.get('/:batchId/sources/:sourceKey', async (req, res) => {
 router.post('/:batchId/review', async (req, res) => {
     const body = shape(req.body, ['sourceKey','choiceId','mediaRevision','trackingRevision','baseEvidenceRevision','mediaId','reuseTrackingId'], 'reading batch review')
     const revisions = body.baseEvidenceRevision === undefined ? undefined : {
-        mediaRevision:revision(body.mediaRevision), trackingRevision:revision(body.trackingRevision),
+        ...(body.mediaRevision===undefined && body.trackingRevision===undefined ? {} : {
+            mediaRevision:revision(body.mediaRevision),trackingRevision:revision(body.trackingRevision)}),
         baseEvidenceRevision:revision(body.baseEvidenceRevision),
     }
     const reviewedWork = body.mediaId === undefined ? undefined : id(body.mediaId)

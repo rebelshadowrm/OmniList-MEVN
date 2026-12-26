@@ -66,7 +66,7 @@ function validateSeriesObservation(event, {origin, series, pattern}) {
     }
 }
 
-function source(value, observed) {
+function source(value, observed, maxPositions) {
     shape(value, ['resumeUrl', 'series', 'seriesUrl', 'chapterPattern', 'observations'], 'reading source')
     const url = resumeLocation(value.resumeUrl)
     const {origin} = url
@@ -96,14 +96,14 @@ function source(value, observed) {
     let observations
     if (value.observations !== undefined) {
         if (!currentMatches) invalid('current series location')
-        observations = array(value.observations, 50, observation, 'source observations')
+        observations = array(value.observations, maxPositions, observation, 'source observations')
         for (const event of observations) validateSeriesObservation(event, {origin, series, pattern})
         structured.series = series
     }
     return {resumeUrl, origin, ...structured, ...(observations && {observations})}
 }
 
-function capture(value) {
+function capture(value,maxPositions=50) {
     shape(value, ['sourceKey', 'title', 'aliases', 'creators', 'synopsis', 'medium', 'status', 'source', 'progress'], 'reading capture')
     const title = publicText(value.title, catalogTitleLimit)
     const aliases = publicAliases(value.aliases ?? [], title)
@@ -126,21 +126,33 @@ function capture(value) {
         ...(value.medium !== undefined && {medium:choice(value.medium, comics, 'reading medium')}),
         ...(value.status !== undefined && {status:choice(value.status, ['planning','reading','completed','on-hold','dropped','repeating'], 'reading status')}),
         ...(synopsis && {synopsis}),
-        source:source(value.source, observed), progress:observed}
+        source:source(value.source, observed,maxPositions), progress:observed}
 }
 
 function request(value) {
-    shape(value, ['savedWorkRevision', 'allowProviders', 'queueProviders', 'batchNumber','totalBatches','captures', 'expected'], 'reading batch')
+    shape(value, ['savedWorkRevision', 'allowProviders', 'queueProviders', 'importId','totalEntries','batchNumber','totalBatches','captures', 'expected'], 'reading batch')
     const numbered = value.batchNumber !== undefined || value.totalBatches !== undefined
     if (numbered && (!Number.isSafeInteger(value.batchNumber) || !Number.isSafeInteger(value.totalBatches) ||
         value.batchNumber < 1 || value.batchNumber > value.totalBatches || value.totalBatches > 100000)) invalid('batch number')
     if (value.queueProviders !== undefined && (value.queueProviders !== true || value.savedWorkRevision !== 1 ||
         value.allowProviders || value.expected)) invalid('background catalog lookup')
     if (value.allowProviders !== undefined && typeof value.allowProviders !== 'boolean') invalid('provider search permission')
-    const captures = array(value.captures, maxCaptures, capture, 'reading captures')
+    const captures = array(value.captures, maxCaptures, row=>capture(row,value.importId?10000:50), 'reading captures')
     if (!captures.length || new Set(captures.map(item => item.sourceKey)).size !== captures.length) invalid('distinct reading captures')
     const savedWorkRevision = value.savedWorkRevision === undefined ? undefined :
         choice(value.savedWorkRevision, [1], 'saved work revision')
+    if (value.importId !== undefined || value.totalEntries !== undefined) {
+        if (!numbered || !value.queueProviders || !/^[a-f0-9-]{36}$/.test(value.importId) ||
+            typeof value.importId !== 'string' || !Number.isSafeInteger(value.totalEntries) ||
+            value.totalEntries < value.totalBatches || value.totalEntries > 50*value.totalBatches ||
+            captures.length>50 || captures.some(row=>row.source.origin!==captures[0].source.origin)) invalid('reading import')
+        for (const row of captures) {
+            const labels=[row.progress.completedChapter,row.progress.resumeChapter,
+                ...(row.source.observations??[]).map(event=>event.resumeChapter)]
+            const positive=labels.some(label=>Number(/^(?:[a-z0-9]{8}-)?(?:vol-\d+-)?(?:ch(?:apter)?[ ._-]*)?(\d+(?:\.\d+)?)(?:$|[-_])/i.exec(label??'')?.[1])>0)
+            row.status = positive ? 'reading' : 'planning'
+        }
+    }
     let expected
     if (value.expected !== undefined) {
         if (!savedWorkRevision || value.allowProviders || value.expected?.length!==captures.length) invalid('match preview')
@@ -155,6 +167,7 @@ function request(value) {
         },'match preview')
     }
     return {...(savedWorkRevision && {savedWorkRevision}), allowProviders:value.allowProviders === true,
+        ...(value.importId && {importId:value.importId,totalEntries:value.totalEntries}),
         ...(numbered && {batchNumber:value.batchNumber,totalBatches:value.totalBatches}),
         ...(value.queueProviders && {queueProviders:true}), captures, ...(expected && {expected})}
 }

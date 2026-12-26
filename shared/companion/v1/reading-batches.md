@@ -4,6 +4,17 @@ The Browser submits the whole capture batch to the Website. The Website owns mat
 
 All requests use the scoped `omnilist-browser` bearer. Paths below are relative to `/api/companion/v1/reading-batches`. Responses use `Cache-Control: private, no-store`.
 
+## Automatic reading imports
+
+The extension groups distinct series by reader origin. Each source has a stable `sourceKey`, including when several chapters are open. Submit up to 50 sources per batch with `savedWorkRevision: 1`, `queueProviders: true`, a UUID `importId`, one-based `batchNumber`, `totalBatches`, `totalEntries` and `captures`. The reading endpoint fixes the destination list. F95 games use their own Plan to Play flow.
+
+- A 202 confirms durable receipt through `acceptedThrough`. Submit the next batch immediately. Retry a lost response with the identical request and idempotency key. A 429 pauses submission for `Retry-After` while results continue.
+- Independently poll `GET /imports/:importId?summary=1`. Follow `next` with `after` for the next group of batches. A changed `resultVersion` means the client should read `GET /:batchId` and reconcile entries by source key. Omit `summary` to read the full import history with each source's latest outcome and any selected choice.
+- Internal matching and external lookup run on separate workers. Queued and deferred sources remain outstanding. A saved association has a permanent media ID and tracking ID. A tentative catalog match with `associated: true` and `needsData: true` has a saved page awaiting metadata. The archive worker retrieves additional details and artwork independently.
+- A new ambiguous source returns a conflict ID before a list item exists. Read `GET /conflicts/:conflictId` or `GET /library?decisions=1`. Submit `sourceKey`, `baseEvidenceRevision` and a candidate `choiceId` or `new-page` to `POST /:batchId/review`. The server applies the original capture and updates the same result. Positive numeric progress starts a new item as Reading. Zero progress starts it as Plan to Read.
+
+## Client-driven batches and earlier clients
+
 | Method and path | Purpose |
 | --- | --- |
 | `POST /` | Stage the whole batch with an `Idempotency-Key` header. Returns 202 and a batch receipt. |
