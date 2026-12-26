@@ -162,7 +162,7 @@ impl Library {
             }
             return Ok(Some((
                 "conflict",
-                "The provider title or creator changed. Check the ID manually.".into(),
+                f95_discovery::DIFFERENT_LISTING.into(),
                 0,
             )));
         }

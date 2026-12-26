@@ -228,7 +228,7 @@ impl Library {
                 return Ok(false);
             }
             let last = self.link_attempt(account, id)?;
-            if last["state"] == "conflict" || last["expected"].is_object() {
+            if item.blocked_by_conflict(&last) || last["expected"].is_object() {
                 return Ok(false);
             }
             if let Some((title, creator)) = cached_identity(page, id) {
@@ -442,7 +442,10 @@ impl Library {
                     body = json!({"baseRevision":revision,"trackingId":id,"patch":{},"media":{"kind":"GAME",
                         "completeGamePage":true,"externalRefs":[{"domain":"GAME","provider":provider,"externalId":external}]}});
                     if provider == "F95" {
-                        let Ok(proof) = review::public_match(self, work, &row["media"]["title"]) else { held += 1; continue; };
+                        let Ok(mut proof) = review::public_match(self, work, &row["media"]["title"]) else { held += 1; continue; };
+                        if capability["installedGamePages"]["reviewF95"] == true && work.row["manual"] == true {
+                            proof["selectedThread"] = json!(external);
+                        }
                         body["media"]["installedMatch"] = proof;
                     }
                 } else if let Some(m)=matched {

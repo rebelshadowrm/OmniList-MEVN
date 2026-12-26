@@ -65,7 +65,7 @@ pub(super) fn review_key(
 
 // Reading the package must never overlap the review transaction or a provider
 // wait. Use the inventory's bounded stat set, including the preferred launcher.
-fn package(db: &Library, installation: &str) -> Result<()> {
+pub(crate) fn package(db: &Library, installation: &str) -> Result<()> {
     update_barrier::checkpoint()?;
     ensure!(
         db.db.is_autocommit(),
@@ -602,6 +602,26 @@ mod tests {
         assert!(confirm(&reopened, &evidence, &looked).is_err());
         no_upload(&reopened)?;
         assert_eq!(reopened.db.query_row("SELECT (SELECT count(*) FROM f95_lookup)+(SELECT count(*) FROM f95_review_reference)+(SELECT count(*) FROM f95_confirmation)",[], |r|r.get::<_,i64>(0))?,0);
+        Ok(())
+    }
+
+    #[test]
+    fn signed_selection_binds_a_saved_listing_to_an_unchanged_installation() -> Result<()> {
+        let (_temp, mut db, evidence, launcher) = game()?;
+        db.scoped = true;
+        db.db.execute("INSERT INTO f95_lookup VALUES('copy-0',?,?)",params![evidence,
+            json!({"thread":null,"reason":"no_title_candidate","candidates":[],"queries":[],"failure":null}).to_string()])?;
+        db.db.execute("INSERT INTO f95_review_reference VALUES('copy-0','work',?,'known-0',?,'r1')",
+            params![evidence,json!({"id":"314","title":"Garden Promenade","creator":"Blue Games"}).to_string()])?;
+        let shown = preview(&db, &evidence)?;
+        assert_eq!(shown["byId"], true);
+        assert_eq!(shown["canEnrich"], true);
+        no_upload(&db)?;
+        assert_eq!(confirm(&db, &evidence, &shown)?, shown["thread"]);
+        assert_eq!(db.db.query_row("SELECT reason FROM desktop_link_candidate WHERE approved=1",
+            [], |r| r.get::<_,String>(0))?, "manual_review");
+        fs::write(launcher, b"changed executable")?;
+        assert!(package(&db, "copy-0").is_err());
         Ok(())
     }
 

@@ -50,6 +50,15 @@ enum AccountCheck {
 }
 
 impl Local {
+    fn blocked_by_conflict(&self, last: &Value) -> bool {
+        // Older versions compared the installation name with the provider
+        // even for owner selections. Retry only that comparison, preserving
+        // outstanding receipts and conflicts involving account data.
+        last["state"] == "conflict" && !(self.row["manual"] == true
+            && last["message"] == f95_discovery::DIFFERENT_LISTING
+            && last["key"].is_null() && last["expected"].is_null())
+    }
+
     fn matches_page(&self, title: &Value, creator: &Value) -> bool {
         // A pasted number or a legacy manual choice can identify a copy
         // locally without proving the title of a public page. Check the
@@ -67,6 +76,11 @@ impl Local {
             }
         }
         self.checked.iter().all(|check| {
+            if self.row["manual"] == true {
+                return check.hint["title"].as_str().is_some_and(|t| !t.trim().is_empty())
+                    && check.hint["creator"].as_str().is_some_and(|c| !c.trim().is_empty())
+                    && check.hint["title"] == *title && check.hint["creator"] == *creator;
+            }
             if check.package_name {
                 return package_match::provider_matches(&check.hint, title, creator);
             }

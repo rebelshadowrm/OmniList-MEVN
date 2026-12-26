@@ -67,5 +67,7 @@ test("a mismatched, expired, uncredited or promoted title check cannot replace a
   }
   globalThis.omniListTestAction=()=>({...external,listingSource:"saved-id",fromSearch:true,canEnrich:true});
   await assert.rejects(review.previewThread("one","stamp","314"));
+  globalThis.omniListTestAction=()=>({...external,listingSource:"saved-id",fromSearch:true,canEnrich:true,expiresAt:undefined});
+  assert.match(review.confirmationEffect(await review.previewThread("one","stamp","314")),/fill in the existing page/);
   assert.equal(number.reviewToken,"offline");
 });

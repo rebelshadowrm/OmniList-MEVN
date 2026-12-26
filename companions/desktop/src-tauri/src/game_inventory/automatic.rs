@@ -229,8 +229,10 @@ impl Library {
         let mut installs = self.db.prepare(
             "SELECT i.id,i.media_id,EXISTS (SELECT 1 FROM desktop_link_candidate c
                 JOIN desktop_link_attempt a ON a.identity=json_extract(c.thread,'$.id') AND a.state='conflict'
-                WHERE c.installation=i.id AND c.approved=1) FROM installation i")?;
-        let mut rows = installs.query([])?;
+                WHERE c.installation=i.id AND c.approved=1
+                AND NOT (c.reason='manual_review' AND a.message=?1 AND a.expected IS NULL
+                         AND a.request_key IS NULL)) FROM installation i")?;
+        let mut rows = installs.query([f95_discovery::DIFFERENT_LISTING])?;
         while let Some(row) = rows.next()? {
             let installation: String = row.get(0)?;
             if let Some(thread) = exact.get(&installation) {

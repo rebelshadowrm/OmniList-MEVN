@@ -27,7 +27,9 @@ pub(super) fn public_match(library: &Library, work: &Local, page_title: &Value) 
             && developer.chars().count() <= 160
             && [title, developer].iter().all(|v| !v.is_empty()
                 && catalog_resolve::display_text(v)
-                && !v.contains(['/', '\\', '<', '>', '@'])
+                && (!v.contains('/') || (work.row["manual"] == true && *v == developer &&
+                    !v.starts_with('/') && !v.contains("//") && !v.contains(':')))
+                && !v.contains(['\\', '<', '>', '@'])
                 && !v.contains("://")),
         "Review the provider title and developer."
     );
@@ -35,6 +37,9 @@ pub(super) fn public_match(library: &Library, work: &Local, page_title: &Value) 
     // and the account page id cross the network. All copy proofs stay local.
     let mut proof = json!({"pageId":work.row["entity"],"localKey":installed_page(work)["media"]["localKey"],
         "title":title,"developer":developer});
+    if work.row["manual"] == true {
+        return Ok(proof);
+    }
     let key = metadata::identity_key(title);
     if let Some(alias) = project::Alias::for_page(title, page_title)
         .filter(|_| work.checked.iter().any(|copy| copy.package_name))
@@ -281,7 +286,7 @@ impl Library {
         }
         let (tracking, _, _) = binding;
         let hold = self.link_attempt(account, id)?;
-        if hold["state"] == "conflict"
+        if work.blocked_by_conflict(&hold)
             || hold["expected"].is_object()
             || hold["key"].is_string()
             || self.link_attempt(account, &format!("page:{tracking}:{id}"))?["state"] == "conflict"

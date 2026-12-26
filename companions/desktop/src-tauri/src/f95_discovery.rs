@@ -2,6 +2,8 @@ use crate::{Library, Result};
 use anyhow::{ensure, Context};
 use rusqlite::{params, OptionalExtension};
 mod public_listing;
+pub(crate) use public_listing::package as check_review_package;
+pub(crate) const DIFFERENT_LISTING: &str = "The provider title or creator changed. Check the ID manually.";
 mod retry;
 pub(crate) mod declared;
 #[cfg(test)]
@@ -449,7 +451,7 @@ impl Library {
              LEFT JOIN f95_confirmation c ON c.installation=i.id AND NOT EXISTS (
                  SELECT 1 FROM desktop_link_candidate b WHERE b.installation=c.installation
                  AND b.evidence=c.evidence AND b.approved=1 AND json_type(o.details,'$.fileIdentity.title') IS NOT 'text'
-                 AND b.fingerprint IS NOT coalesce(json_extract(o.details,'$.fingerprint'),json_extract(o.details,'$.linkFingerprint')))
+                 AND b.fingerprint IS NOT coalesce(json_extract(o.details,'$.fingerprint'),json_extract(o.details,'$.linkFingerprint'),'stamp:'||json_extract(o.details,'$.installStamp')))
              WHERE i.media_id=?1 AND i.available=1
              AND (c.thread IS NOT NULL OR json_type(r.decision,'$.thread')='object')
              AND NOT EXISTS(SELECT 1 FROM embedded_copy e WHERE e.installation=i.id)
@@ -523,7 +525,7 @@ impl Library {
                 AND NOT EXISTS (
                   SELECT 1 FROM desktop_link_candidate b WHERE b.installation=c.installation
                   AND b.evidence=c.evidence AND b.approved=1 AND json_type(o.details,'$.fileIdentity.title') IS NOT 'text'
-                 AND b.fingerprint IS NOT coalesce(json_extract(o.details,'$.fingerprint'),json_extract(o.details,'$.linkFingerprint')))")?
+                 AND b.fingerprint IS NOT coalesce(json_extract(o.details,'$.fingerprint'),json_extract(o.details,'$.linkFingerprint'),'stamp:'||json_extract(o.details,'$.installStamp')))")?
             .query_map([&scope], |r| {
                 Ok((
                     (r.get::<_, String>(0)?, r.get::<_, String>(1)?),
@@ -929,7 +931,7 @@ impl Library {
             None => json!({"id":id,"title":title,"creator":""}),
         };
         let (fingerprint, rejected, prior): (Option<String>,bool,Option<String>) = tx.query_row(
-            "SELECT coalesce(json_extract(details,'$.fingerprint'), json_extract(details,'$.linkFingerprint')),
+            "SELECT coalesce(json_extract(details,'$.fingerprint'), json_extract(details,'$.linkFingerprint'),'stamp:'||json_extract(details,'$.installStamp')),
                     EXISTS(SELECT 1 FROM desktop_link_candidate WHERE installation=?1 AND approved=0
                         AND reason!='filename_match' AND json_extract(thread,'$.id')=?2)
                     OR EXISTS(SELECT 1 FROM f95_declined_match WHERE installation=?1 AND thread_id=?2),
@@ -939,7 +941,7 @@ impl Library {
              |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
         let versioned = fingerprint.as_deref().is_some_and(|s| !s.is_empty());
         let can_lookup = candidate.is_none() && !rejected && versioned;
-        let can_enrich = candidate.is_some() && !by_id && !rejected && versioned
+        let can_enrich = candidate.is_some() && (!by_id || self.scoped) && !rejected && versioned
             && thread["title"].as_str().is_some_and(|s| !s.trim().is_empty())
             && thread["creator"].as_str().is_some_and(|s| !s.trim().is_empty());
         // A later lookup can replace the title or credit without changing
@@ -953,7 +955,7 @@ impl Library {
                 "byId":by_id,"canLookup":can_lookup,"canEnrich":can_enrich,"reviewToken":token}));
         }
         if let Some(check) = checked {
-            ensure!(!can_enrich && (by_id || can_lookup),
+            ensure!(by_id || can_lookup,
                 "The listing or installation changed. Preview it again.");
             if let Some(listing) = check.verified(&token)? {
                 thread = listing;
@@ -988,9 +990,9 @@ impl Library {
             let changed = tx.execute(
                 "INSERT INTO desktop_link_candidate(installation,evidence,fingerprint,thread,reason,approved)
                  SELECT installation,?2,coalesce(json_extract(details,'$.fingerprint'),
-                    json_extract(details,'$.linkFingerprint')),?3,'manual_review',1
+                    json_extract(details,'$.linkFingerprint'),'stamp:'||json_extract(details,'$.installStamp')),?3,'manual_review',1
                  FROM observation WHERE installation=?1 AND length(coalesce(
-                    json_extract(details,'$.fingerprint'),json_extract(details,'$.linkFingerprint')))>0
+                    json_extract(details,'$.fingerprint'),json_extract(details,'$.linkFingerprint'),'stamp:'||json_extract(details,'$.installStamp')))>0
                  ON CONFLICT(installation) DO UPDATE SET evidence=excluded.evidence,
                     fingerprint=excluded.fingerprint,thread=excluded.thread,reason=excluded.reason,approved=1
                  WHERE approved=0 AND (reason='filename_match' OR json_extract(thread,'$.id') <> ?4)",
@@ -1065,7 +1067,7 @@ impl Library {
                  SELECT 1 FROM desktop_link_candidate b JOIN observation o ON o.installation=b.installation
                  WHERE b.installation=c.installation AND b.evidence=c.evidence AND b.approved=1
                  AND json_type(o.details,'$.fileIdentity.title') IS NOT 'text'
-                 AND b.fingerprint IS NOT coalesce(json_extract(o.details,'$.fingerprint'),json_extract(o.details,'$.linkFingerprint')))
+                 AND b.fingerprint IS NOT coalesce(json_extract(o.details,'$.fingerprint'),json_extract(o.details,'$.linkFingerprint'),'stamp:'||json_extract(o.details,'$.installStamp')))
              LEFT JOIN f95_lookup l ON l.installation=i.id AND l.evidence=?2
              WHERE i.id=?1 AND NOT EXISTS (SELECT 1 FROM provider_ref p WHERE p.media_id=i.media_id
                              AND p.domain='GAME' AND lower(p.provider)='f95')",

@@ -159,7 +159,7 @@ impl Library {
         let mut result = Vec::new();
         let mut candidate=self.db.prepare("SELECT c.thread,c.reason,c.approved,c.fingerprint FROM desktop_link_candidate c
             JOIN observation o ON o.installation=c.installation
-            WHERE c.installation=? AND c.evidence=? AND c.fingerprint=coalesce(json_extract(o.details,'$.fingerprint'),json_extract(o.details,'$.linkFingerprint'))")?;
+            WHERE c.installation=? AND c.evidence=? AND c.fingerprint=coalesce(json_extract(o.details,'$.fingerprint'),json_extract(o.details,'$.linkFingerprint'),'stamp:'||json_extract(o.details,'$.installStamp'))")?;
         for (key, members, shared) in groups {
             let media = &members[0];
             if selected.is_some_and(|scope| !scope.contains(media)) {

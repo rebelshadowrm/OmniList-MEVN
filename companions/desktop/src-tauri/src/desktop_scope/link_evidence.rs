@@ -682,6 +682,14 @@ impl Library {
         let scripted = matches!(identity["source"].as_str(),
             Some("literal config.name" | "RPA options.rpy config.name"))
             && identity["hints"].as_array().is_some_and(|hints| hints.len() == 1);
+        // Engines without a content sample can still revalidate an explicitly
+        // chosen listing against the same installation and executable.
+        if let Some(stamp) = expected.strip_prefix("stamp:") {
+            let same: bool = self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM observation WHERE installation=? AND json_extract(details,'$.installStamp')=?)",
+                params![install, stamp], |r| r.get(0))?;
+            return Ok(same && bundled.is_none() && crate::f95_discovery::check_review_package(self, install).is_ok());
+        }
         let (path, root, launcher, fingerprint, launchers, version, raw) = self.db.query_row(
             "SELECT i.path,i.root,i.launcher,coalesce(json_extract(o.details,'$.fingerprint'),json_extract(o.details,'$.linkFingerprint')),
                 json_extract(o.details,'$.launchers'),i.version,CASE WHEN ?2 THEN o.details END
