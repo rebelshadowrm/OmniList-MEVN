@@ -87,7 +87,7 @@ import useUser from "../composables/user"
 import MediaListService from "../services/MediaListService";
 import UserService from "../services/UserService";
 import {MEDIA_TYPES, mediaConfig} from "../config/mediaTypes.js";
-import {aniListPath} from "../utils/mediaLinks.js";
+import {aniListPath, mediaPathForId} from "../utils/mediaLinks.js";
 import {imageOrFallback, useFallbackImage} from "../utils/fallbackImages";
 import OmniTable from "./table/OmniTable.vue";
 import OmniTh from "./table/OmniTh.vue";
@@ -239,11 +239,11 @@ export default {
       }
       const aniList = aniListPath(row.mediaType, row.aniListId)
       if (aniList) return aniList
-      if (row.workId) return `/works/${row.workId}`
       const type = this.mediaType(row)
+      if (row.workId) return mediaPathForId(row.mediaType || type, row.workId)
       const id = this.mediaId(row)
       if (this.profileList && (!id || (!row.firstPartyReading && !MEDIA_TYPES[type]))) return null
-      if (row.firstPartyReading) return `/reading/${id}`
+      if (row.firstPartyReading) return mediaPathForId('MANGA', id)
       if (this.profileList && ['ANIME', 'MANGA'].includes(type)) return null
       const config = mediaConfig(type)
 

@@ -26,7 +26,7 @@
           </a>
           <span v-else>{{ row.title }} · Choose a saved page</span>
           <small v-if="row.reading.completedChapter">Completed through {{ row.reading.completedChapter }}</small>
-          <router-link v-if="row.workId" :to="'/works/' + row.workId">
+          <router-link v-if="row.workId" :to="'/manga/' + row.workId">
             {{ row.reading.review ? 'Review edition' : row.reading.resolution === 'identified' ? 'Saved places and rating' : 'Review saved work' }}
           </router-link>
         </li>

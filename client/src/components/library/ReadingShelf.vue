@@ -75,7 +75,7 @@
       <div class="toolbar space">
         <a v-if="row.url" class="muted" :href="row.url" target="_blank" rel="noopener noreferrer">{{ row.url }}</a>
         <button v-if="row.privateLink" class="secondary" :disabled="busy" @click="edit(row)">Edit link</button>
-        <RouterLink v-if="row.mediaId" :to="'/works/'+row.mediaId">Work &amp; saved places</RouterLink>
+        <RouterLink v-if="row.mediaId" :to="'/manga/'+row.mediaId">Open manga</RouterLink>
       </div>
     </article>
     <p v-if="!matches.length&&!busy" class="panel">No matching places. Add a private link or change your filters.</p>

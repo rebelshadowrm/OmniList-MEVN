@@ -6,7 +6,7 @@ const {Page} = require('../models/pageArchive')
 const pages = require('./pageArchive')
 const {ApiError, invalid} = require('../utils/companionInput')
 const {canonicalEntityRef} = require('../utils/entityRef')
-const {catalogTitleLimit, publicAliases, publicText, titleKey} = require('../utils/readingTitle')
+const {comics, catalogTitleLimit, publicAliases, publicText, titleKey} = require('../utils/readingTitle')
 
 const supported = {ANIME:'ANILIST', MANGA:'ANILIST', BOOK:'OPENLIBRARY', TV:'TMDB', MOVIE:'TMDB'}
 const imageHosts = new Set(['s3.anilist.co', 's4.anilist.co', 'image.tmdb.org', 'covers.openlibrary.org'])
@@ -87,6 +87,7 @@ async function saveWebsiteWork({owner, row, filter, ref, additionalRefs = [], ev
                 item.catalogEntityId = media._id
                 item.mediaIdentityId = media._id
                 await item.save({session})
+                await pages.queue(ref,media._id,session)
                 return {item, media, created:!current}
             })
             // No remote requests in the tracking transaction. Reuse the page
@@ -103,7 +104,13 @@ async function websiteSnapshot(ref,{full=false,refresh=false}={}) {
     const matches = await Catalog.exact(null, {externalRefs:[ref]}, null, true)
     const [media] = matches
     if (matches.length!==1 || media.provisionalOwner) return null
-    const base = projectSnapshot(media,await Catalog.serialize(media,null),ref)
+    return loadSnapshot(media,await Catalog.serialize(media,null),ref,{full,refresh})
+}
+
+// Both a connector ID and an OmniList ID resolve to this same public projection.
+async function loadSnapshot(media,work,ref,{full=false,refresh=false}={}) {
+    const base = projectSnapshot(media,work,ref)
+    if (!ref) return applyOverrides(media, base)
     let page = await Page.findById(ref.key).lean()
     if (refresh || full && !page?.savedAt && (!page?.nextAttempt || +page.nextAttempt<=Date.now())) {
         try { page=await pages.repair(ref,base.workId,{refresh,base}) }
@@ -123,6 +130,7 @@ function applyOverrides(media,detail) {
 
 function projectSnapshot(media, identity, ref) {
     const {description, format, coverImage, genres, tags, creators, progressTotal, progressUnit} = media.snapshot??{}
+    ref ??= canonicalEntityRef({provider:'OMNILIST',domain:identity.kind,externalId:identity.id})
     return {...identity, id:ref.externalId, workId:identity.id, mediaType:identity.kind, source:ref.provider, entityRef:ref,
         workState:media.workState, title:{english:identity.title, userPreferred:identity.title},
         description:description??media.publication?.editionDetails?.description,
@@ -136,7 +144,7 @@ function terms(value) {
 }
 
 async function searchWebsiteSnapshots(domain,term,options={}) {
-    const query = {kind:domain,provisionalOwner:null,mergedInto:null}
+    const query = {kind:domain==='MANGA'?{$in:comics}:domain,provisionalOwner:null,mergedInto:null}
     const pattern = term.replace(/[.*+?^$()|[\]{}\\]/g,'\\$&')
     const limit = Math.min(20,Math.max(1,Number.parseInt(options.limit)||20))
     const page = Math.min(1000,Math.max(1,Number.parseInt(options.page)||1))
@@ -157,39 +165,46 @@ async function searchWebsiteSnapshots(domain,term,options={}) {
     const sort = /score|rating|vote_average/.test(order)?{'cached.detail.averageScore':-1}:
         /popularity|trending/.test(order)?{'cached.detail.popularity':-1}:
             /date|year|recent|^new$/.test(order)?{year:-1}:order==='old'?{year:1}:{}
-    // Start with actual public catalog references, never private library items.
-    // Filter and page before loading cast lists or serializing shared identities.
-    const hits = await require('../models/companion').Reference.aggregate([
-        {$match:{owner:null,provider:supported[domain],domain}},
-        {$lookup:{from:Entity.collection.name,localField:'mediaId',foreignField:'_id',as:'work'}},
-        {$unwind:'$work'},{$replaceWith:{$mergeObjects:['$work',{refKey:'$key'}]}},{$match:query},
-        {$lookup:{from:Page.collection.name,localField:'refKey',foreignField:'_id',as:'pages'}},
+    // Page through public media once, including titles still awaiting a connector.
+    // Never use tracking entries or personal reading sources as catalog results.
+    const hits = await Entity.aggregate([
+        {$match:query},
+        {$lookup:{from:Page.collection.name,localField:'_id',foreignField:'mediaId',as:'pages',
+            pipeline:[{$match:{savedAt:{$type:'date'}}},{$sort:{savedAt:-1}},{$limit:1},
+                {$project:{'detail.genres':1,'detail.title':1,'detail.synonyms':1,'detail.startDate.year':1,
+                    'detail.averageScore':1,'detail.popularity':1,savedAt:1}}]}},
         {$set:{cached:{$first:'$pages'}}},
-        // Imported catalog identities can predate both kinds of detail. Their
-        // attributed public titles remain searchable without loading a list row.
-        {$match:{$or:[{snapshot:{$exists:true}},{'cached.savedAt':{$type:'date'}},
-            {'metadataSnapshot.attribution':{$type:'string',$ne:''}}]}},
         {$set:{genres:{$setUnion:[{$ifNull:['$snapshot.genres',[]]},{$ifNull:['$cached.detail.genres',[]]}]},
             year:{$ifNull:['$cached.detail.startDate.year','$snapshot.startDate.year']}}},
-        {$match:match},{$project:{_id:1,refKey:1,year:1,'cached.detail.averageScore':1,'cached.detail.popularity':1,
+        {$match:match},{$project:{_id:1,year:1,'cached.detail.averageScore':1,'cached.detail.popularity':1,
             detailed:{$or:[{$eq:[{$type:'$cached.savedAt'},'date']},{$eq:[{$type:'$snapshot'},'object']}]}}},
         {$sort:{...sort,detailed:-1,_id:1}},{$skip:(page-1)*limit},{$limit:limit},
-        {$project:{_id:1,refKey:1}},
+        {$project:{_id:1}},
     ]).option({maxTimeMS:3500})
     if (!hits.length) return []
-    const [docs,pagesByKey]=await Promise.all([
-        Entity.find({...query,_id:{$in:hits.map(row=>row._id)}}).lean(),
-        Page.find({_id:{$in:hits.map(row=>row.refKey)}}).lean(),
-    ])
-    const catalog = await Catalog.describeAll(docs,null)
-    return hits.flatMap(({_id,refKey})=>{
-        const media=docs.find(row=>String(row._id)===String(_id))
+    const docs=await Entity.find({...query,_id:{$in:hits.map(row=>row._id)}}).lean()
+    const catalog=await Catalog.describeAll(docs,null)
+    const results=hits.flatMap(({_id})=>{
         const work=catalog.get(String(_id))
-        const ref=work?.externalRefs.map(canonicalEntityRef).find(ref=>ref.key===refKey)
-        if (!media || !ref) return []
-        const base=projectSnapshot(media,work,ref)
-        return [applyOverrides(media,pages.project(base,pagesByKey.find(row=>row._id===refKey)))]
+        if (!work) return []
+        const media=docs.find(row=>String(row._id)===String(_id))
+        return [{work,media,ref:detailReference(work)}]
     })
+    const archived=await Page.find({_id:{$in:results.flatMap(({ref})=>ref?[ref.key]:[])}}).lean()
+    return results.map(({work,media,ref})=>{
+        const base=projectSnapshot(media,work,ref)
+        const page=archived.find(row=>row._id===ref?.key)
+        const detail=applyOverrides(media,pages.project(base,page))
+        // Other providers' numbers must never be routed or saved as AniList IDs.
+        if (ref?.provider!==supported[domain]) detail.id=work.id
+        return detail
+    })
+}
+
+function detailReference(work) {
+    const ref=work.externalRefs.find(row=>row.provider===supported[row.domain]) ??
+        work.externalRefs.find(row=>require('./readingPage').supported(row.provider))
+    return ref && canonicalEntityRef(ref)
 }
 
 async function workSnapshot(media,work,{full=false,refresh=false}={}) {
@@ -202,18 +217,7 @@ async function workSnapshot(media,work,{full=false,refresh=false}={}) {
         else delete snapshot.description
         return snapshot
     }
-    const ref=work.externalRefs.find(row=>row.provider===supported[row.domain]) ??
-        work.externalRefs.find(row=>require('./readingPage').supported(row.provider))
-    if (!ref) return media.snapshot??{}
-    const canonical=canonicalEntityRef(ref)
-    if (full || refresh) {
-        const detail=await websiteSnapshot(canonical,{full,refresh})
-        if (detail?.workId===work.id && detail.archive) return {...media.snapshot,...detail}
-    }
-    const page=await Page.findOne({_id:canonical.key,mediaId:media._id}).lean()
-    if (!page?.detail) return media.snapshot??{}
-    const detail=applyOverrides(media,pages.project(projectSnapshot(media,work,canonical),page))
-    return {...media.snapshot,...detail}
+    return loadSnapshot(media,work,detailReference(work),{full,refresh})
 }
 
 module.exports = {supported, websiteRef, saveWebsiteWork, websiteSnapshot, searchWebsiteSnapshots,workSnapshot}

@@ -6,6 +6,7 @@ const authenticateToken = require('../../security/authenticateToken')
 const Item = require('../../models/mediaListItem')
 const {Page} = require('../../models/pageArchive')
 const pages = require('../../services/pageArchive')
+const {comics} = require('../../utils/readingTitle')
 const {normalizeDomain} = require('../../utils/entityRef')
 const Catalog = require('../../services/companionCatalog')
 const {supported, websiteRef, websiteSnapshot, searchWebsiteSnapshots, workSnapshot} = require('../../services/savedWork')
@@ -139,22 +140,28 @@ router.get('/works/:id', async (req, res) => {
 
 router.get('/artwork/:hash',require('../../services/pageArtwork').serve)
 
-router.post('/works/:id/refresh',authenticateToken,async (req,res)=>{
-    const id=req.params.id
+const mediaDomain = kind => comics.includes(kind) ? 'MANGA' : kind
+
+async function refreshWork(req,res) {
+    const id=req.params.id ?? req.params.externalId
     if (!/^[a-f0-9]{24}$/i.test(id) || !await Item.exists({user:req.user.user._id,
         $or:[{catalogEntityId:id},{mediaIdentityId:id}]})) return res.sendStatus(404)
     const media=await Catalog.byId(null,id,null)
     if (!media || String(media._id)!==id || ['GAME','VN','AVN'].includes(media.kind??'GAME')) return res.sendStatus(404)
+    if (req.params.domain && domainFromRoute(req.params.domain)!==mediaDomain(media.kind)) return res.sendStatus(404)
     try {
         const snapshot=await workSnapshot(media,await Catalog.serialize(media,null),{refresh:true})
         if (!snapshot.archive) return res.sendStatus(409)
-        res.json({id,snapshot})
+        res.json(req.params.domain ? snapshot : {id,snapshot})
     } catch (error) {
         res.status(error.status??502).json({code:error.code,message:'Saved details are still available.'})
     }
-})
+}
+
+router.post('/works/:id/refresh',authenticateToken,refreshWork)
 
 router.post('/:domain/:externalId/refresh',authenticateToken,async (req,res)=>{
+    if (/^[a-f0-9]{24}$/i.test(req.params.externalId)) return refreshWork(req,res)
     try {
         const domain=domainFromRoute(req.params.domain)
         const ref=websiteRef(domain,supported[domain],req.params.externalId)
@@ -171,6 +178,13 @@ router.get('/:domain/:externalId', async (req,res)=>{
     try {
         const domain=domainFromRoute(req.params.domain)
         if (!supported[domain]) return res.status(400).json({message:'Unsupported catalog domain'})
+        if (/^[a-f0-9]{24}$/i.test(req.params.externalId)) {
+            const media = await Catalog.byId(null,req.params.externalId,null)
+            if (!media || mediaDomain(media.kind)!==domain) return res.status(404).json({message:'Title not found'})
+            const work = await Catalog.serialize(media,null)
+            const detail = await workSnapshot(media,work,{full:req.query.detail==='full'})
+            return res.json(detail)
+        }
         const ref=websiteRef(domain,supported[domain],req.params.externalId)
         const saved=await websiteSnapshot(ref,{full:req.query.detail==='full'})
         if (saved) return res.json(saved)

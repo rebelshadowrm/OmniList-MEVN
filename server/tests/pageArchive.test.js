@@ -104,6 +104,7 @@ test('normal catalog pages, filters, artwork and shared game survive restart wit
         const before=calls.length
         for (const {url,page} of checks) {
             assert.deepEqual(await get(url+'?detail=full'),page)
+            assert.deepEqual(await get(url.slice(0,url.lastIndexOf('/')+1)+page.workId+'?detail=full'),page)
             assert.deepEqual(await get(url),page)
             const work=await get(path+'works/'+page.workId)
             assert.equal(work.snapshot.description,page.description)

@@ -145,7 +145,7 @@ test('reading reviews keep the original synopsis, work route and progress confir
   const book = {...draft,kind:'BOOK',snapshot:{description:'Original text'}}
   const state = await open(book)
   expect(state.synopsis.value).toBe('Original text')
-  expect(await render(state)).toContain('href="/works/' + book.id + '"')
+  expect(await render(state)).toContain('href="/books/' + book.id + '"')
   await preview(state,{...second,kind:'BOOK'})
   expect(state.canMerge.value).toBe(false)
   state.synopsis.value = 'Revised text'

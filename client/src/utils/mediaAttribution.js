@@ -1,4 +1,4 @@
-const labels = {ANILIST: 'AniList', TMDB: 'TMDB'}
+const labels = {ANILIST: 'AniList', TMDB: 'TMDB', KITSU:'Kitsu', MANGAUPDATES:'MangaUpdates', MANGABAKA:'MangaBaka', OPENLIBRARY:'Open Library'}
 
 function sourceUrl(provider, domain, id) {
   if (provider === 'ANILIST' && /^\d+$/.test(id) && ['ANIME', 'MANGA'].includes(domain)) return `https://anilist.co/${domain.toLowerCase()}/${id}`

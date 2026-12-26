@@ -1,10 +1,11 @@
 import {computed,ref,watch} from 'vue'
+import {mediaPathForId} from '../../utils/mediaLinks.js'
 import {axiosAuth} from '../../axiosInterceptor'
 
 const endpoint = '/api/admin/work-review'
 const validId = id => typeof id === 'string' && /^[a-f\d]{24}$/i.test(id)
 export const isGame = work => ['GAME','VN','AVN'].includes(work?.kind)
-export const pagePath = work => (isGame(work) ? '/games/' : '/works/') + (work.mergedInto || work.id)
+export const pagePath = work => mediaPathForId(work.kind, work.mergedInto || work.id)
 const description = work => isGame(work) ? work.description ?? '' :
   work.snapshot?.description ?? work.publication?.editionDetails?.description ?? ''
 

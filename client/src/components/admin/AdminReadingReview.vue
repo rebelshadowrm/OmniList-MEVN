@@ -26,7 +26,7 @@
       <p v-if="selected.aliases.length">Aliases · {{ selected.aliases.join(', ') }}</p>
       <p>Completed searches · {{ selected.providers.join(', ') }}</p>
       <p v-if="selected.canonicalId">
-        <RouterLink :to="'/reading/' + selected.canonicalId">Open the linked catalog work</RouterLink>
+        <RouterLink :to="'/manga/' + selected.canonicalId">Open the linked catalog work</RouterLink>
       </p>
       <template v-if="selected.state === 'pending'">
         <button type="button" :disabled="busy" @click="decide('review')">Mark reviewed</button>

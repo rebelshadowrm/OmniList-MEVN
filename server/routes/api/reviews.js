@@ -18,10 +18,11 @@ function normalizeSource(source) {
 function mediaThreadQuery(mediaType, subjectId) {
     const normalizedType = normalizeMediaType(mediaType)
     const normalizedExternalId = normalizeExternalId(subjectId)
-    const numericSubjectId = Number(subjectId)
+    const nativeId = /^[a-f0-9]{24}$/i.test(normalizedExternalId)
+    const numericSubjectId = nativeId ? NaN : Number(subjectId)
     const entityRef = entityRefFromPayload({
         mediaType: normalizedType,
-        source: defaultSourceForMediaType(normalizedType),
+        source: nativeId ? 'OMNILIST' : defaultSourceForMediaType(normalizedType),
         externalId: normalizedExternalId,
     })
     const legacyConditions = Number.isFinite(numericSubjectId)

@@ -341,6 +341,13 @@ async function resolveGamePayload(payload,{write = false} = {}) {
     const provider = String(payload.source ?? payload.entityRef?.provider ?? '').toUpperCase()
     if (!['GAME', 'VN', 'AVN'].includes(domain) && provider !== 'OMNILIST') return null
     const id = payload.catalogEntityId ?? payload.entityRef?.externalId ?? payload.externalId ?? payload.sourceId ?? payload.subjectId ?? payload.mediaId ?? payload.id
+    // A public OmniList ID also identifies non-game titles in favorites and threads.
+    if (provider === 'OMNILIST' && !payload.catalogEntityId &&
+        ['ANIME','MANGA','MOVIE','TV','BOOK'].includes(domain) && /^[a-f0-9]{24}$/i.test(id)) {
+        const kinds = domain === 'MANGA' ? require('../utils/readingTitle').comics : [domain]
+        if (await Entity.exists({_id:id,kind:{$in:kinds},provisionalOwner:null,mergedInto:null})) return null
+        throw new GameError('Title not found',404,'not_found')
+    }
     const resolve = write ? requireCurrentGame : requireGame
     if (provider === 'OMNILIST' || payload.catalogEntityId) return resolve(id)
     const identity = sourceIdentity(provider, String(id ?? ''))

@@ -123,7 +123,7 @@ async function browserReadingPage(owner, after, account=false) {
             status:item.status,resumeChapter:item.companion?.resumeChapter??null,selectedSourceKey:item.companion?.resumeSourceKey??null,
             identified,sources,...(anilistId && {anilistId}),
             ...(account && {...readingFacts(item,work,archive.length===1?archive[0].detail:null,sources,starred),
-                path:anilistId ? '/manga/'+anilistId : work && !work.provisionalOwner ? '/works/'+mediaId : '/library#tracking-'+trackingId})})
+                path:anilistId ? '/manga/'+anilistId : work && !work.provisionalOwner ? '/manga/'+mediaId : '/library#tracking-'+trackingId})})
     }
     return {ownerId:String(owner),rows,next:items.length>pageSize?String(page.at(-1)._id):null,...(account&&{accountList:true})}
 }
@@ -216,7 +216,7 @@ async function browserDecisions(owner, after) {
         const {mediaId,choices,reason,candidateCount,evidenceRevision,choicesComplete} = outcome
         const choicesWithPages=choices.map(choice=>{
             const identity=connectorChoices.find(item=>item.choiceId===choice.choiceId)?.identity
-            const pageUrl=choice.mediaId?'/works/'+choice.mediaId:identity?.publication?.references?.[0]?.url
+            const pageUrl=choice.mediaId?'/manga/'+choice.mediaId:identity?.publication?.references?.[0]?.url
             const existing=tracked.filter(item=>String(workId(item))===choice.mediaId && String(item._id)!==trackingId)
             return {...choice,...(pageUrl&&{pageUrl}),...(existing.length===1 && {existingTrackingId:String(existing[0]._id)})}
         })

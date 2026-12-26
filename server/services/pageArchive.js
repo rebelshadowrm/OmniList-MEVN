@@ -89,10 +89,18 @@ function project(base,page) {
     return result
 }
 
-async function queue(ref,mediaId) {
+async function queueWork(work,session) {
+    if (work.provisional) return
+    for (const reference of work.externalRefs) {
+        const ref = require('../utils/entityRef').catalogRef(reference)
+        await queue(ref,work.id,session)
+    }
+}
+
+async function queue(ref,mediaId,session) {
     if (!connectors[ref.provider] && !readingPage.supported(ref.provider)) return
     await Page.updateOne({_id:ref.key},{$setOnInsert:{mediaId,domain:ref.domain,reference:ref,
-        attempts:0,nextAttempt:new Date(),revision:0}},{upsert:true})
+        attempts:0,nextAttempt:new Date(),revision:0}},{upsert:true,session})
 }
 
 async function persist(ref,mediaId,{detail,refresh=false,artOnly=false,base}={}) {
@@ -133,7 +141,6 @@ function repair(ref,mediaId,options={}) {
 
 async function onSave(ref,mediaId,base) {
     if (!connectors[ref.provider]) return
-    await queue(ref,mediaId)
     const warmed = recent.get(ref.key)
     if (warmed?.expires>Date.now()) await repair(ref,mediaId,{detail:warmed.detail,base})
 }
@@ -177,4 +184,4 @@ function startRepair() {
     timer.unref()
     return ()=>{clearInterval(timer);return active}
 }
-module.exports={lookup,project,queue,repair,onSave,repairNext,startRepair,mergeGood}
+module.exports={lookup,project,queue,queueWork,repair,onSave,repairNext,startRepair,mergeGood}

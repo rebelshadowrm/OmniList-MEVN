@@ -473,13 +473,16 @@ export default {
       this.errorMessage = ''
 
       try {
-        return await CatalogService.search(this.media.catalogPath, {
-          search,
-          genre: genres,
-          exclude: excludedGenres,
-          sort,
-          year,
-        })
+        const params = {search, genre:genres, exclude:excludedGenres, sort, year}
+        const domain = this.media.catalogPath
+        // Trending and new releases include titles nobody has saved yet.
+        if (!search) {
+          try {
+            const latest = await CatalogService.search(domain, {...params, discovery:1})
+            if (latest.length) return latest
+          } catch { /* The shared catalog remains available during connector outages. */ }
+        }
+        return await CatalogService.search(domain, params)
       } catch(err) {
         console.log(err.message)
         this.errorMessage = err.message
