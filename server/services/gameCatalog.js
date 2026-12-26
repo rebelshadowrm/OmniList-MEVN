@@ -229,6 +229,12 @@ function pageCover(game, sources) {
         const record = verified.find(row=>row.source===source && own.test(row.metadata.image))
         if (record) return {source,path:record.metadata.image}
     }
+    // The artwork on an explicitly archived, removed thread is still usable.
+    // It supplies no evidence of a current release or a successful lookup.
+    const archive=sources.find(row=>row.source==='F95' && row.metadata?.historical===true &&
+        String(row.entityId)===String(game._id) && row.metadata.threadId===row.externalId &&
+        row.metadata.threadUrl===row.url && own.test(row.metadata.image))
+    if (archive) return {source:'F95',path:archive.metadata.image}
     if (!verified.length && own.test(game.packageCover)) {
         return {source:'package',path:game.packageCover}
     }

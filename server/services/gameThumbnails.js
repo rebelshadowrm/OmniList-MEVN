@@ -77,7 +77,7 @@ async function read(ownerId,body) {
             .select('catalogEntityId +mediaIdentityId +companion').lean(),
         Entity.find({...active,_id:{$in:ids}}).select('kind workState +packageCover +workIntakeKey +vndbLookup').lean(),
         Source.find({entityId:{$in:ids}}).select('entityId source externalId url lastSuccessAt metadata.title '+
-            'metadata.threadId metadata.threadUrl metadata.image +artworkRetryAt').lean(),
+            'metadata.threadId metadata.threadUrl metadata.image metadata.historical +artworkRetryAt').lean(),
     ])
     const worklist=[],repairs=[]
     for (const [index,request] of input.entries()) {
