@@ -1,4 +1,5 @@
 const message = document.querySelector('#message');
+document.querySelector('#libraryName').textContent=chrome.runtime.getManifest().name;
 document.querySelector('#side').onclick = async () => {
   try {
     await chrome.sidePanel.open({windowId: (await chrome.windows.getCurrent()).id});

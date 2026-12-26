@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {createServer} from 'node:http';
-import {cp, mkdtemp, mkdir, readFile, readdir, writeFile} from 'node:fs/promises';
+import {cp, mkdtemp, mkdir, readFile, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {connectTarget} from './devtools.mjs';
+import {interceptExport,prepareDownloadDirectory,setDownloadPolicy} from './vivaldi-downloads.mjs';
 
+const graphical = process.argv.includes('--graphical');
 const executable = process.env.VIVALDI_EXE || path.join(process.env.LOCALAPPDATA, 'Vivaldi/Application/vivaldi.exe');
 const work = await mkdtemp(path.join(tmpdir(), 'omnilist-acceptance-'));
 const unpacked = path.join(work, 'unpacked');
 const profile = path.join(work, 'profile');
+await prepareDownloadDirectory(profile);
 const output = path.resolve('artifacts');
 await mkdir(output, {recursive:true});
 await cp('extension', unpacked, {recursive:true});
@@ -19,7 +22,7 @@ const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
 const fixtureManifest = {...manifest, version:'0.0.9', host_permissions:['*://127.0.0.1/*']};
 await writeFile(manifestPath, JSON.stringify(fixtureManifest));
 
-const checks = {};
+const checks = {graphical};
 const server = createServer((request, response) => {
   const name = request.url.split('/').at(-2) || 'Reader';
   response.writeHead(200, {'content-type':'text/html; charset=utf-8'});
@@ -50,6 +53,7 @@ async function targets() {
 
 async function start() {
   child = spawn(executable, [
+    graphical ? '--start-minimized' : '--headless=new',
     '--user-data-dir=' + profile, '--remote-debugging-port=0', '--load-extension=' + unpacked,
     '--no-first-run', '--disable-background-networking', '--disable-component-update',
     '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--debug-packed-apps',
@@ -63,6 +67,8 @@ async function start() {
   }, 'isolated Vivaldi DevTools');
   endpoint = port.url;
   protocol = await connectTarget(port.info.webSocketDebuggerUrl);
+  await setDownloadPolicy(protocol,{graphical});
+  checks.downloadPolicy = 'deny';
   checks.browser = await protocol.send('Browser.getVersion');
   if (!extensionId) {
     const worker = await until(async () => (await targets()).find(t => t.type === 'service_worker' && t.url.endsWith('/worker.js')), 'unpacked extension worker');
@@ -194,7 +200,8 @@ try {
   checks.offlineStartup = true;
 
   await click(panel, '[data-view=settings]');
-  await fill(panel, '#ruleHost', '127.0.0.1');
+  await fill(panel, '#ruleHost', origin);
+  await evaluate(panel, () => { document.querySelector('#advancedTrack').checked = true; });
   await fill(panel, '#ruleSource', 'Local Reader');
   await fill(panel, '#rulePath', '^/read/([^/]+)/([^/]+)$');
   await fill(panel, '#ruleEnd', '#chapter-end');
@@ -242,27 +249,20 @@ try {
   const nativeGroup = inspected.groups.find(group => group.title === 'Current');
   assert.deepEqual([nativeGroup.color, nativeGroup.windowId, typeof nativeGroup.collapsed], ['cyan',tabData.windowId,'boolean']);
   assert.equal(inspected.tabs.filter(tab => tab.groupId === nativeGroup.id).length, 2);
-  await protocol.send('Browser.setDownloadBehavior', {behavior:'allow', downloadPath:work, eventsEnabled:true});
   await click(panel, '[data-view=imports]');
+  await interceptExport(panel);
   await click(panel, '#capture');
-  const archivePath = await until(async () => {
-    const file = (await readdir(work)).find(name => name.startsWith('omnilist-session-') && name.endsWith('.json'));
-    if (file) return path.join(work, file);
-    return evaluate(panel, async () => {
-      const items = await chrome.downloads.search({});
-      return items.find(item => item.state === 'complete' && item.exists && item.byExtensionId === chrome.runtime.id)?.filename;
-    });
-  }, 'independent session JSON').catch(async error => {
-    const downloads = await evaluate(panel, () => chrome.downloads.search({}));
-    throw new Error(error.message + ': ' + await panel.evaluate("document.querySelector('#status').textContent") + ' ' + JSON.stringify(downloads));
-  });
-  const archive = JSON.parse(await readFile(archivePath, 'utf8'));
+  const exported = await until(() => panel.evaluate('window.fixtureExport'),'Session export payload');
+  assert.match(exported.filename,/^omnilist-session-.+\.json$/);
+  const archivePath = path.join(work,'fixture-session.json');
+  await writeFile(archivePath,exported.text);
+  const archive = JSON.parse(exported.text);
   assert.equal(archive.tabs.filter(t => t.url === chapter('paper-moon', '11')).length, 2);
   assert.ok(archive.tabs.some(t => t.tabId === discard.id && t.discarded));
   const {root} = await panel.send('DOM.getDocument');
   const {nodeId} = await panel.send('DOM.querySelector', {nodeId:root.nodeId, selector:'#archiveFile'});
   await panel.send('DOM.setFileInputFiles', {nodeId, files:[archivePath]});
-  await until(() => panel.evaluate("!document.querySelector('#review').hidden && document.querySelector('#reviewSummary').textContent.includes('candidates')"), 'verified download and rendered review');
+  await until(() => panel.evaluate("!document.querySelector('#review').hidden && document.querySelector('#reviewSummary').textContent.includes('candidates')"), 'verified export and rendered review');
   await snapshot(panel, 'vivaldi-import.png');
   await click(panel, '#apply');
   await until(async () => (await entries(panel)).length === 4, 'persistent ingestion');

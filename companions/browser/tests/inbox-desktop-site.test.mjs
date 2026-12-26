@@ -1,0 +1,161 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {createRequire} from 'node:module';
+import {createServer} from 'node:http';
+import {once} from 'node:events';
+import {mkdtemp} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {pilotBrowser} from './pilot-vivaldi.mjs';
+
+const website=process.env.OMNILIST_WEBSITE_SOURCE;
+const desktop=process.env.OMNILIST_DESKTOP_SOURCE;
+const binary=process.env.OMNILIST_DESKTOP_PILOT;
+const api='/api/companion/v1';
+const urls=['https://f95zone.to/threads/planned.99101/','https://f95zone.to/threads/new-slug-v0.2.99101/',
+  'https://f95zone.to/threads/local.99102/','https://f95zone.to/threads/fresh.99103/',
+  'https://f95zone.to/threads/unresolved.99104/','https://f95zone.to/threads/local.99102/page-3#post-77'];
+test('Vivaldi, native Desktop and Website share verified F95 entries and retain an exact recovery copy across restarts',
+  {skip:!website||!desktop||!binary||!process.env.VIVALDI_EXE,timeout:180000},async t=>{
+  const fromSite=createRequire(join(website,'package.json'));
+  const {withDesktopSite,withLinkedDesktop}=fromSite(join(desktop,'tools','desktop_inventory_site.cjs'));
+  const {rememberGameEvidence}=fromSite('./server/services/gameCatalog');
+  const {normalizeThread}=fromSite('./server/providers/f95');
+  const names={'99101':'The Glass Harbor','99102':'Last Train to Juniper','99103':'Cedar Valley Stories','99104':'The Distant Signal'};
+  const raw=id=>({name:names[id],version:'2.0',description:'A complete archived page for '+id,status:1});
+  const lookups=[];
+  const provider=createServer((req,res)=>{
+    res.setHeader('Content-Type','application/json');
+    const path=new URL(req.url,'http://127.0.0.1');
+    const id=path.searchParams.get('ids')??path.pathname.split('/').at(-1);
+    if (!['99102','99103'].includes(id)) {res.statusCode=404;res.end('{}');return;}
+    if (path.pathname==='/fast') return res.end(JSON.stringify({[id]:1700000000}));
+    lookups.push(id);
+    res.end(JSON.stringify(raw(id)));
+  }).listen(0,'127.0.0.1');
+  t.after(()=>provider.close());
+  await once(provider,'listening');
+  const indexer='http://127.0.0.1:'+provider.address().port;
+  await withDesktopSite(website,async site=>{
+    const {send}=site;
+    const other=await site.account('other-disposable');
+    await withLinkedDesktop(site,binary,async ({origin,owner,browser,install,read,sync,call,restartDesktop})=>{
+      const installed=await install('99102','0.9');
+      await sync();
+      assert.equal((await read()).complete,true);
+      const token=browser.access_token;
+      const save=externalId=>send(api+'/imports',token,{savedWorkRevision:1,existing:'skip',rows:[{baseRevision:0,
+        media:{kind:'GAME',title:'Fixture',allowPublicPlaceholder:true,externalRefs:[{provider:'F95',domain:'GAME',externalId}]},
+        patch:{status:'planning',visibility:'private'}}]});
+      assert.equal((await save('99104')).results[0].outcome.state,'tentative');
+      await site.restart(undefined,false,indexer);
+      await rememberGameEvidence('F95',[{externalId:'99101',...normalizeThread(raw('99101'),'99101','fixture')}]);
+      const planned=(await save('99101')).results[0].outcome.saved;
+      assert.equal(planned.tracking.progress,null);
+      const directory=await mkdtemp(join(tmpdir(),'omnilist-inbox-'));
+      const pages=new Map(urls.map(url=>[url.split('#')[0],'<title>'+names[url.match(/9910[1-4]/)[0]]+'</title>']));
+      const driver=await pilotBrowser({directory,origin,pages,automatic:false,gate:()=>{}});
+      const {click,until,text,tabs,ev}=driver;
+      const visible=selector=>until(()=>ev(s=>Boolean(document.querySelector(s)?.getClientRects().length),selector),selector);
+      const has=(selector,re,ms)=>until(async()=>re.test(await text(selector)),String(re),ms);
+      const launch=()=>driver.launch('first',false,{owner,browser:token});
+      const statuses=async()=>send(api+'/game-cleanup-evidence',token,{threads:['99101','99102','99103','99104']});
+      try {
+        await launch();
+        const ids=await driver.createTabs(urls);
+        const remaining=async()=>(await tabs()).filter(t=>ids.includes(t.id)).map(t=>t.id);
+        await click('nav [data-view=gameInbox]');
+        await has('#inboxBody',/6 tabs · 4 unique games/);
+        await has('[data-thread="99104"]',/Needs review/);
+        await has('#inboxBody',/one F95 thread ID/);
+        await has('#inboxBody',/Extra copies of the same open thread/);
+        await has('#inboxBody',/Desktop · 1 matching ID/);
+        assert.equal(await ev(()=>document.querySelectorAll('#inboxGames input').length),0);
+        assert.equal(await ev(()=>document.querySelector('#inboxPreview').disabled),true);
+        await click('[data-breakdown=preserved]');
+        assert.deepEqual(await ev(()=>[...document.querySelectorAll('#inboxGames article')].map(el=>el.dataset.thread)),['99102']);
+        await has('#inboxGames',/Protected · Link to a specific page or post/);
+        await ev(()=>{const select=document.querySelector('#inboxFilter');select.value='all';select.dispatchEvent(new Event('change'));});
+        assert.equal((await remaining()).length,6);
+        assert.deepEqual(lookups,[]);
+        await click('#inboxBody input[value=duplicates]');
+        assert.equal(await text('#inboxPreview'),'Preview 1 tab');
+        assert.deepEqual(await ev(()=>[...document.querySelectorAll('#inboxGames input:checked')].map(el=>el.closest('article').dataset.thread)),['99101']);
+        await click('#inboxClear');
+        assert.equal(await ev(()=>document.querySelector('#inboxPreview').disabled),true);
+        await click('#inboxSelectAll');
+        for (const mode of ['installed','tracked','planning']) await click('#inboxBody input[value='+mode+']');
+        assert.equal(await text('#inboxPreview'),'Preview 4 tabs');
+        await click('[data-thread="99101"] input');
+        assert.equal(await text('#inboxPreview'),'Preview 2 tabs');
+        await click('[data-thread="99101"] input');
+        assert.equal(await ev(()=>document.querySelectorAll('#inboxGames input:checked').length),3);
+        await driver.screenshot('f95-tabs.png',{height:1070});
+        await click('#inboxPreview');
+        await visible('#inboxApply');
+        assert.equal((await remaining()).length,6);
+        assert.match(await text('#inboxBody'),/2 games to save/);
+        await click('#inboxApply');
+        await has('#inboxClose',/^Close 4 selected tabs$/,55000);
+        await click('#inboxCloseSelection');
+        assert.equal(await ev(()=>document.querySelector('#inboxClose').disabled),true);
+        assert.equal(await ev(()=>document.querySelectorAll('input[data-close]:checked').length),0);
+        await click('#inboxBody input[data-close]');
+        assert.equal(await text('#inboxClose'),'Close 1 selected tab');
+        await click('#inboxCloseSelection');
+        await click('#inboxCloseSelection');
+        assert.equal(await text('#inboxClose'),'Close 4 selected tabs');
+        await driver.screenshot('f95-verified.png',{height:1190});
+        assert.equal((await remaining()).length,6);
+        assert.deepEqual(lookups.sort(),['99102','99103']);
+        const evidence=await statuses();
+        assert.deepEqual(evidence.rows.map(row=>row.state),['tracked','tracked','tracked','unverified']);
+        assert.ok(evidence.rows.slice(0,3).every(row=>row.pageReady));
+        assert.deepEqual(evidence.rows.slice(0,3).map(row=>row.visibility),['private','public','public']);
+        assert.equal(evidence.rows[0].trackingId,planned.trackingId);
+        assert.equal(evidence.rows[2].status,'planning');
+        await click('#inboxClose');
+        await has('#inboxMessage',/^4 tabs closed/);
+        assert.deepEqual((await remaining()).sort(),ids.slice(4).sort());
+        await sync();
+        const checkNative=async()=>{
+          const library=(await call('library')).media;
+          const plan=library.filter(row=>row.accountEntity===evidence.rows[2].mediaId);
+          assert.equal(plan.length,1);
+          assert.equal(plan[0].accountStatus,'planning');
+          assert.equal(plan[0].installState,'uninstalled');
+          const record=library.find(row=>row.id===installed);
+          assert.equal(record.accountEntity,evidence.rows[1].mediaId);
+          assert.equal(record.accountInstalledVersion,'1.5');
+          assert.equal(record.accountPlayedVersion,'0.9');
+          assert.equal(evidence.rows[1].version,'2.0');
+        };
+        await checkNative();
+        await driver.stop();
+        await site.restart(undefined,false,indexer);
+        await restartDesktop();
+        await sync();
+        await checkNative();
+        assert.deepEqual((await statuses()).rows,evidence.rows);
+        assert.deepEqual((await send(api+'/desktop-inventory',other.browser)).records,[]);
+        assert.equal((await send(api+'/sync',other.browser)).changes.length,0);
+        assert.equal((await send(api+'/sync',token)).changes.filter(row=>!row.deleted&&row.type==='tracking').length,4);
+        await launch();
+        await click('nav [data-view=settings]');
+        await click('#settingsAdvanced > summary');
+        await click('#settings [data-view=archivesView]');
+        await has('#archives',/F95 Tabs recovery verified/);
+        await driver.press('#archives','Restore in new windows');
+        await visible('#confirmRestore');
+        await click('#confirmRestore');
+        await has('#status',/4 tabs opened/);
+        await until(async()=>(await tabs()).filter(t=>urls.slice(0,4).includes(t.url)).length===4,'four exact restored tabs');
+        assert.deepEqual((await tabs()).filter(t=>urls.slice(0,4).includes(t.url)).map(t=>t.url).sort(),urls.slice(0,4).sort());
+        assert.deepEqual((await statuses()).rows,evidence.rows);
+      } catch (error) {
+        const state=await ev(()=>['inboxMessage','inboxBody','status'].map(id=>document.getElementById(id)?.textContent?.slice(0,800))).catch(()=>[]);
+        throw Error(error.message+' '+JSON.stringify(state),{cause:error});
+      } finally { await driver.finish(); }
+    });
+  });
+});

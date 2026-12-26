@@ -4,8 +4,28 @@ const base = '/api/companion/link';
 const client_id = 'omnilist-browser';
 const scope = 'companion.catalog companion.tracking';
 const validSecret = value => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
+const userCode = /^[BCDFGHJKLMNPQRSTVWXYZ23456789]{5}-[BCDFGHJKLMNPQRSTVWXYZ23456789]{5}$/;
 const terminal = new Set(['access_denied','expired_token','invalid_grant']);
 export const websitePermissionPattern = origin => accountOrigin(origin) + '/*';
+
+export async function supportsLinkHandoff(origin,fetcher = fetch) {
+  try {
+    const response = await fetcher(accountOrigin(origin)+'/api/companion/v1/capabilities',{
+      credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(3500),
+    });
+    if (!response.ok) return false;
+    const claims = await response.json();
+    return claims?.available === true && claims?.deviceLink === true && claims?.linkHandoff === true;
+  } catch { return false; }
+}
+
+export function linkPage(pending,origin) {
+  const base = accountOrigin(origin)+'/link';
+  if (pending?.verificationUri !== base || !userCode.test(pending.userCode)) {
+    throw new Error('The website returned invalid sign-in details.');
+  }
+  return pending.handoff === true ? base+'#omnilist-code='+pending.userCode : base;
+}
 
 async function request(origin, path, body, token, fetcher) {
   const response = await fetcher(origin + base + path, {
@@ -29,7 +49,7 @@ async function request(origin, path, body, token, fetcher) {
 export async function startDevice(origin, fetcher = fetch, clock = Date.now) {
   origin = accountOrigin(origin);
   const body = await request(origin,'/device',{client_id},null,fetcher);
-  if (!validSecret(body?.device_code) || !/^[A-Z2-9]{5}-[A-Z2-9]{5}$/.test(body?.user_code ?? '') ||
+  if (!validSecret(body?.device_code) || !userCode.test(body?.user_code ?? '') ||
       body.verification_uri !== origin + '/link' || !Number.isInteger(body.expires_in) ||
       body.expires_in < 1 || body.expires_in > 600 || !Number.isInteger(body.interval) || body.interval < 1 ||
       body.interval > body.expires_in) throw new Error('The website returned invalid sign-in details.');

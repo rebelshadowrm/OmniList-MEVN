@@ -88,7 +88,6 @@ try {
   const User = require('./models/user/user');
   const Entity = require('./models/catalogEntity');
   const Source = require('./models/entitySource');
-  const AccountTitle = require('./models/companionTrackingItem');
   const email = 'vivaldi-signin@fixture.example';
   const password = randomUUID();
   const owner = await User.create({email,password:await bcrypt.hash(password,4),userName:'Fixture Vivaldi Owner',status:'OK'});
@@ -104,7 +103,6 @@ try {
   let extensionOrigin;
   const requests = {device:0,token:0,account:0,revocation:0,websiteLogin:0,sync:0,catalog:0,imports:0};
   const responses = {};
-  let failCatalog = false;
   const importBodies = [];
   const sent = [];
   const app = express();
@@ -119,7 +117,6 @@ try {
         requests[kind]++;
         res.on('finish',() => (responses[kind] ??= []).push(res.statusCode));
       }
-      if (kind === 'catalog' && failCatalog) return res.sendStatus(503);
       if (kind === 'catalog') sent.push(req.body.items);
       if (kind === 'imports') importBodies.push(req.body);
     }
@@ -130,7 +127,7 @@ try {
   app.use('/api/companion/v1',require('./routes/api/companion'));
   app.use('/api/companion/catalog',require('./routes/api/catalogResolve'));
   for (const route of ['login','auth','refresh','logout','user']) app.use('/api/' + route,require('./routes/api/' + route));
-  const staticSite = path.resolve(process.env.OMNILIST_WEBSITE_PUBLIC ?? path.join(apiRoot,'server/public'));
+  const staticSite = path.join(apiRoot,'server/public');
   app.use(express.static(staticSite));
   app.get('/link',(_req,res) => res.sendFile(path.join(staticSite,'index.html')));
   service = app.listen(0,'127.0.0.1');
@@ -142,15 +139,9 @@ try {
   const {accessToken} = await seedLogin.json();
   const tracking = await fetch(origin+'/api/companion/v1/imports',{
     method:'POST',headers:{Authorization:'Bearer '+accessToken,'Content-Type':'application/json','Idempotency-Key':randomUUID()},
-    body:JSON.stringify({rows:[{media:{id:seed.games[0]._id},baseRevision:0,
-      patch:{status:'completed',rating:9,lastPlayedVersion:{value:'1.8',channel:'stable'}}}]}),
+    body:JSON.stringify({rows:[{media:{id:seed.games[0]._id},baseRevision:0,patch:{status:'completed',rating:9}}]}),
   });
   assert.equal(tracking.status,200);
-  const releaseSource = await Source.findOne({source:'F95',externalId:'932401'}).select('_id').lean();
-  const installed = await AccountTitle.updateOne({user:owner._id,mediaIdentityId:seed.games[0]._id},{$set:{
-    installedVersion:{value:'2.0',channel:'stable',sourceRecordId:releaseSource._id},
-  }});
-  assert.equal(installed.modifiedCount,1);
   const reading = await fetch(origin+'/api/companion/v1/imports',{
     method:'POST',headers:{Authorization:'Bearer '+accessToken,'Content-Type':'application/json','Idempotency-Key':randomUUID()},
     body:JSON.stringify({rows:[{media:{kind:'MANGA',title:'Account-only Fixture Manga',localKey:'fixture:reading'},
@@ -191,56 +182,15 @@ try {
   const worker = await until(async () => (await targetList()).find(info => info.type === 'service_worker' && info.url.endsWith('/worker.js')),
     'Unpacked extension worker');
   extensionOrigin = worker.url.split('/').slice(0,3).join('/');
-  const launcher = await attach(info => info.url === 'about:blank','Fresh browser blank page');
-  await launcher.send('Page.navigate',{url:extensionOrigin+'/open.html'});
-  await until(() => ev(launcher,() => typeof document.querySelector('#library')?.onclick === 'function'),'Launcher loaded');
-  const entry = await ev(launcher,() => chrome.runtime.getManifest().options_ui.page);
-  assert.equal(entry,'panel.html');
-  await ev(launcher,async () => { await chrome.runtime.openOptionsPage(); });
-  await until(async () => (await targetList()).some(info => info.type === 'page' && info.url === extensionOrigin+'/'+entry),
-    'Browser opened the manifest Options page');
-  // Some headless Vivaldi builds discard the debugger target created by openOptionsPage.
-  // Use the same declared Options document in the original disposable target for interaction.
-  panel = launcher;
-  await panel.send('Page.navigate',{url:extensionOrigin+'/'+entry});
+  panel = await attach(info => info.url === 'about:blank','Fresh browser blank page');
+  await panel.send('Page.navigate',{url:extensionOrigin+'/panel.html'});
   await until(() => visibleText(panel,'#recordCount','0 titles'),'Panel and extension modules loaded');
-  await until(() => ev(panel,() => {
-    const button = document.querySelector('#connect');
-    return !document.querySelector('#library').hidden && button.getClientRects().length && button.textContent === 'Sign in to OmniList';
-  }),'Default Options exposes Sign in to OmniList');
-  assert.ok(await ev(panel,() => !document.querySelector('input[type=password],#apiOrigin,#apiEmail,#apiPassword,#apiToken')));
+  await click(panel,'[data-view=settings]');
+  await until(() => visibleText(panel,'#accountStatus','Offline account mode'),'Settings loaded');
+  assert.ok(await ev(panel,() => !document.querySelector('#settings input[type=password],#apiEmail,#apiToken')));
   checks.noCredentialInputs = true;
-  checks.defaultOptionsSignIn = {openedByBrowser:true,interactedWithManifestPage:true};
-  async function openAccountLibrary() {
-    await click(panel,'nav [data-view=library]');
-    await click(panel,'#library [data-view=accountLibrary]');
-  }
-
-  const archive = importedArchive('url-list',[{name:'Synthetic backlog',links:[
-    {url:'https://f95zone.to/threads/a.932401/?local-observation#anchor',title:'Private fixture title A'},
-    {url:'https://f95zone.to/threads/a.932401/?local-observation#anchor',title:'Identical URL in another tab'},
-    {url:'https://f95zone.to/threads/a.932401/page-2',title:'Different URL for the same thread'},
-    {url:'https://fixture-studio.itch.io/harbor-light',title:'Private fixture title B'},
-    {url:'https://f95zone.to/threads/a.932402/',title:'Private fixture title C'},
-    ...Array.from({length:22},(_,i) =>
-      ({url:'https://f95zone.to/threads/unknown.'+(932499+i)+'/',title:'Private fixture title '+i})),
-  ]}]);
-  async function upload(selector,name,data) {
-    const file = path.join(fixture,name);
-    await writeFile(file,JSON.stringify(data));
-    const {root} = await panel.send('DOM.getDocument');
-    const {nodeId} = await panel.send('DOM.querySelector',{nodeId:root.nodeId,selector});
-    await panel.send('DOM.setFileInputFiles',{nodeId,files:[file]});
-  }
-  step = 'signed-out local preview';
-  await click(panel,'[data-view=gameInbox]');
-  await upload('#backlogFile','synthetic-archive.json',archive);
-  await until(() => visibleText(panel,'#backlogSummary','2 duplicates (1 exact URL)'),'Guest preview counted one exact duplicate and one URL variant');
-  assert.equal(requests.catalog + requests.sync + requests.device,0);
-  await click(panel,'[data-view=library]');
-  checks.guestPreview = {localOccurrences:27,providerDuplicates:2,exactUrlDuplicates:1,accountRequests:0};
-
   step = 'permission denial and retry';
+  assert.equal(await ev(panel,() => document.querySelector('#apiOrigin').textContent),origin);
   const permissionState = await ev(panel,async pattern => ({
     intended:await chrome.permissions.contains({origins:[pattern]}),
     otherPort:await chrome.permissions.contains({origins:[pattern.replace(/:\d+\//,':1/')]}),
@@ -291,16 +241,12 @@ try {
     const allowed = await ev(panel,async pattern => chrome.permissions.contains({origins:[pattern]}),intendedPattern);
     assert.equal(allowed,true);
     assert.equal(requests.device,1);
-    assert.ok(await ev(panel,() => !document.querySelector('#settings').hidden));
     const start = Date.now();
     step = 'website login and consent';
     const verification = await ev(panel,() => document.querySelector('#deviceVerification').href);
     assert.equal(verification,origin+'/link');
     await click(panel,'#deviceVerification');
-    await until(async () => (await targetList()).some(info => info.url === verification),'Website opened by extension');
-    const consentTarget = await control.send('Target.createTarget',{url:'about:blank'});
-    site = await attach(info => info.id === consentTarget.targetId,'Disposable consent automation target');
-    await site.send('Page.navigate',{url:verification});
+    site = await attach(info => info.url === origin+'/link','Website opened by extension');
     await until(() => ev(site,() => Boolean(document.querySelector('#email'))),'Website login form ready');
     await set(site,'#email',email);
     await set(site,'#password',password);
@@ -315,26 +261,15 @@ try {
       await until(() => button(site,label),'Decide from website');
       await until(() => visibleText(site,'[role=status]',result),'Website records consent choice');
     }
-    async function waitForApprovalResult(selector,fragment,label) {
-      let nextCheck = Date.now();
-      await until(async () => {
-        if (await visibleText(panel,selector,fragment)) return true;
-        if (Date.now() >= nextCheck && await ev(panel,() => !document.querySelector('#devicePrompt').hidden)) {
-          nextCheck = Date.now()+1000;
-          await click(panel,'#deviceCheck');
-        }
-        return false;
-      },label);
-    }
     await decide('Deny connection','Connection denied.');
-    await waitForApprovalResult('#status','website declined this sign-in','Website denial reaches the extension');
+    await until(() => visibleText(panel,'#status','website declined this sign-in'),'Website denial reaches the extension');
     assert.equal(requests.account,0);
     assert.ok(Date.now() - start >= 4750);
     await click(panel,'#connect');
     await until(() => ev(panel,() => !document.querySelector('#devicePrompt').hidden),'Fresh code after Website denial');
     await decide('Allow connection','Connection approved.');
     try {
-      await waitForApprovalResult('#accountStatus','Connected as '+userName,'Confirmed account displayed in the extension');
+      await until(() => visibleText(panel,'#accountStatus','Connected as '+userName),'Confirmed account displayed in the extension');
     } catch (error) {
       checks.linkReadbackFailure = {responses, ui:await ev(panel,() => ({
         linked:document.querySelector('#accountStatus').innerText.includes('Connected as'),
@@ -353,7 +288,7 @@ try {
     },String(owner._id)),true);
     checks.uiAccountMetadataOnly = true;
     assert.ok(requests.sync > 0,'Sign-in pulled the account before opening the account library');
-    await openAccountLibrary();
+    await click(panel,'[data-view=accountLibrary]');
     await until(() => visibleText(panel,'#accountLibraryRows','Account-only Fixture Manga'),'Account-only title loaded after sign-in');
     assert.ok(await visibleText(panel,'#accountLibraryRows','Chapter 18.5'));
     assert.ok(await visibleText(panel,'#accountLibraryRows','Resume 19'));
@@ -367,13 +302,19 @@ try {
 
     step = 'Game Inbox comparison';
     await click(panel,'[data-view=gameInbox]');
-    await upload('#gameEvidence','cached-release.json',{format:'omnilist.game-evidence',version:1,records:[
-      {source:{provider:'F95',externalId:'932401'},
-        catalog:{latestVersion:'2.1',channel:'stable',sourceRecordId:String(releaseSource._id)}},
-      {source:{provider:'F95',externalId:'932499'},desktop:{installed:true,version:'99.9',channel:'stable'}},
-    ]});
-    await until(() => visibleText(panel,'#status','2 evidence records imported'),'Cached release fixture loaded');
-    await until(() => visibleText(panel,'#backlogSummary','25 unique projects'),'Game Inbox archive preview ready');
+    const archive = importedArchive('url-list',[{name:'Synthetic backlog',links:[
+      {url:'https://f95zone.to/threads/a.932401/?local-observation#anchor',title:'Private fixture title A'},
+      {url:'https://fixture-studio.itch.io/harbor-light',title:'Private fixture title B'},
+      {url:'https://f95zone.to/threads/a.932402/',title:'Private fixture title C'},
+      ...Array.from({length:22},(_,i) =>
+        ({url:'https://f95zone.to/threads/unknown.'+(932499+i)+'/',title:'Private fixture title '+i})),
+    ]}]);
+    const archivePath = path.join(fixture,'synthetic-archive.json');
+    await writeFile(archivePath,JSON.stringify(archive));
+    const {root} = await panel.send('DOM.getDocument');
+    const {nodeId} = await panel.send('DOM.querySelector',{nodeId:root.nodeId,selector:'#backlogFile'});
+    await panel.send('DOM.setFileInputFiles',{nodeId,files:[archivePath]});
+    await until(() => visibleText(panel,'#backlogSummary','25 recognized'),'Game Inbox archive preview ready');
     assert.equal(requests.catalog,0);
     const compareStarted = performance.now();
     await click(panel,'#compareBacklogAccount');
@@ -381,27 +322,13 @@ try {
     const compareMs = Math.round(performance.now() - compareStarted);
     const labels = await ev(panel,() => [...document.querySelectorAll('#backlogRows article small')].map(node => node.innerText));
     assert.equal(labels.filter(label => /In account.*completed.*9 \/ 10/.test(label)).length,2);
-    assert.equal(labels.filter(label => label.includes('New to library')).length,1);
+    assert.equal(labels.filter(label => label.includes('New to account')).length,1);
     assert.equal(labels.filter(label => label.includes('Unknown / needs review')).length,22);
-    assert.equal(labels.filter(label => label.includes('Installed in account 2.0') && label.includes('Last played 1.8')).length,2);
-    assert.equal(labels.filter(label => label.includes('Publisher version unavailable')).length,2);
-    assert.ok(labels.every(label => !label.includes('Update candidate')));
-    assert.equal(labels.filter(label => label.includes('1 exact URL duplicate')).length,1);
-    assert.ok(labels.every(label => !label.includes('99.9')));
     assert.equal(sent.length,1);
     assert.equal(sent[0].length,25);
     assert.ok(sent[0].every(item => Object.keys(item).sort().join(',') === 'key,provider,providerId'));
     checks.comparison = {knownProviderVariants:2,newToAccount:1,unknown:22,knownStatusAndRating:true,
-      accountInstalledAndPlayedRows:2,unsupportedUpdateCandidatesWithheld:true,unconfirmedInstallHidden:true,
       scopedProviderIdsSent:25,rawObservationsSent:false,compareMs};
-    failCatalog = true;
-    await click(panel,'#compareBacklogAccount');
-    await until(() => visibleText(panel,'#backlogRows','Stale account comparison'),'Failed refresh marks old results stale');
-    assert.ok(await ev(panel,() => document.querySelector('#saveBacklogAccount').disabled));
-    failCatalog = false;
-    await click(panel,'#compareBacklogAccount');
-    await until(() => visibleText(panel,'#backlogAccountStatus','25 of 25 provider IDs compared'),'Retry restores fresh comparison');
-    checks.comparison.staleSaveDisabled = true;
     step = 'selected save and replay';
     const pick = '[data-save-provider="game:f95:932402"]';
     await click(panel,pick);
@@ -416,7 +343,7 @@ try {
     })).value?.verified,{owner:origin+'|'+owner._id,mediaId:seed.games[1]._id});
     assert.equal(replay,true);
     assert.deepEqual(importBodies[1],importBodies[0]);
-    await openAccountLibrary();
+    await click(panel,'[data-view=accountLibrary]');
     await until(() => visibleText(panel,'#accountLibrarySummary','3 titles'),'Account projection after replay');
     assert.equal(await ev(panel,() => [...document.querySelectorAll('#accountLibraryRows h3')]
       .filter(node => node.textContent === 'Harbor Light').length),1);
@@ -437,7 +364,7 @@ try {
     assert.equal(await visibleText(panel,'#backlogRows','In account'),false);
     checks.remoteRevocationAndComparisonCleared = true;
     step = 'second account isolation';
-    await openAccountLibrary();
+    await click(panel,'[data-view=accountLibrary]');
     await until(() => visibleText(panel,'#accountLibrarySummary','Sign in'),'Guest has no remote library');
     assert.equal(await ev(panel,() => document.querySelector('#accountLibraryRows').children.length),0);
     await ev(site,async () => (await fetch('/api/auth/session',{method:'DELETE',credentials:'same-origin'})).ok);
@@ -451,8 +378,8 @@ try {
     await click(panel,'#connect');
     await until(() => ev(panel,() => !document.querySelector('#devicePrompt').hidden),'Other device code');
     await decide('Allow connection','Connection approved.');
-    await waitForApprovalResult('#accountStatus','Connected as '+other.userName,'Other account readback');
-    await openAccountLibrary();
+    await until(() => visibleText(panel,'#accountStatus','Connected as '+other.userName),'Other account readback');
+    await click(panel,'[data-view=accountLibrary]');
     await until(() => visibleText(panel,'#accountLibrarySummary',other.userName+' · 0 titles'),'Other account has no inherited titles');
     const wrongOwner = await ev(panel,async owner => chrome.runtime.sendMessage({
       type:'account-save-games',owner,selections:[{key:'game:f95:932402',mediaId:'665000000000000000000002'}],

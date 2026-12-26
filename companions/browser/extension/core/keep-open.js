@@ -2,7 +2,7 @@ import {f95Thread, providerHost} from './game-source.js';
 import {webUrl} from './archive.js';
 
 const labelKey = value => value.normalize('NFKC').toLowerCase().replace(/[^\p{Letter}\p{Number}]+/gu, ' ').trim();
-const builtInLabel = /(?:^| )latest games(?: |$)/;
+const builtInLabel = /(?:^| )latest (?:games|updates)(?: |$)/;
 
 export function normalizeProtection(value = {}) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Keep-open settings are invalid.');
@@ -36,7 +36,15 @@ export function protectionPolicy(value) {
 }
 
 export const groupKey = (windowId, groupId) => windowId + ':' + groupId;
-export const indexGroups = groups => new Map(groups.map(group => [groupKey(group.windowId, group.id), group]));
+export function indexGroups(groups) {
+  const index=new Map();
+  for (const group of groups) {
+    const key=groupKey(group.windowId,group.id);
+    // Ambiguous or duplicated stack labels cannot replace a protected name.
+    index.set(key,index.has(key)?null:group);
+  }
+  return index;
+}
 
 export function keepOpenReason(tab, groups, policy) {
   if (!policy) return 'Keep-open settings could not be verified.';

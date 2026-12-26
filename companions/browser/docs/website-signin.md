@@ -1,31 +1,28 @@
-# OmniList Browser Companion 1.0.1
+# Website sign-in and sync
 
-The release uses `https://omnilist-mevn.herokuapp.com` and the shared `companion-v1` API. The manifest grants that one required Website host. Reader and feed access still uses optional host permissions initiated by the relevant Settings action. The local consent fixture substitutes its exact loopback origin in a test copy. It can remove the pregrant to exercise the optional permission request.
+Select **Sign in to OmniList** in the Browser Companion. The Website opens its device consent flow. Use your existing Website session or sign in there, then select **Review connection** and **Allow connection**. For older compatible servers, the panel may show a short verification code.
 
-## Sign in and save
+Open **Account library** to view saved entries, ratings and progress. **Refresh from website** fetches account changes. To disconnect a device, use **Disconnect** in the Companion or revoke it from the Website account.
 
-1. Open the extension's **Options** or library tab and select **Sign in to OmniList** at the top. Open the Website link, sign in there, enter the code shown in the panel, and approve. The extension confirms the account and immediately pulls its library.
-2. Open **Account library** to search account titles and see Website status, rating, and progress. **Refresh from website** pulls incremental changes. Browser reading captures and private session archives remain available through **Library** and **Archives**.
-3. In **Game inbox**, preview a scoped window, stack, or archive. The signed-out preview counts repeated provider identities and identical URLs, and preserves the tab occurrences in the archive. **Compare with account** sends up to 25 stable provider IDs per click. **In account** means already tracked. **New to library** requires an exact canonical match and a complete account read. **Unknown / needs review** stays unavailable for saving.
-4. Select exact new rows and choose **Save selected to account**. The Website keeps existing entries and their fields. The panel rechecks the result against the Website library. Each replay skips already-tracked identities. Browser tab closing is disabled in this release.
-5. Choose **Disconnect** in Settings to revoke the scoped session. Sign in again on the Website to switch accounts. The account cache, imported game evidence, and pending writes are scoped to Website origin and account ID.
+## Reading
 
-**Installed in account** and **Last played** display version evidence recorded in the account. They describe the account record, which may come from a different PC. The Website release candidate does not send current publisher versions through Catalog Resolve. An **Update candidate** requires explicit cached catalog release evidence and a newer comparable version on the same channel. When the account identifies a specific catalog source record, the cached release must identify that same record.
+- **Scan & Sync this window** prepares eligible reading and game captures in the current browser window. To review a narrower selection, use **Review reading tabs** and **Scan & Sync selected tabs**.
+- Reading sync uses the saved-work batch API. The Browser persists an idempotency key before staging a batch, resumes pending work after interruptions, and verifies exact saved source observations through owner-scoped readback.
+- **Conflicts** shows edition choices from the Website. A saved resume position remains available while a lookup is deferred or an edition is in review.
+- **Resume** opens the saved chapter. **Next** uses a verified next link when available. Observing a new chapter updates the resume position independently of completed progress.
+- Enable **Let the Website search public titles in external catalogs when needed** to use available providers. Catalog matching and provider eligibility are Website responsibilities.
 
-Credentials use a dedicated extension-origin IndexedDB outside library backups. Reading content scripts run against the web page's storage origin. Credentials are revocable by the Website, with a 15-minute access token and a rotating refresh token bounded by the Website's 30-day device session. A browser restart resumes the scoped session where storage is available. If the session expires or is revoked, use **Sign in to OmniList** again.
+## Check a session before leaving tabs behind
 
-## Same-path unpacked update
+1. In Settings, select **View import summary** after Scan & Sync. Refresh the summary after a change. It shows occurrences in the local archive, exclusions, submitted reading rows, distinct sources, continuations, verified account observations and catalog results. One source may need several rows. Repeated tabs can point to one verified observation. **All tabs** keeps each occurrence visible.
+2. Open **Needs attention**. Choose an edition in Conflicts, or use **Choose position** and expand **Captured MangaK resume choices**. Opening a capture and selecting **Use as account resume** are separate actions. A chapterless item with no recorded progress may suggest Plan to Read. Inactivity never changes the status.
+3. A deferred catalog search may already have a verified account save. Keep tabs with no verified readback or missing positions. **Retry failed reader requests** becomes available for eligible failures once the job finishes and the reader cooldown expires. Refresh to check the retry time. A retry uses the original capture. Never resubmit a whole session to resolve one edition.
+4. From an empty profile, sign in and go to **Library** then **Account library**. Select **Show reading recovery**, then **Load saved positions** and **More saved positions** for the remaining pages. Verify the exact links before relying on them. The Website can store a normalized reader destination while the original legacy address stays in your local archive.
 
-Wait for the Website companion release to be ready. Tell the operator which build to load and keep the previous files until the check is complete.
+The summary reflects the latest checked evidence. Save the receipt before starting another import and protect it like the session archive. A receipt alone cannot restore tabs or authorize cleanup. Keep a separate verified archive for original addresses and window and stack recovery. Scan & Sync never closes tabs.
 
-1. In the running extension, use **Settings → Export library JSON** and save any standalone session archives needed for recovery. Verify that each download exists outside the installed extension folder.
-2. Extract the release archive into a separate folder. Verify the ZIP SHA-256. Save a separate copy of the current unpacked extension source so it can be restored if needed.
-3. Copy the contents of the release's `extension` folder into the **existing unpacked extension path**. Open `vivaldi://extensions` and use that extension card's **Reload**. Keep the path and the installed card. Check the same extension ID, version **1.0.1**, and the saved reading and archive counts. Recheck the reading settings and start Website linking.
-4. If the check fails, restore the previous file set to that same path and reload. The disposable acceptance test verifies rollback of the source files with the saved archive and reading database still present. Any device session created later can be revoked from the Website's `/link` page.
+## Website compatibility
 
-## Acceptance and rollout gate
+The unpacked manifest grants access to the production Website origin. The Browser checks companion capabilities before using revised workflows, including staged reading, reading progress updates, and game enrollment. Check the [Website repository](https://github.com/rebelshadowrm/OmniList-MEVN) for its current implementation and deployment configuration.
 
-- `npm run test:vivaldi-signin` uses the actual release UI with a disposable Website account and database. Set `OMNILIST_WEBSITE_STAGE` to the earlier Website fixture directory and `OMNILIST_WEBSITE_API_ROOT` to the shared release repository. Set `OMNILIST_WEBSITE_PUBLIC` to a fresh local Website build that includes the `/link` view. Set `NODE_PATH` to the fixture dependency directory if the Website release checkout has no installed dependencies.
-- `npm run test:unpacked-update` accepts `OMNILIST_BROWSER_BASELINE` pointing to the unpacked extension extracted from the staged Browser 1.0.0 commit `82bd69a`. It exercises 1.0.0 to 1.0.1 Reload and rollback with a disposable Vivaldi profile.
-- Native permission smoke test in a disposable graphical profile. Use the loopback build with optional access, click **Sign in to OmniList**, deny Vivaldi's prompt, and confirm no code appears. Retry, allow, and finish Website consent. The production build has the fixed required Website host, so the optional loopback prompt is a separate path.
-- Hosted canary requires production `GET /api/companion/v1/capabilities` to report `available:true` and `deviceLink:true`. The Website team owns release preparation. With separate authorization, rehearse a single exact game through Website consent, Account library, selected save, replay, and revoke. Allow about 30–60 minutes after the hosted API is enabled and a canary account is ready.
+Authentication uses a scoped device session. Session credentials stay outside library backups. The Browser sends selected reading URLs and observations to private account storage during sync. The raw tab archive and custom site rules stay local.

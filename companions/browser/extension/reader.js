@@ -57,13 +57,15 @@
     } else {
       end = bottom >= 250 && fraction >= 0.97;
     }
-    const completed = !completionSent && end && movement >= 180 && Date.now() - started >= 1500;
+    const completed = config.automaticCompletion !== false && !completionSent && end && movement >= 180 && Date.now() - started >= 1500;
     if (!completed && Date.now() - last < 1200) return;
     const observedAt = new Date().toISOString();
     last = Date.now();
     completionSent ||= completed;
+    const nextLinks = new Set([...document.querySelectorAll('link[rel~="next"][href], a[rel~="next"][href]')]
+      .map(link=>link.href).filter(Boolean));
     const response = await send({type: 'reading', url, title: text(config.titleSelector) || document.title, chapter, completed,
-      position: config.trackPosition ? fraction : null, observedAt});
+      nextUrl:nextLinks.size===1?[...nextLinks][0]:null,position: config.trackPosition ? fraction : null, observedAt});
     if (completed && !response?.ok) completionSent = false;
   }
   let previous = 0;

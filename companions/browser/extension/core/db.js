@@ -48,6 +48,7 @@ export async function transaction(names, mode, work) {
     return {
       get: key => result(store.get(key)),
       all: () => result(store.getAll()),
+      prefixed: prefix => result(store.getAll(IDBKeyRange.bound(prefix,prefix+'\uffff'))),
       byIdentity: key => result(store.index('identity').getAll(key)),
       put: value => result(store.put(value)),
       delete: key => result(store.delete(key)),

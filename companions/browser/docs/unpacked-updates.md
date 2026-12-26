@@ -1,15 +1,15 @@
 # Updating OmniList Browser Companion
 
-Use the existing Vivaldi extension card and keep its folder at `C:\OmniList-Browser Companion\extension`. This is the manual path for the current unpacked installation. Apply these steps when a trusted update is ready.
+Use the existing Vivaldi extension card and keep the current unpacked folder path. Apply these steps when a trusted update is ready.
 
 1. In OmniList, open **Settings → Export library JSON**. Confirm the download finished and keep it outside the extension directory. Under **Archives**, use **Save JSON** for any session archive you want to retain independently. Record the currently installed ID and version from the OmniList card at `vivaldi://extensions`.
 2. Copy the existing `extension` folder to a separate rollback location. Extract the update into a separate local staging folder. Check that `manifest.json` is at the root and the release version and permissions match what you expect.
-3. With the OmniList panel closed, copy the staged extension contents into the existing `C:\OmniList-Browser Companion\extension` directory. Use the existing folder as the destination and keep the same extension card. Wait until the copy completes. Apply any file removals explicitly listed by the release.
+3. With the OmniList panel closed, copy the staged extension contents into the directory Vivaldi already loads. Use the existing folder as the destination and keep the same extension card. Wait until the copy completes. Apply any file removals explicitly listed by the release.
 4. At `vivaldi://extensions`, enable **Developer mode**, then click **Reload** on the **OmniList Library** card. Reopen OmniList and confirm that the card shows the expected version and the same ID, and that the library, Archives and Settings still open. If account sync is in use, reconnect when prompted. Use a fresh capture before any later cleanup.
 
 For an update with the same database schema, the rollback is to copy the saved source files back into the same directory and click the same card’s **Reload** again. A future release that upgrades the database needs a release-specific recovery procedure. Retain the pre-update library export and standalone archive JSON for that case.
 
-The scratch test clicked the per-extension **Reload** button in Vivaldi’s Extensions manager. It compared the complete durable backup before and after, then captured the synthetic tabs again. Reload preserved the extension ID and persisted data, cleared the synthetic session credential, and rotated the capture session identifier. [Verification receipt](../artifacts/unpacked-update-results.json) · [Vivaldi Extensions help](https://help.vivaldi.com/desktop/appearance-customization/extensions/)
+The scratch test clicked the per-extension **Reload** button in Vivaldi’s Extensions manager. It compared the complete durable backup before and after, then captured the synthetic tabs again. Reload preserved the extension ID and persisted data, cleared the synthetic session credential, and rotated the capture session identifier. · [Vivaldi Extensions help](https://help.vivaldi.com/desktop/appearance-customization/extensions/)
 
 ## Future browser-managed updates
 

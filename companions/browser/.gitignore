@@ -2,3 +2,13 @@ node_modules/
 *.omnilist.json
 .test-profile/
 /artifacts/
+
+/docs/internal/
+/.workspace/
+/.local/
+*.private.json
+*.private.jsonl
+.env
+.env.*
+!.env.example
+__pycache__/

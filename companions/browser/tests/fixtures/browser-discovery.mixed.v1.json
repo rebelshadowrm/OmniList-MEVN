@@ -1,0 +1,55 @@
+{
+  "format": "omnilist.game-discovery",
+  "version": 1,
+  "exportedAt": "2026-12-16T19:10:51.161Z",
+  "records": [
+    {
+      "id": "92df9542-3df5-5c5a-8ba5-3e9d3a9bcaed",
+      "title": "Harbor Lights",
+      "aliases": [],
+      "sources": [
+        {
+          "provider": "F95",
+          "externalId": "932401"
+        }
+      ],
+      "discoveredAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "0f662497-ac56-5203-86aa-e38f6021436b",
+      "title": "Harbor Light",
+      "aliases": [],
+      "sources": [
+        {
+          "provider": "ITCHIO",
+          "externalId": "fixture-studio/harbor-light"
+        }
+      ],
+      "discoveredAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "f8230aa3-c566-58d9-8766-313708338cca",
+      "title": "Harbor Lights",
+      "aliases": [],
+      "sources": [
+        {
+          "provider": "F95",
+          "externalId": "932999"
+        }
+      ],
+      "discoveredAt": "2026-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "966e15d4-0bd0-5e5e-8007-f23d3b8b57ca",
+      "title": "Harbor Light",
+      "aliases": [],
+      "sources": [
+        {
+          "provider": "F95",
+          "externalId": "933000"
+        }
+      ],
+      "discoveredAt": "2026-01-01T00:00:00.000Z"
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>F95 searches · OmniList Browser</title>
+  <link rel="stylesheet" href="panel.css">
+  <link rel="stylesheet" href="f95-connect.css">
+</head>
+<body>
+  <main aria-labelledby="heading">
+    <section>
+      <header>OmniList Browser</header>
+      <h1 id="heading">Use this browser for F95 searches?</h1>
+      <p id="owner"></p>
+      <div id="details">
+        <p>Desktop can ask this browser to look up games it can’t identify. Search terms, game results and your F95 member number pass through OmniList. Your F95 sign-in stays in this browser.</p>
+        <p>You can stop searches in the extension’s Settings. No reading tabs or games are changed by connecting.</p>
+      </div>
+      <p id="notice" role="status">Checking the Desktop request…</p>
+      <div id="actions" class="buttons" hidden>
+        <a id="login" href="https://f95zone.to/login/" target="_blank" rel="noopener noreferrer" hidden>Open F95</a>
+        <button id="allow" class="primary">Use this browser</button>
+        <button id="decline">Use Desktop instead</button>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="f95-connect.js"></script>
+</body>
+</html>

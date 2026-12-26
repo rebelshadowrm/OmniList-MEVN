@@ -1,8 +1,11 @@
 import {all, get, transaction} from './db.js';
-import {now, webUrl} from './archive.js';
+import {aniListUrl, now, webUrl} from './archive.js';
+import {catalogOnly} from './reader-library.js';
 import {queueTracking} from './library.js';
 import {discoverySource, sourceKey} from './game-source.js';
 import {accountKey, visibleToAccount} from './account-scope.js';
+import {describeOfficialReader} from './adapters.js';
+import {serialCatalogMatches} from './reading-lookup.js';
 
 const API = '/api/companion/v1';
 export {accountKey} from './account-scope.js';
@@ -17,16 +20,17 @@ export function accountOrigin(value) {
   return url.origin;
 }
 
-async function request(connection, path, {method = 'GET', payload, key} = {}, fetcher = fetch) {
+async function request(connection, path, {method = 'GET', payload, key, timeout=10000} = {}, fetcher = fetch) {
   const response = await fetcher(connection.origin + path, {
-    method, credentials:'omit', redirect:'error', cache:'no-store', signal:AbortSignal.timeout(10000),
+    method, credentials:'omit', redirect:'error', cache:'no-store', signal:AbortSignal.timeout(timeout),
     headers: {...(connection.token ? {Authorization:'Bearer ' + connection.token} : {}),
       ...(payload ? {'Content-Type':'application/json'} : {}), ...(key ? {'Idempotency-Key':key} : {})},
     ...(payload ? {body:JSON.stringify(payload)} : {}),
   });
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    throw Object.assign(new Error(body.message || 'OmniList API returned HTTP ' + response.status + '.'), {status:response.status, ...body});
+    throw Object.assign(new Error(body?.message || 'OmniList API returned HTTP ' + response.status + '.'),
+      {...body,status:response.status,retryAfter:response.headers.get('Retry-After')??body?.retryAfter});
   }
   return response.status === 204 ? null : response.json();
 }
@@ -36,7 +40,11 @@ async function authenticatedRequest(connection, path, options, fetcher = fetch) 
     return await request(connection, path, options, fetcher);
   } catch (error) {
     if (![401,403].includes(error.status) || !connection.renew) throw error;
-    Object.assign(connection,await connection.renew());
+    const renewed=await connection.renew();
+    if (!renewed||renewed.origin!==connection.origin||renewed.userId!==connection.userId) {
+      throw Object.assign(new Error('The linked account changed. Sign in to the original account to resume.'),{status:401});
+    }
+    Object.assign(connection,renewed);
     return request(connection, path, options, fetcher);
   }
 }
@@ -49,6 +57,14 @@ function publicRefs(entry) {
   return (entry.identities ?? []).flatMap(value => {
     const catalog = /^catalog:([A-Z0-9_-]+):([A-Z]+):([^:]+)$/.exec(value);
     if (catalog) return [{provider:catalog[1], domain:catalog[2], externalId:catalog[3]}];
+    const webtoon = /^reading:webtoon:([1-9]\d{0,11})$/.exec(value);
+    if (webtoon && entry.references?.some(ref => describeOfficialReader(webUrl(ref.url))?.key === value)) {
+      return [{provider:'WEBTOON', domain:'WEBCOMIC', externalId:webtoon[1]}];
+    }
+    const viz = /^reading:viz:([a-z0-9]+(?:-[a-z0-9]+)*)$/.exec(value);
+    if (viz && entry.references?.some(ref => describeOfficialReader(webUrl(ref.url))?.key === value)) {
+      return [{provider:'VIZ', domain:'MANGA', externalId:viz[1]}];
+    }
     const game = /^game:f95:(\d+)$/.exec(value);
     return game ? [{provider:'F95', domain:'GAME', externalId:game[1]}] : [];
   }).slice(0, 20);
@@ -60,10 +76,159 @@ function identity(entry, matching = false) {
     ...(matching ? {} : {aliases:entry.aliases.slice(0,30).map(title => ({title:title.slice(0,500), language:'und'}))})};
 }
 
-export const matchRemote = (entry, connection) => api(connection, '/catalog/match',
-  {method:'POST', payload:identity(entry, true)});
+const exactPath = id => {
+  if (!validId(id)) throw new Error('Select a saved reading title.');
+  return '/reading-resume/' + id;
+};
+export function readExactResume(connection,id) {
+  return api(connection,exactPath(id));
+}
+export function saveExactResume(connection,id,payload,key) {
+  return api(connection,exactPath(id),{method:'POST',payload,key});
+}
+
+export async function supportsReviewedReading(connection) {
+  try { return (await api(connection,'/reading-resume'))?.reviewedSave === true; }
+  catch (error) {
+    if (error.status === 404 || error instanceof SyntaxError) return false;
+    throw error;
+  }
+}
+
+export function saveReviewedReading(connection,payload,key) {
+  return api(connection,'/reading-resume',{method:'POST',payload,key});
+}
+
+export async function readReadingInventory(connection,id,savedWorkRevision) {
+  if (!validId(id)) throw new Error('Select a saved reading title.');
+  try {
+    return await api(connection,'/reading-inventory/'+id+(savedWorkRevision===1?'?savedWorkRevision=1':''));
+  } catch (error) {
+    if (error.status===404 && savedWorkRevision!==1) return {rows:[]};
+    throw error;
+  }
+}
+
+// A sleeping Website needs one bounded wake-up, shared by concurrent workflows.
+// Never reuse capabilities on a later visit and never send credentials to this route.
+const waking = new Map();
+export function readWebsiteCapabilities({origin}) {
+  if (!waking.has(origin)) {
+    const wake=request({origin},API+'/capabilities',{timeout:35000}).catch(error=>{
+      if (error.status!==404&&!(error instanceof SyntaxError)) throw error;
+    }).finally(()=>waking.delete(origin));
+    waking.set(origin,wake);
+  }
+  return waking.get(origin);
+}
+
+export async function readSavedWorkCapabilities(connection) {
+  const capability=await readWebsiteCapabilities(connection);
+  return capability?.available!==false&&capability?.savedWork?.revision===1?capability.savedWork:undefined;
+}
+
+export function retryDelay(error,attempt=0,now=Date.now()) {
+  const value=String(error.retryAfter??'').trim();
+  const retryAt=/^\d+$/u.test(value)?Math.min(8640000000000000,now+Number(value)*1000):Date.parse(value);
+  const base=Math.min(300000,5000*2**Math.min(6,attempt));
+  return Math.max(Number.isFinite(retryAt)?retryAt-now:0,Math.round(base*(1+Math.random()/4)));
+}
+
+export async function readInventoryBatch(connection,items) {
+  if (!Array.isArray(items)||!items.length||items.length>50||
+      items.some(({trackingId,sourceKey})=>!validId(trackingId)||!/^[a-f0-9]{64}$/u.test(sourceKey))) {
+    throw new Error('Select valid reading sources for verification.');
+  }
+  const result=await api(connection,'/reading-inventory/readback',{method:'POST',payload:{items},timeout:25000});
+  if (result?.ownerId!==connection.userId||!Array.isArray(result.items)||result.items.length!==items.length) {
+    throw new Error('The Website did not return every requested source for this owner.');
+  }
+  const bySource=new Map(result.items.map(row=>[row.sourceKey,row]));
+  if (bySource.size!==items.length||items.some(({trackingId,sourceKey})=>bySource.get(sourceKey)?.trackingId!==trackingId)) {
+    throw new Error('The Website returned different reading sources than requested.');
+  }
+  return bySource;
+}
+
+export function readReadingObservations(connection,trackingId,sourceKey,after) {
+  if (!validId(trackingId) || !/^[a-f0-9]{64}$/u.test(sourceKey) || after && !validId(after)) {
+    throw new Error('Invalid saved reading observation reference.');
+  }
+  return api(connection,'/reading-inventory/'+trackingId+'/sources/'+sourceKey+'/observations'+(after?'?after='+after:''));
+}
+
+export function saveReadingProgress(connection,trackingId,sourceKey,payload,key) {
+  if (!validId(trackingId) || !/^[a-f0-9]{64}$/u.test(sourceKey)) throw new Error('Invalid saved reading source.');
+  return api(connection,'/reading-inventory/'+trackingId+'/sources/'+sourceKey+'/progress',{method:'POST',payload,key});
+}
+
+export async function supportsReadingEnrichment(connection) {
+  if (new URL(connection.origin).hostname !== '127.0.0.1') return false;
+  try { return (await api(connection,'/reading-enrichment'))?.available === true; }
+  catch (error) { if (error.status === 404 || error instanceof SyntaxError) return false; throw error; }
+}
+
+export function saveReadingInventory(connection,row,key) {
+  return api(connection,'/reading-inventory',{method:'POST',payload:{confirmed:true,rows:[row]},key});
+}
+
+export function readingEnrichment(connection,id,payload,key) {
+  if (!validId(id)) throw new Error('Select a saved reading title.');
+  return api(connection,'/reading-enrichment/'+id,payload ? {method:'POST',payload,key} : undefined);
+}
+
+export async function readingEnrichmentQueue(connection) {
+  return (await api(connection,'/reading-enrichment?queue=1')).ids;
+}
+
+export function searchReadingProviders(connection,title) {
+  return api(connection,'/catalog/reading-provider-candidates',{method:'POST',payload:{title}});
+}
+
+export function searchReadingAlias(connection,title) {
+  return api(connection,'/catalog/reading-candidates',{method:'POST',payload:{title}});
+}
+
+export function setTentativeReadingRating(connection,tracking,rating,key) {
+  return api(connection,'/mutations',{method:'POST',key,payload:{
+    type:'tracking',id:tracking.id,baseRevision:tracking.revision,patch:{rating},
+  }});
+}
+
+export function readingBatchRequest(connection,path='',options) {
+  return api(connection,'/reading-batches'+path,{...options,timeout:25000});
+}
+
+export function previewReadingInventory(connection,terms) {
+  return api(connection,'/reading-inventory/resolve',{method:'POST',payload:terms});
+}
+
+export function matchReadingSource(entry,connection) {
+  if (entry.kind==='reading'&&entry.references?.length&&catalogOnly(entry)) return {outcome:'not_attempted',matches:[]};
+  const externalRefs = publicRefs(entry).filter(({provider,domain,externalId}) =>
+    ['MANGA','MANHWA','MANHUA','WEBCOMIC'].includes(domain) &&
+    (/^[a-z\d_-]{1,180}$/i.test(externalId) || provider === 'TAPPYTOON' && /^book\/[a-z\d-]{1,175}$/i.test(externalId)));
+  return externalRefs.length ? api(connection,'/catalog/match',{method:'POST',payload:{externalRefs}}) : {outcome:'not_attempted',matches:[]};
+}
+
+export async function matchRemote(entry,connection) {
+  if (entry.kind==='reading'&&catalogOnly(entry)) return {outcome:'not_attempted',matches:[]};
+  const payload = identity(entry,true);
+  if (entry.kind === 'reading') {
+    const identified = serialCatalogMatches(await matchReadingSource(entry,connection));
+    if (identified.outcome !== 'unmatched') return identified;
+    try {
+      return serialCatalogMatches(await searchReadingAlias(connection,payload.title));
+    } catch (error) {
+      if (error.status !== 404 && !(error instanceof SyntaxError)) throw error;
+    }
+    return serialCatalogMatches(await api(connection,'/catalog/match',{method:'POST',payload:{title:payload.title,kind:payload.kind}}));
+  }
+  return api(connection,'/catalog/match',{method:'POST',payload});
+}
 
 function websiteValue(entry, change, keepLocal = false) {
+  if (entry.account.privateReading) return;
   entry.account = {...entry.account, trackingId:change.id, mediaId:change.value.media.id, baseRevision:change.revision};
   const {media, completedChapter, resumeChapter, progress, progressTotal, rating, status, following, monitoring, readingSources} = change.value;
   entry.website = {title:media.title, completedChapter, resumeChapter, progress, rating, status, following, monitoring, readingSources};
@@ -88,7 +253,7 @@ function websiteValue(entry, change, keepLocal = false) {
   if (Number.isFinite(progressTotal) && progressTotal >= 0) entry.progress.latest = String(progressTotal);
 }
 
-function websiteCollection(folder, change, linked) {
+function websiteCollection(folder, change, linked, privateIds = new Set(), localPrivate = new Set()) {
   folder.account.baseRevision = change.revision;
   if (change.deleted) {
     folder.account.deleted = true;
@@ -96,59 +261,310 @@ function websiteCollection(folder, change, linked) {
   }
   folder.account.deleted = false;
   folder.name = change.value.name;
-  const ids = change.value.mediaIds;
-  folder.members = Object.fromEntries(ids.flatMap((mediaId, index) => linked.has(mediaId) ? [[linked.get(mediaId),index]] : []));
+  const ids = change.value.mediaIds.filter(id => !privateIds.has(id));
+  const local = Object.entries(folder.members).filter(([id]) => localPrivate.has(id));
+  folder.members = Object.fromEntries([...ids.flatMap((mediaId, index) => linked.has(mediaId) ? [[linked.get(mediaId),index]] : []),...local]);
   folder.account.unlinkedMediaIds = ids.filter(mediaId => !linked.has(mediaId));
+}
+
+const privateRemote = change => Boolean(change.value?.privateReading || change.value?.privateReadingIdentity || change.value?.privateReadingManaged);
+const scopeValue = value => typeof value === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value) ? value : null;
+const syncId = key => 'sync|' + key;
+const validAuthority = value => validId(value?.deviceId) && Number.isSafeInteger(value.revision) && value.revision >= 0;
+const sameCheckpoint = (left,right) => left?.scope === right?.scope && left?.deviceId === right?.deviceId &&
+  left?.revision === right?.revision && left?.cursor === right?.cursor;
+
+async function alignReadingScope(connection, scope, authority, expected) {
+  const key = accountKey(connection);
+  const result = await transaction(['settings','remote','entries','collections'],'readwrite',async store => {
+    const settings = store('settings');
+    const previous = await settings.get(syncId(key));
+    if (expected && !sameCheckpoint(previous,expected)) return {checkpoint:previous,stale:true};
+    if (validAuthority(authority) && previous?.deviceId === authority.deviceId && authority.revision < previous.revision) {
+      return {checkpoint:previous,stale:true};
+    }
+    const deviceId = authority?.deviceId ?? previous?.deviceId;
+    const revision = authority?.revision ?? previous?.revision;
+    if (previous?.scope === scope && previous.deviceId === deviceId && previous.revision === revision) return {checkpoint:previous};
+    const remote = store('remote'), entries = store('entries'), collections = store('collections');
+    for (const row of (await remote.all()).filter(row => row.key === key)) {
+      if (privateRemote(row.change) || row.change.type === 'collection' || row.change.type === 'identity') await remote.delete(row.id);
+      else await remote.put({...row,scope});
+    }
+    for (const entry of (await entries.all()).filter(entry => belongs(entry,connection) && entry.account.privateReading)) {
+      delete entry.website;
+      delete entry.account.mediaId;
+      delete entry.account.baseRevision;
+      await entries.put(entry);
+    }
+    for (const folder of (await collections.all()).filter(folder => belongs(folder,connection))) {
+      delete folder.account.unlinkedMediaIds;
+      await collections.put(folder);
+    }
+    for (const state of (await store('settings').all()).filter(row => row.id.startsWith('private-reading|' + key + '|') && row.draft)) {
+      if (state.draft.started) {
+        delete state.draft.website;
+      } else {
+        delete state.draft;
+      }
+      await store('settings').put(state);
+    }
+    const next = {id:syncId(key),cursor:0,scope,deviceId,revision,rebuilding:true};
+    await settings.put(next);
+    return {checkpoint:next,invalidated:Boolean(previous?.scope)};
+  });
+  if (result.invalidated && globalThis.chrome?.runtime?.sendMessage) {
+    void chrome.runtime.sendMessage({type:'private-reading-invalidated',owner:key}).catch(() => {});
+  }
+  return result;
+}
+
+export async function refreshReadingScope(connection, authority) {
+  const valid = validAuthority(authority) ? authority : null;
+  const {checkpoint,stale} = await alignReadingScope(connection,scopeValue(valid?.approval),valid);
+  if (stale) return false;
+  if (checkpoint.rebuilding) await pullAccount(connection);
+  const current = await get('settings',syncId(accountKey(connection)));
+  return Boolean(valid && current?.deviceId === valid.deviceId && current.revision === valid.revision &&
+    current.scope === scopeValue(valid.approval));
+}
+
+export async function forgetReadingScope(connection) {
+  await alignReadingScope(connection,null);
 }
 
 export async function pullAccount(connection, fetcher = fetch, pageLimit = 10) {
   const key = accountKey(connection);
-  let cursor = (await get('settings', 'sync|' + key))?.cursor ?? 0;
+  let checkpoint = await get('settings',syncId(key));
+  let cursor = checkpoint?.cursor ?? 0;
   for (let page = 0; page < pageLimit; page++) {
-    const delta = await api(connection, '/sync?after=' + cursor + '&limit=200', {}, fetcher);
+    let delta;
+    try {
+      delta = await api(connection, '/sync?after=' + cursor + '&limit=200', {}, fetcher);
+    } catch (error) {
+      await alignReadingScope(connection,null,null,checkpoint);
+      throw error;
+    }
+    const observed = {deviceId:delta.privateReadingDevice,revision:delta.privateReadingRevision,approval:delta.privateReadingScope};
+    const authority = validAuthority(observed) ? observed : null;
+    const scope = scopeValue(authority?.approval);
+    if (authority && checkpoint?.deviceId === authority.deviceId && authority.revision < checkpoint.revision) {
+      throw new Error('OmniList returned an obsolete reading scope. Refresh the account library.');
+    }
+    const deviceChanged = authority && checkpoint?.deviceId && checkpoint.deviceId !== authority.deviceId;
+    if (deviceChanged || scope && (checkpoint?.scope !== scope || checkpoint.deviceId !== authority.deviceId || checkpoint.revision !== authority.revision)) {
+      // A sync payload cannot restore private access. Confirm new permissions directly with the device endpoint.
+      const confirmed = await api(connection,'/private-reading/permission',{},fetcher).catch(() => null);
+      if (!validAuthority(confirmed) || confirmed.deviceId !== authority.deviceId || confirmed.revision !== authority.revision ||
+          confirmed.approval !== scope) {
+        await alignReadingScope(connection,null,validAuthority(confirmed) && !confirmed.approval ? confirmed : null);
+        throw new Error('OmniList could not verify the scope of this library response.');
+      }
+    }
+    if (checkpoint?.scope !== scope || authority && (checkpoint?.deviceId !== authority.deviceId || checkpoint?.revision !== authority.revision)) {
+      const aligned = await alignReadingScope(connection,scope,authority,checkpoint);
+      if (aligned.stale) throw new Error('OmniList returned an obsolete reading scope. Refresh the account library.');
+      checkpoint = aligned.checkpoint;
+      if (cursor !== 0) {
+        cursor = 0;
+        continue;
+      }
+    }
     if (!Array.isArray(delta.changes) || !Number.isSafeInteger(delta.cursor) || delta.cursor < cursor ||
         delta.hasMore && delta.cursor === cursor) throw new Error('The companion API returned an invalid sync cursor.');
     await transaction(['remote','entries','collections','outbox','settings'], 'readwrite', async store => {
+      const current = await store('settings').get(syncId(key));
+      if (!current || !sameCheckpoint(current,checkpoint)) {
+        throw new Error('The account snapshot changed while syncing. Refresh the account library.');
+      }
       const entries = await store('entries').all();
       const accountEntries = entries.filter(entry => belongs(entry, connection));
       const linked = new Map(accountEntries.map(entry => [entry.account.trackingId, entry]));
-      const linkedMedia = new Map(accountEntries.map(entry => [entry.account.mediaId, entry.id]));
+      const localPrivate = new Set(accountEntries.filter(entry => entry.account.privateReading).map(entry => entry.id));
+      const linkedMedia = new Map(accountEntries.filter(entry => !localPrivate.has(entry.id)).map(entry => [entry.account.mediaId, entry.id]));
+      const relevantRemote = delta.changes.some(change => change.type === 'collection') ? await store('remote').all() : [];
+      const privateIds = new Set(relevantRemote.filter(row => row.key === key && privateRemote(row.change))
+        .map(row => row.change.value.media?.id ?? row.change.id));
+      for (const change of delta.changes.filter(privateRemote)) privateIds.add(change.value.media?.id ?? change.id);
       const collections = store('collections');
       const folders = new Map((await collections.all()).filter(folder => belongs(folder, connection) && folder.account.collectionId)
         .map(folder => [folder.account.collectionId, folder]));
       for (const change of delta.changes) {
+        if (!scope && privateRemote(change)) continue;
         const id = remoteKey(connection, change.type, change.id);
         const cached = await store('remote').get(id);
         if (cached?.change.revision > change.revision) continue;
-        await store('remote').put({id, key, change});
+        await store('remote').put({id,key,scope,change});
         if (change.type === 'collection') {
           const folder = folders.get(change.id);
           if (folder && !folder.dirty && change.revision >= folder.account.baseRevision && !await store('outbox').get('collection|' + folder.id)) {
-            websiteCollection(folder, change, linkedMedia);
+            websiteCollection(folder, change, linkedMedia, privateIds, localPrivate);
             await collections.put(folder);
           }
           continue;
         }
         const entry = change.type === 'tracking' ? linked.get(change.id) : null;
-        if (!entry || await store('outbox').get(entry.id)) continue;
+        if (!entry || entry.account.privateReading || await store('outbox').get(entry.id)) continue;
         if (change.deleted) {
           entry.website = null;
           entry.account = {...entry.account, deleted:true, baseRevision:change.revision};
         } else if (change.revision >= entry.account.baseRevision) websiteValue(entry, change);
         await store('entries').put(entry);
       }
-      const checkpoint = await store('settings').get('sync|' + key);
-      if (delta.cursor >= (checkpoint?.cursor ?? 0)) await store('settings').put({id:'sync|' + key, cursor:delta.cursor});
+      await store('settings').put({...current,cursor:delta.cursor,rebuilding:delta.hasMore,
+        ...(!delta.hasMore&&{lastCompleteAt:now()})});
     });
     cursor = delta.cursor;
+    checkpoint = {...checkpoint,cursor};
     if (!delta.hasMore) return true;
   }
   return false;
 }
 
+const gameChunkSize=25, gameJobLimit=10000;
+
+export function enrollAccountGames(connection,rows,key) {
+  return api(connection,'/imports',{method:'POST',key,timeout:25000,payload:{savedWorkRevision:1,existing:'skip',rows}});
+}
+
+export async function readDesktopInventory(connection) {
+  const page=await api(connection,'/desktop-inventory');
+  const records=new Map();
+  if (page?.ownerId!==connection.userId || page.revision!==1 || !Array.isArray(page.records) ||
+      typeof page.complete!=='boolean' || page.records.length>2000 ||
+      (page.complete||page.records.length) && (!(Date.parse(page.validUntil)>Date.now()) ||
+      !(Date.parse(page.capturedAt)>Date.now()-300000) || Date.parse(page.capturedAt)>Date.now()+60000)) {
+    throw Error('Current Desktop coverage could not be verified.');
+  }
+  for (const row of page.records) {
+    if (!/^[1-9]\d{0,14}$/.test(row?.externalId) || typeof row.externalId!=='string' || records.has(row.externalId) ||
+        [row.installed,row.saveOnly,row.played,row.ambiguous].some(value=>typeof value!=='boolean') ||
+        row.installed && row.saveOnly || row.version && !row.installed || row.playedVersion && !row.played ||
+        row.playedStatus!==undefined && (!row.played || !['playing','completed','on-hold','dropped'].includes(row.playedStatus)) ||
+        row.playedAt && (!row.playedVersion || !Number.isFinite(Date.parse(row.playedAt)) ||
+          Date.parse(row.playedAt)>Date.parse(page.capturedAt))) {
+      throw Error('Desktop evidence was inconsistent.');
+    }
+    records.set(row.externalId,row);
+  }
+  return {...page,records};
+}
+
+export async function readGameProof(connection,threads) {
+  const evidence=new Map();
+  for (let start=0;start<threads.length;start+=100) {
+    const requested=threads.slice(start,start+100);
+    const page=await api(connection,'/game-cleanup-evidence',{method:'POST',payload:{threads:requested}});
+    if (page?.ownerId!==connection.userId || page.revision!==1 || !Array.isArray(page.rows) ||
+        page.rows.length!==requested.length) throw Error('The Website returned incomplete game evidence.');
+    for (const row of page.rows) {
+      if (!requested.includes(row?.thread) || evidence.has(row.thread) ||
+          !['available','tracked','missing','ambiguous','unverified'].includes(row.state) ||
+          ['available','tracked'].includes(row.state) && (!validId(row.mediaId) || row.verification!=='verified' ||
+            typeof row.pageReady!=='boolean' || row.pageReady && !(typeof row.version==='string' && row.version.trim())) ||
+          row.state==='tracked' && (!validId(row.trackingId) || !Number.isSafeInteger(row.trackingRevision) ||
+            row.trackingRevision<1 || typeof row.claimed!=='boolean' || !['private','public'].includes(row.visibility))) {
+        throw Error('The Website could not verify exact game bindings.');
+      }
+      evidence.set(row.thread,row);
+    }
+  }
+  return evidence;
+}
+
+export async function accountGameHistory(connection,trackingId) {
+  if (!validId(trackingId)) throw new Error('Invalid game tracking ID.');
+  const events=[], cursors=new Set();
+  let after;
+  do {
+    const page=await api(connection,'/tracking/'+trackingId+'/history'+(after?'?after='+after:''));
+    if (page.trackingId!==trackingId||!Array.isArray(page.events)||page.next!=null&&(!validId(page.next)||cursors.has(page.next))) {
+      throw new Error('The Website returned incomplete game history.');
+    }
+    events.push(...page.events);
+    after=page.next;
+    cursors.add(after);
+  } while (after);
+  return {trackingId,events};
+}
+
+export function saveGameInterests(connection,content,key,details) {
+  return api(connection,'/game-interests',{method:'POST',key,timeout:25000,payload:{confirmed:true,content,details}});
+}
+
+export function readingLinksRequest(connection,{after,payload,key}={}) {
+  return api(connection,'/reading-links'+(after?'?after='+encodeURIComponent(after):''),
+    payload?{method:'POST',payload,key,timeout:25000}:undefined);
+}
+
+export async function readGameInterests(connection) {
+  const bySource=new Map(), cursors=new Set();
+  let after;
+  do {
+    const page=await api(connection,'/game-interests'+(after?'?after='+encodeURIComponent(after):''));
+    if (page?.ownerId!==connection.userId||!Array.isArray(page.rows)||
+        page.next!=null&&(typeof page.next!=='string'||!page.next||cursors.has(page.next))) {
+      throw new Error('The Website did not confirm this account’s interests.');
+    }
+    for (const row of page.rows) {
+      const key=sourceKey(row.provider,row.externalId);
+      if (!key||row.provider!=='F95'||!validId(row.id)||!Number.isSafeInteger(row.revision)||bySource.has(key)) {
+        throw new Error('The Website returned ambiguous game interests.');
+      }
+      bySource.set(key,row);
+    }
+    after=page.next;
+    cursors.add(after);
+  } while (after);
+  return bySource;
+}
+
+export async function accountGameSourceClaim(connection,trackingId,externalId) {
+  if (!validId(trackingId)) throw new Error('Invalid game tracking ID.');
+  const cursors=new Set();
+  let after,verification;
+  do {
+    const page=await api(connection,'/tracking/'+trackingId+'/game-source-claims'+(after?'?after='+after:''));
+    if (page.trackingId!==trackingId||!Array.isArray(page.claims)||page.next!=null&&(!validId(page.next)||cursors.has(page.next))) {
+      throw Error('Incomplete source confirmation. Keep these tabs open.');
+    }
+    for (const row of page.claims) {
+      if (row.provider!=='F95'||row.domain!=='GAME'||row.externalId!==externalId) continue;
+      if (verification||!['unverified','verified'].includes(row.verification)) throw Error('Ambiguous game source confirmation.');
+      verification=row.verification;
+    }
+    after=page.next;
+    cursors.add(after);
+  } while (after);
+  return verification;
+}
+
+export async function readFreshGameTracking(connection) {
+  // Build fresh evidence independently of the local library cache. A cached
+  // row plus an empty delta cannot establish the current owner association.
+  const tracked=new Map();
+  let cursor=0;
+  for (;;) {
+    const page=await api(connection,'/sync?after='+cursor+'&limit=200');
+    if (!Array.isArray(page?.changes)||!Number.isSafeInteger(page.cursor)||page.cursor<cursor||
+        typeof page.hasMore!=='boolean'||page.hasMore&&page.cursor===cursor) {
+      throw new Error('The Website returned incomplete game tracking.');
+    }
+    for (const change of page.changes) {
+      if (change.type!=='tracking') continue;
+      if (!validId(change.id)||!Number.isSafeInteger(change.revision)||change.revision<0||
+          tracked.get(change.id)?.revision>change.revision) throw new Error('Invalid game tracking record.');
+      if (change.deleted) tracked.delete(change.id);
+      else if (['GAME','VN','AVN'].includes(change.value?.media?.kind)&&validId(change.value.media.id)) tracked.set(change.id,change);
+    }
+    if (!page.hasMore) return [...tracked.values()];
+    cursor=page.cursor;
+  }
+}
+
 export async function compareAccountGames(connection, keys) {
-  if (!Array.isArray(keys) || !keys.length || keys.length > 25 || new Set(keys).size !== keys.length) {
-    throw new Error('Compare up to 25 unique provider identities at a time.');
+  if (!Array.isArray(keys) || !keys.length || keys.length > gameJobLimit || new Set(keys).size !== keys.length) {
+    throw new Error('Select up to 10,000 unique game identities.');
   }
   const items = keys.map(key => {
     const source = typeof key === 'string' && discoverySource(key);
@@ -159,34 +575,40 @@ export async function compareAccountGames(connection, keys) {
   const key = accountKey(connection);
   const tracked = new Map((await all('remote')).filter(row => row.key === key &&
     row.change.type === 'tracking' && !row.change.deleted).map(row => [row.change.value.media.id, row.change.value]));
-  const {items: resolutions} = await authenticatedRequest(connection,'/api/companion/catalog/resolve',{
-    method:'POST',payload:{items},
-  });
-  const allowed = new Set(keys);
   const matched = new Map();
-  for (const item of resolutions) {
-    if (!allowed.has(item.key) || matched.has(item.key)) throw new Error('Unexpected provider identity in account comparison.');
-    const entry = item.state === 'exact' && validId(item.omniListId) ? tracked.get(item.omniListId) : null;
-    const exactId = item.state === 'exact' && validId(item.omniListId) ? item.omniListId : null;
-    matched.set(item.key,entry ? {state:'matched',rating:entry.rating,status:entry.status,mediaId:exactId,
-      installedVersion:entry.installedVersion,lastPlayedVersion:entry.lastPlayedVersion} :
-      complete && exactId ? {state:'new',mediaId:exactId} : {state:'unknown'});
+  for (let offset=0;offset<items.length;offset+=gameChunkSize) {
+    const chunk=items.slice(offset,offset+gameChunkSize);
+    const allowed=new Set(chunk.map(item=>item.key));
+    const {items:resolutions}=await authenticatedRequest(connection,'/api/companion/catalog/resolve',{
+      method:'POST',payload:{items:chunk},
+    });
+    for (const item of resolutions) {
+      if (!allowed.has(item.key) || matched.has(item.key)) throw new Error('Unexpected provider identity in account comparison.');
+      const exactId=item.state==='exact'&&validId(item.omniListId)?item.omniListId:null;
+      const entry=exactId&&tracked.get(exactId);
+      matched.set(item.key,entry ? {state:'matched',rating:entry.rating,status:entry.status,mediaId:exactId,
+        installedVersion:entry.installedVersion,lastPlayedVersion:entry.lastPlayedVersion} :
+        complete&&exactId ? {state:'new',mediaId:exactId} : {state:'unknown'});
+    }
+    for (const {key} of chunk) if (!matched.has(key)) matched.set(key,{state:'unknown'});
   }
   return [...matched];
 }
 
 export async function saveAccountGames(connection, selections) {
-  if (!Array.isArray(selections) || !selections.length || selections.length > 25 ||
-      selections.some(item => !validId(item?.mediaId))) throw new Error('Select up to 25 exact games to save.');
+  if (!Array.isArray(selections) || !selections.length || selections.length > gameJobLimit ||
+      selections.some(item => !validId(item?.mediaId))) throw new Error('Select games with exact catalog identities to save.');
   const matches = new Map(await compareAccountGames(connection,selections.map(item => item.key)));
   const ids = new Set();
   for (const {key,mediaId} of selections) {
     if (matches.get(key)?.mediaId !== mediaId) throw new Error('A catalog or account match changed. Compare again before saving.');
     ids.add(mediaId);
   }
-  await api(connection,'/imports',{method:'POST',key:crypto.randomUUID(),payload:{existing:'skip',
-    rows:[...ids].map(id => ({media:{id},baseRevision:0,patch:{}})),
-  }});
+  const rows=[...ids].map(id=>({media:{id},baseRevision:0,patch:{}}));
+  for (let offset=0;offset<rows.length;offset+=gameChunkSize) {
+    await api(connection,'/imports',{method:'POST',key:crypto.randomUUID(),payload:{existing:'skip',
+      rows:rows.slice(offset,offset+gameChunkSize)}});
+  }
   // Readback is separate from the committed save; an unavailable refresh is safe to retry.
   const comparison = await compareAccountGames(connection,selections.map(item => item.key)).catch(() => null);
   return {count:ids.size,comparison,verified:comparison?.length === selections.length &&
@@ -195,10 +617,18 @@ export async function saveAccountGames(connection, selections) {
 
 export async function cachedAccountLibrary(connection) {
   const key = accountKey(connection);
-  return (await all('remote')).filter(row => row.key === key && row.change.type === 'tracking' && !row.change.deleted)
-    .map(({change:{value}}) => ({id:value.media.id,title:value.media.title,kind:value.media.kind,status:value.status,
+  const scope = (await get('settings',syncId(key)))?.scope ?? null;
+  return (await all('remote')).filter(row => row.key === key && row.change.type === 'tracking' && !row.change.deleted &&
+      (!privateRemote(row.change) || scope && row.scope === scope))
+    .map(({change}) => ({...change.value,trackingId:change.id,privateProjection:privateRemote(change)}))
+    .map(value => ({id:value.media.id,title:value.media.title,kind:value.media.kind,status:value.status,privateProjection:value.privateProjection,
       rating:value.rating,progress:value.progress,progressTotal:value.progressTotal,progressUnit:value.progressUnit,
-      chapter:value.completedChapter,resumeChapter:value.resumeChapter}));
+      chapter:value.completedChapter,resumeChapter:value.resumeChapter,publication:value.media.publication?.status,
+      provisional:value.media.provisional===true,
+      ...(reading.has(value.media.kind) && validId(value.trackingId) && {exactTrackingId:value.trackingId,
+        ...(value.media.provisional === false && validId(value.media.id) && {catalogReadingId:value.media.id})}),
+      ...(value.privateProjection && value.privateReading?.source &&
+        {privateSource:value.privateReading.source,privateTrackingId:value.trackingId})}));
 }
 
 export async function listRemote(connection) {
@@ -212,7 +642,8 @@ export function linkRemote(entryId, connection, change) {
   return transaction(['entries','outbox'], 'readwrite', async store => {
     const entries = store('entries');
     const entry = await entries.get(entryId);
-    if (!entry || !visibleToAccount(entry,accountKey(connection)) || !validId(change?.id) || !validId(change.value?.media?.id)) {
+    if (!entry || entry.kind==='reading'&&catalogOnly(entry) || entry.account?.privateReading || change?.value?.privateReading || change?.value?.privateReadingManaged ||
+        !visibleToAccount(entry,accountKey(connection)) || !validId(change?.id) || !validId(change.value?.media?.id)) {
       throw new Error('Select an existing website entry.');
     }
     if ((await entries.all()).some(other => other.id !== entryId && belongs(other, connection) && other.account.trackingId === change.id)) {
@@ -236,16 +667,20 @@ function progressPatch(entry) {
 }
 
 export async function queueAccountTitle(entryId, connection, mediaId) {
+  if (!validId(mediaId)) throw new Error('Choose a public catalog title or review a private reading save.');
   return transaction(['entries','outbox'], 'readwrite', async store => {
     const entries = store('entries');
     const entry = await entries.get(entryId);
     if (!entry) throw new Error('Title is missing.');
+    if (entry.kind==='reading'&&catalogOnly(entry)) throw new Error('Choose a reading capture. AniList pages are catalog references.');
     if (entry.account && (!belongs(entry, connection) || entry.account.trackingId)) throw new Error('This title is already linked to an account.');
     entry.account = {key:accountKey(connection), baseRevision:0, ...(mediaId && {mediaId})};
     await entries.put(entry);
     const patch = {rating:entry.rating ?? null, ...(entry.personalStatus && {status:entry.personalStatus}), ...(entry.following && {following:true})};
+    if (entry.kind === 'reading' && !patch.status && !entry.resumeCandidate?.chapter &&
+        !entry.progress?.current && !entry.progress?.completed && !entry.references?.some(ref => ref.chapter)) patch.status = 'planning';
     if (entry.kind !== 'game') Object.assign(patch, progressPatch(entry));
-    await queueTracking(store, entry, patch, mediaId ? {id:mediaId} : identity(entry));
+    await queueTracking(store, entry, patch, {id:mediaId});
   });
 }
 
@@ -263,7 +698,8 @@ export async function processOperation(job, connection, fetcher = fetch, time = 
       return {...job, status:'conflict', error:error.message, conflictId:error.details?.resourceId};
     }
     const attempts = (job.attempts ?? 0) + 1;
-    return {...job, status:'retry', attempts, nextAt:time + Math.min(3600000, 5000 * 2 ** Math.min(attempts, 10)), error:error.message};
+    const delay=Math.max(retryDelay(error,attempts,time),Math.min(3600000,5000*2**Math.min(attempts,10)));
+    return {...job,status:'retry',attempts,nextAt:time+delay,error:error.message};
   }
 }
 
@@ -272,10 +708,14 @@ export async function syncOne(id, connection) {
     const table = store('outbox');
     const current = await table.get(id);
     if (!current || current.accountKey !== accountKey(connection) || current.status === 'conflict' || (current.nextAt ?? 0) > Date.now()) return null;
-    if (current.operation) return current;
     const entry = current.type === 'collection' ? await store('collections').get(current.resourceId) : await store('entries').get(id);
     if (!entry || !belongs(entry, connection)) return null;
     const account = entry.account;
+    if (current.type === 'tracking' && (account.privateReading || !account.trackingId && !validId(account.mediaId))) {
+      await table.put({...current,status:'conflict',error:'Review this title using private reading instead.'});
+      return null;
+    }
+    if (current.operation) return current;
     const path = current.type === 'collection' || account.trackingId ? '/mutations' : '/imports';
     const patch = current.desired;
     let body;
@@ -320,7 +760,14 @@ export async function syncOne(id, connection) {
   return outcome;
 }
 
-export async function resolveConflict(id, choice, connection) {
+function requireReviewedValues(job,remote,connection,review) {
+  if (job.accountKey!==accountKey(connection)||review && (remote.id!==review.remoteId||
+      remote.revision!==review.revision||JSON.stringify(job.desired)!==JSON.stringify(review.desired))) {
+    throw new Error('A value changed since this decision was displayed. Refresh the conflict before choosing.');
+  }
+}
+
+export async function resolveConflict(id, choice, connection, review) {
   await pullAccount(connection);
   return transaction(['outbox','entries','remote'], 'readwrite', async store => {
     const outbox = store('outbox');
@@ -331,6 +778,7 @@ export async function resolveConflict(id, choice, connection) {
     const remoteId = job.result?.id ?? job.conflictId ?? entry.account.trackingId;
     const remote = (await store('remote').get(remoteKey(connection, 'tracking', remoteId)))?.change;
     if (!remote || remote.deleted) throw new Error('The website item is unavailable. Relink the title to an existing website entry.');
+    requireReviewedValues(job,remote,connection,review);
     websiteValue(entry, remote, choice === 'local');
     if (choice === 'remote') await outbox.delete(id);
     else await outbox.put({...job, operation:null, status:'queued', attempts:0, nextAt:0, error:null, result:null, conflictId:null});
@@ -344,14 +792,16 @@ export async function editEntry(id, changes, publish = false) {
     const entry = await entries.get(id);
     if (!entry) throw new Error('Title is missing.');
     const progress = entry.progress ??= {};
-    const old = progress.completed ?? null, current = progress.current ?? null, rating = entry.rating ?? null;
+    const old = progress.completed ?? null, current = progress.current ?? null, resume = progress.resumeUrl ?? null, rating = entry.rating ?? null;
     const personalStatus = entry.personalStatus;
     const following = Boolean(entry.following);
     for (const key of ['completed','current','latest','resumeUrl']) {
       if (typeof changes[key] === 'string') progress[key] = changes[key].trim() || null;
     }
-    if (progress.resumeUrl && !webUrl(progress.resumeUrl)) throw new Error('Resume URL must be an HTTP or HTTPS URL.');
-    if (old !== (progress.completed ?? null)) progress.correctedAt = now();
+    if (progress.resumeUrl && (!webUrl(progress.resumeUrl)||aniListUrl(progress.resumeUrl))) throw new Error('Enter a chapter URL from a reader website.');
+    if (old !== (progress.completed ?? null) || current !== (progress.current ?? null) || resume !== (progress.resumeUrl ?? null)) {
+      progress.correctedAt = now();
+    }
     if (changes.details?.feedUrl !== undefined && changes.details.feedUrl !== entry.feedUrl) delete entry.feed;
     Object.assign(entry, changes.details);
     const patch = {};
@@ -378,7 +828,7 @@ export async function queueCollection(id, connection) {
     const folder = await table.get(id);
     if (!folder || folder.account && !belongs(folder, connection) || folder.account?.deleted) throw new Error('Collection is unavailable for this account.');
     const entries = new Map((await store('entries').all()).map(entry => [entry.id, entry]));
-    const members = Object.keys(folder.members).map(id => entries.get(id));
+    const members = Object.keys(folder.members).map(id => entries.get(id)).filter(entry => !entry?.account?.privateReading);
     if (members.some(entry => !entry || !belongs(entry, connection) || !entry.account.mediaId)) {
       throw new Error('Link or sync all members with this account before publishing the collection.');
     }
@@ -394,7 +844,7 @@ export async function queueCollection(id, connection) {
   });
 }
 
-export async function resolveCollectionConflict(id, choice, connection) {
+export async function resolveCollectionConflict(id, choice, connection, review) {
   await pullAccount(connection);
   return transaction(['outbox','entries','remote','collections'], 'readwrite', async store => {
     const outbox = store('outbox'), collections = store('collections');
@@ -403,9 +853,14 @@ export async function resolveCollectionConflict(id, choice, connection) {
     if (!folder || !belongs(folder, connection) || job?.status !== 'conflict') throw new Error('No website collection conflict was found.');
     const remote = (await store('remote').get(remoteKey(connection, 'collection', folder.account.collectionId)))?.change;
     if (!remote || remote.deleted) throw new Error('This website collection is unavailable.');
+    requireReviewedValues(job,remote,connection,review);
     if (choice === 'remote') {
-      const linked = new Map((await store('entries').all()).filter(entry => belongs(entry, connection)).map(entry => [entry.account.mediaId, entry.id]));
-      websiteCollection(folder, remote, linked);
+      const entries = (await store('entries').all()).filter(entry => belongs(entry,connection));
+      const linked = new Map(entries.filter(entry => !entry.account.privateReading).map(entry => [entry.account.mediaId, entry.id]));
+      const localPrivate = new Set(entries.filter(entry => entry.account.privateReading).map(entry => entry.id));
+      const privateIds = new Set((await store('remote').all()).filter(row => row.key === accountKey(connection) && privateRemote(row.change))
+        .map(row => row.change.value.media?.id ?? row.change.id));
+      websiteCollection(folder, remote, linked, privateIds, localPrivate);
       folder.dirty = false;
       await outbox.delete(job.id);
     } else {

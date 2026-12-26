@@ -10,7 +10,7 @@ import {$, action, currentOwnerKey, download, message, node, onClick, onFile, op
 const pageSize = 40;
 const catalogLabels = {exact:'Exact catalog match', candidates:'Catalog candidates', unmatched:'Unmatched in catalog'};
 
-export function setupBacklog() {
+export function setupBacklog(reviewPrivate) {
   let input, current, preview, archive, catalog, page = 0;
   let snapshot, observations, confirmed = false;
   let revision = 0;
@@ -18,6 +18,44 @@ export function setupBacklog() {
   const selectedForSave = new Map();
   let comparisonOwner;
   const scope = $('backlogScope');
+  let enrollment, enrollmentOwner, enrollmentTimer;
+
+  function showEnrollment(job,owner) {
+    enrollment=job;
+    enrollmentOwner=owner;
+    clearTimeout(enrollmentTimer);
+    $('pauseF95Backlog').hidden=!job || job.done || job.paused;
+    $('saveF95Backlog').textContent=job&&!job.done
+      ? (job.paused?'Resume public enrollment':'Public enrollment in progress') : 'Public enrollment · Scan & Sync F95';
+    $('f95SaveStatus').textContent=job ? [
+      (job.done?'Finished':job.paused?'Paused':'Saving')+' · '+(job.counts.saved+job.counts.existing+job.counts.failed)+' of '+job.total,
+      job.counts.saved+' saved',job.counts.existing+' already tracked',job.counts.unresolved+' still need identity details',
+      job.counts.failed?job.counts.failed+' held':null,
+      job.retryAt>Date.now()?'Retry at '+new Date(job.retryAt).toLocaleTimeString():null,job.error,
+    ].filter(Boolean).join(' · ') : '';
+    if (job&&!job.done&&!job.paused) enrollmentTimer=setTimeout(()=>void readEnrollment(owner).catch(()=>{}),1000);
+    render();
+  }
+
+  async function readEnrollment(owner) {
+    const job=await message('game-enrollment-status',{owner});
+    if (await currentOwnerKey()===owner) showEnrollment(job,owner);
+  }
+
+  onClick('saveF95Backlog',async()=>{
+    const owner=await currentOwnerKey();
+    if (!owner) throw new Error('Sign in to OmniList to save the F95 backlog.');
+    const resuming=enrollmentOwner===owner && enrollment && !enrollment.done;
+    if (!resuming && !confirm('Save all eligible F95 threads in this capture as planned games? An unresolved game may get a public page marked Details under review. Your tab URLs stay local.')) return;
+    const id=resuming?enrollment.archiveId:(await saveArchive(archive)).id;
+    const job=await message('game-enrollment-start',{archiveId:id,owner});
+    if (await currentOwnerKey()===owner) showEnrollment(job,owner);
+  });
+  onClick('pauseF95Backlog',async()=>{
+    const owner=enrollmentOwner;
+    const job=await message('game-enrollment-pause',{owner});
+    if (await currentOwnerKey()===owner) showEnrollment(job,owner);
+  });
 
   function clearResult() {
     revision++;
@@ -89,8 +127,11 @@ export function setupBacklog() {
     preview = previewBacklog(chosen,{keepOpen:settings?.keepOpen, evidence:evidence?.observations, catalog});
     $('backlogResult').hidden = false;
     render();
+    const owner=await currentOwnerKey();
+    if (owner) await readEnrollment(owner);
   }
   onClick('runBacklog',run);
+  onClick('privateFromCapture',()=>reviewPrivate(archive));
 
   let comparingAccount = false;
   $('compareBacklogAccount').addEventListener('click',action(async () => {
@@ -103,7 +144,7 @@ export function setupBacklog() {
     render();
     $('backlogAccountStatus').textContent = 'Comparing provider IDs…';
     try {
-      const keys = games.filter(row => refresh || !accountMatches.has(row.key)).slice(0,25).map(row => row.key);
+      const keys = games.filter(row => refresh || !accountMatches.has(row.key)).map(row => row.key);
       const {owner,matches} = await message('account-compare-games',{keys});
       if (selection !== revision) return;
       if (refresh || comparisonOwner && comparisonOwner !== owner) {
@@ -146,17 +187,18 @@ export function setupBacklog() {
   }));
   chrome.runtime.onMessage.addListener((event,sender) => {
     if (sender.id !== chrome.runtime.id || event?.type !== 'linked-account-changed') return;
-    revision++;
-    accountMatches.clear();
-    selectedForSave.clear();
-    comparisonOwner = null;
+    clearResult();
+    input=current=null;
+    scope.hidden=true;
+    $('backlogWindow').replaceChildren();
+    $('backlogStack').replaceChildren();
+    $('backlogRows').replaceChildren();
     snapshot = null;
     catalog = null;
     observations = undefined;
-    for (const row of preview?.games ?? []) {
-      row.catalog = null;
-    }
     $('backlogAccountStatus').textContent = '';
+    showEnrollment(null,null);
+    void currentOwnerKey().then(owner=>owner&&readEnrollment(owner)).catch(()=>{});
     render();
   });
 
@@ -215,10 +257,7 @@ export function setupBacklog() {
         pick.checked = selectedForSave.has(row.key);
         pick.disabled = comparingAccount;
         pick.addEventListener('change',() => {
-          if (pick.checked && selectedForSave.size >= 25) {
-            pick.checked = false;
-            status('Save up to 25 provider identities at a time.',true);
-          } else if (pick.checked) selectedForSave.set(row.key,match.mediaId);
+          if (pick.checked) selectedForSave.set(row.key,match.mediaId);
           else selectedForSave.delete(row.key);
           $('saveBacklogAccount').disabled = !selectedForSave.size;
         });
@@ -232,10 +271,11 @@ export function setupBacklog() {
     }));
     $('exportBacklogMixed').disabled = !counts.unique;
     $('exportBacklogF95').disabled = !counts.providers.F95;
+    $('privateFromCapture').disabled=!counts.providers.F95;
     $('compareBacklogAccount').disabled = comparingAccount || !counts.unique;
     $('saveBacklogAccount').disabled = comparingAccount || !selectedForSave.size;
-    $('compareBacklogAccount').textContent = accountMatches.size && accountMatches.size < counts.unique
-      ? 'Compare next 25 with account' : 'Compare with account';
+    $('saveF95Backlog').disabled=enrollment&&!enrollment.done?!enrollment.paused:!counts.providers.F95;
+    $('compareBacklogAccount').textContent = 'Compare with account';
     $('backlogCompatibility').textContent = counts.providers.ITCHIO
       ? counts.providers.ITCHIO + ' itch.io projects are included in the mixed file. Use F95-only for importers without itch.io support.'
       : '';

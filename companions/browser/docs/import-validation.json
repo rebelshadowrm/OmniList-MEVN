@@ -1,0 +1,190 @@
+{
+  "date": "2026-12-16",
+  "scope": "Synthetic inputs only. Disposable headless Vivaldi, loopback Website and MongoDB. No live providers.",
+  "browserBase": "5ebecd1c622b023424cb2ea5ecc3f3593fb85062",
+  "browserLocalChanges": true,
+  "sourceTestTreeSHA256": "785a77784e1b8e978771dcec6d7293a357a3e32de5cdb3a0bfc5459fdf28c0ac",
+  "runtime": {
+    "vivaldi": "8.3.4191.57",
+    "node": "22.18.0",
+    "latestIntegrationNode": "24.21.0"
+  },
+  "commandsPassed": [
+    "npm ci",
+    "npm test",
+    "npm run test:vivaldi",
+    "npm run test:account-only-reopen",
+    "npm run test:reader-navigation",
+    "npm run test:duplicate-cleanup",
+    "npm run test:mevn",
+    "npm run test:backlog-consumers",
+    "npm run test:manifest-website",
+    "node tests/manifest-website.mjs --scale"
+  ],
+  "unitTests": 58,
+  "syntheticAccounting": {
+    "tabs": 717,
+    "sources": 700,
+    "rows": 701,
+    "events": 714,
+    "deferred": 306,
+    "deliberateRepeats": 3,
+    "historicalGapExplained": false
+  },
+  "website": "141e4ce439dd1f8498455cff0aca710548642b7d",
+  "viteIndexSHA256": "41cdbc8ba918d427f40e97bd122c1884aae6fedeb7d0ffd69b9e344c6d8fd38a",
+  "integration": {
+    "synthetic": true,
+    "realWebsite": true,
+    "providerFixture": true,
+    "realVivaldi": true,
+    "profiles": 2,
+    "restarts": 2,
+    "acceptedBatches": 4,
+    "stageAttempts": 5,
+    "trackingItems": 7,
+    "exactOpened": 3,
+    "otherChapterChoices": 53,
+    "duplicateTracking": 0,
+    "chosenPositionReadBack": true,
+    "detail": {
+      "selected": 62,
+      "archived": 62,
+      "excluded": 2,
+      "unaccounted": 0,
+      "missingRowEvidence": 0,
+      "sources": 7,
+      "submitted": 8,
+      "continuations": 1,
+      "verifiedRows": 8,
+      "observations": 58,
+      "verifiedObservations": 58,
+      "sharedEvents": 2,
+      "verifiedOccurrences": 60,
+      "needsAttention": 51,
+      "catalog": {
+        "linked": 8
+      }
+    },
+    "timings": {
+      "wallMs": 42352,
+      "initialCaptureWindowMs": 3807,
+      "uploadMs": 72,
+      "processingMs": 501,
+      "ownerReadbackMs": 344,
+      "cooldownMs": 14005
+    },
+    "attentionSources": 1,
+    "reusedAcceptedKey": true,
+    "readerRetryOnlyFailedRoot": true,
+    "editionChoiceVerified": true,
+    "priorStatusRatingAndCompletionRetained": true
+  },
+  "games": {
+    "fixtureSHA256": "f646c652faabde6421291046f815e69744b959f54c329175ca6f0e575905c296",
+    "inputOccurrences": 5,
+    "desktopPreviewBinarySHA256": "0c2661cbc9e20d68556613d7293e9ae84ce40501ac33a4e8ab213144d133746b",
+    "desktopPersistenceTested": false,
+    "consumers": {
+      "synthetic": true,
+      "sample": {
+        "websiteIdentities": 4,
+        "desktopPreviewUnique": [
+          4,
+          4
+        ]
+      },
+      "sharedMixedFile": {
+        "records": 550,
+        "f95": 300,
+        "itch": 250
+      },
+      "website": {
+        "f95Accepted": 300,
+        "mixedF95Accepted": 300,
+        "mixedItchAccepted": 250,
+        "mixedRejectedRows": 0
+      },
+      "desktop": {
+        "legacyF95Accepted": 300,
+        "mixedAccepted": true
+      },
+      "crossTeamFixture": {
+        "websiteProviders": [
+          "F95",
+          "ITCHIO"
+        ],
+        "desktopAccepted": true
+      }
+    },
+    "website": {
+      "synthetic": true,
+      "actualWebsiteDiscoveryPreview": true,
+      "mixedRows": 4,
+      "ambiguousChoices": 2,
+      "replayUsedSameDraft": true,
+      "observationsAfterReplay": 4,
+      "sameTitleSequelSeparate": true,
+      "canonicalVariantsShared": true,
+      "explicitSaveVerifiedThroughAccountExport": true
+    },
+    "cleanupWithLoopbackAccountFixture": {
+      "restoredWindow": true,
+      "exactReopen": true,
+      "stack": {
+        "title": "Synthetic stack",
+        "color": "blue"
+      },
+      "unverifiedHeld": true,
+      "cancelPreservedAll": true,
+      "closed": 1,
+      "changedRepresentativeKept": true,
+      "pinnedSurvivorKept": true,
+      "latestUpdatesKept": true,
+      "verifiedArchive": true,
+      "recoveryReceiptAvailable": true,
+      "restoredOriginal": true
+    }
+  },
+  "scale": {
+    "websiteBase": "e3e716bc5ccc8aacb17bd1609b88753fe0595ed1",
+    "websiteLocalChanges": true,
+    "changedServerModulesSHA256": "7dc33ff2f3096981192f25d168aec534594aa1fdabbd09943154ae67ffa81ec2",
+    "synthetic": true,
+    "seededLocalCatalog": true,
+    "liveTraffic": false,
+    "archived": 702,
+    "excluded": 2,
+    "roots": 700,
+    "wakes": 0,
+    "stages": 89,
+    "verified": 700,
+    "unaccounted": 0,
+    "wallMs": 322580,
+    "lastRootServedMs": 318378,
+    "firstStageMs": 2593,
+    "slowResponses": 7,
+    "uploadMs": 1177,
+    "processingMs": 55885,
+    "readbackMs": 16741,
+    "externalCalls": 0,
+    "probeP95Ms": 80,
+    "probeMaxMs": 3760,
+    "targetMs": 300000,
+    "targetMet": false,
+    "minimumIntervalMs": 50,
+    "capture": {
+      "requests": 700,
+      "elapsedMs": 318276,
+      "sourceRequestMs": 25854,
+      "pacingWaitMs": 48092,
+      "backoffWaitMs": 0,
+      "rateLimitWaitMs": 0,
+      "parseMs": 64,
+      "persistMs": 13022,
+      "wakeLateMs": 230413,
+      "retries": 0
+    }
+  },
+  "realConnectorTimeMs": null
+}

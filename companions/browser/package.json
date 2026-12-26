@@ -1,15 +1,28 @@
 {
   "name": "omnilist-browser-companion",
-  "version": "1.0.2",
+  "version": "1.0.16",
   "description": "Local-first OmniList Chromium extension",
   "private": true,
   "scripts": {
-    "test": "node --test tests/core.test.mjs",
+    "prepare:personal": "node tools/prepare-personal.mjs",
+    "test": "node --test tests/core.test.mjs tests/vivaldi-downloads.test.mjs tests/private-aliases.test.mjs tests/staged-reading-retry.test.mjs tests/reading-lookup.test.mjs tests/import-summary.test.mjs tests/feed-monitor.test.mjs tests/pilot-browser.test.mjs tests/personal-browser.test.mjs && node tests/mixed-discovery.mjs",
+    "test:reading-blind": "node tests/manifest-website.mjs --blind",
+    "test:companion-blind-guards": "node --test tests/blind-reading.test.mjs",
+    "test:manifest-website": "node tests/manifest-website.mjs",
+    "test:manifest-scale": "node tests/manifest-website.mjs --scale",
+    "test:pilot-scale": "node tests/manifest-website.mjs --pilot-scale",
+    "test:account-only-reopen": "node tests/private-source-reopen.mjs",
     "test:vivaldi": "node tests/headless-milestone.mjs",
+    "test:reading-sources": "node tests/headless-milestone.mjs --source-scan",
+    "test:settings-layout": "node tests/settings-layout.mjs",
+    "test:vivaldi-handoff": "node tests/vivaldi-link-handoff.mjs",
     "test:vivaldi-signin": "node tests/headless-signin.mjs && node tests/headless-signin.mjs --pregrant",
     "test:mevn": "node tests/mevn.mjs",
     "test:backlog-consumers": "node tests/backlog-contracts.mjs",
-    "test:unpacked-update": "node tests/unpacked-update.mjs"
+    "test:f95-assist": "node --test tests/f95-assist.test.mjs",
+    "test:unpacked-update": "node tests/unpacked-update.mjs",
+    "test:reader-navigation": "node tests/headless-milestone.mjs --reader-next",
+    "test:duplicate-cleanup": "node tests/headless-milestone.mjs --close-game-duplicates"
   },
   "type": "module",
   "devDependencies": {

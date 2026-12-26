@@ -37,6 +37,33 @@ export function action(work, button) {
 
 export const onClick = (id, work) => $(id).addEventListener('click', action(work, $(id)));
 
+// The selection includes later pages even before their checkboxes exist.
+// Restoring all picks never invokes the separate save or close action.
+export function reviewSelection(id, values, selected, update) {
+  const boxes=new Map();
+  const toggle=node('button',{id,type:'button',click:()=>{
+    const enable=!selected.size;
+    selected.clear();
+    if (enable) for (const value of values) selected.add(value);
+    for (const box of boxes.values()) box.checked=enable;
+    sync();
+  }});
+  function sync() {
+    toggle.textContent=selected.size?'Clear selection':'Select all · '+values.length;
+    update();
+  }
+  sync();
+  return {toggle,bind(box,value) {
+    boxes.set(value,box);
+    box.checked=selected.has(value);
+    box.addEventListener('change',()=>{
+      if (box.checked) selected.add(value);
+      else selected.delete(value);
+      sync();
+    });
+  }};
+}
+
 export async function message(type, data = {}) {
   const result = await chrome.runtime.sendMessage({type, ...data});
   if (!result?.ok) throw new Error(result?.error ?? 'The extension worker did not respond.');

@@ -5,11 +5,38 @@ export const groupColor = value => values.has(value) ? value : null;
 export const now = () => new Date().toISOString();
 export const capturedUrl = tab => tab.url || tab.pendingUrl || null;
 
+// Catalog pages are useful metadata references, never reading captures.
+// Do not alter webUrl or old archive bytes, which are also used for recovery.
+export function aniListUrl(value) {
+  if (!value) return false;
+  try {
+    const host=(value instanceof URL?value:new URL(value)).hostname.replace(/\.+$/u,'');
+    return /(?:^|\.)anilist\.co$/i.test(host);
+  } catch { return false; }
+}
+export const catalogTab=tab=>aniListUrl(tab.url)||aniListUrl(tab.pendingUrl);
+
+// Sign-in handoffs are short-lived credentials, not restorable pages. Preserve
+// the occurrence and its position, without retaining the URL or page title.
+function containsCredential(url) {
+  if (url.username||url.password) return true;
+  if (!url.search&&!url.hash) return false;
+  return [...url.searchParams.keys(),...new URLSearchParams(url.hash.slice(1)).keys()]
+    .some(name=>/^(?:omnilist-code|(?:access[_-]?|auth[_-]?|refresh[_-]?|id[_-]?|session[_-]?|_xf|csrf[_-]?)?token|device_code|api[_-]?key|auth(?:orization)?|password|passwd|session(?:[_-]?id)?|jwt|secret|sig(?:nature)?|cookie|x-amz-(?:credential|security-token|signature))$/i.test(name));
+}
+
+export function credentialUrl(value) {
+  if (typeof value!=='string'||!/[?#@]/.test(value)) return false;
+  try {
+    return containsCredential(new URL(value));
+  } catch { return false; }
+}
+
 export function webUrl(value) {
   if (typeof value !== 'string') return null;
   try {
     const url = new URL(value);
-    return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password ? url : null;
+    return ['https:', 'http:'].includes(url.protocol) && !containsCredential(url) ? url : null;
   } catch {
     return null;
   }
@@ -25,13 +52,15 @@ export function browserArchive(tabs, groups, windows, capabilities, session, {in
       id: g.id, windowId: g.windowId, title: g.title ?? null, color: g.color ?? null,
       collapsed: g.collapsed ?? null,
     })),
-    tabs: tabs.filter(t => !t.incognito && (includeExtensionTabs ||
+    tabs: tabs.filter(t => !t.incognito && !catalogTab(t) && (includeExtensionTabs ||
         !t.url?.startsWith(globalThis.chrome?.runtime?.getURL('/') ?? 'chrome-extension://invalid/')))
       .sort((a, b) => a.windowId - b.windowId || a.index - b.index)
       .map(t => ({
         id: String(t.id), tabId: t.id, windowId: t.windowId, groupId: t.groupId ?? -1, index: t.index,
         ...(Number.isSafeInteger(t.groupId) ? {} : {groupUnknown:true}),
-        url: t.url ?? null, pendingUrl: t.pendingUrl ?? null, title: t.title ?? null,
+        ...(credentialUrl(t.url)||credentialUrl(t.pendingUrl)?
+          {url:null,pendingUrl:null,title:null,omittedReason:'sign-in-link'}:
+          {url:t.url??null,pendingUrl:t.pendingUrl??null,title:t.title??null}),
         pinned: t.pinned ?? null, discarded: t.discarded ?? null, frozen: t.frozen ?? null,
         active: t.active ?? null, capturedAt,
       })),
@@ -44,9 +73,10 @@ export function importedArchive(kind, folders) {
   const groups = folders.map((folder, index) => ({
     id: index, windowId: 0, title: folder.name, color: null, collapsed: null, folderPath: folder.path ?? [],
   }));
-  const tabs = folders.flatMap((folder, groupId) => folder.links.map((link, index) => ({
-    id: `${groupId}:${index}`, windowId: 0, groupId, index, url: link.url,
-    title: link.title ?? null, pinned: null, discarded: null, capturedAt,
+  const tabs = folders.flatMap((folder, groupId) => folder.links.filter(link=>!aniListUrl(link.url)).map((link, index) => ({
+    id: `${groupId}:${index}`, windowId: 0, groupId, index,
+    ...(credentialUrl(link.url)?{url:null,title:null,omittedReason:'sign-in-link'}:{url:link.url,title:link.title??null}),
+    pinned: null, discarded: null, capturedAt,
   })));
   return {format: ARCHIVE_FORMAT, version: VERSION, id, capturedAt, source: {kind}, windows: [{id: 0}], groups, tabs};
 }

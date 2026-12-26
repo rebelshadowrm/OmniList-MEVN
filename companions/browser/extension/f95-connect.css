@@ -1,0 +1,10 @@
+body { height: auto; min-height: 100vh; }
+main { display: grid; place-items: center; padding: 1.2rem; }
+main > section { width: min(100%, 33rem); padding: clamp(1.2rem, 5vw, 2rem); border: 1px solid var(--line); background: var(--surface); border-radius: 12px; }
+header { color: var(--accent); font-weight: 650; }
+h1 { font-size: 1.55rem; line-height: 1.25; margin: .65rem 0; }
+#owner, #notice { color: var(--text); }
+#details, .buttons { margin-top: 1.2rem; }
+#notice { margin-top: 1.2rem; }
+.buttons { gap: .65rem; align-items: center; }
+a { color: var(--accent); }

@@ -1,0 +1,256 @@
+import 'fake-indexeddb/auto';
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {createRequire} from 'node:module';
+import {join} from 'node:path';
+import {accountKey} from '../extension/core/account-scope.js';
+import {aniListUrl,browserArchive,importedArchive} from '../extension/core/archive.js';
+import {describe,normalizeRule} from '../extension/core/adapters.js';
+import {get,put} from '../extension/core/db.js';
+import {readerReviewRows,planReview} from '../extension/core/library.js';
+import {plannedEntry,readerEntry} from '../extension/core/reader-library.js';
+import {readerPosition} from '../extension/core/reader-position.js';
+import {accountWorks,cachedLinkedReading,readReadingShelf} from '../extension/core/linked-reading.js';
+import {readDecisions} from '../extension/core/reading-decisions.js';
+import {filterWorks,remaining} from '../extension/core/reading-views.js';
+import {pathFor} from '../extension/reading-library-panel.js';
+import {advanceReadingMatches,closeVerifiedReading,currentReadingPlan,parseReadingPosition,
+  previewReadingMatches,previewVerifiedReading,readingCandidates} from '../extension/core/reading-review.js';
+
+const site=process.env.OMNILIST_WEBSITE_SOURCE;
+const oid=i=>String(i).padStart(24,'0');
+const source=i=>String(i).padStart(64,'0');
+const tab=(url,i)=>({id:i+1,windowId:999,groupId:-1,index:i,pinned:false,incognito:false,status:'complete',
+  active:false,pendingUrl:null,title:'Chapter '+i,url});
+const windows=[{id:999,type:'normal',incognito:false}];
+const frame=urls=>browserArchive(urls.map(tab),[],windows,{},'disposable');
+const catalog='https://anilist.co/manga/789/Hidden-Moon';
+const root='https://mangak.io/hidden-moon';
+const chapter=root+'/chapter-12';
+const row={mediaId:oid(1),trackingId:oid(2),title:'Hidden Moon',kind:'MANGA',identified:true,status:'planning',
+  resumeChapter:'12',sources:[{sourceKey:source(1),resolution:'identified',url:chapter,chapter:'12',sourceRevision:1,positions:[]}]};
+
+test('AniList is metadata only, including stale imports, caches, mixed references and old reader rules',async t=>{
+  const acct={origin:'https://hosted.example.test',userId:oid(23)},owner=accountKey(acct);
+  const bad=normalizeRule({host:'reader.example',path:'^/manga/([^/]+)/([^/]+)$'});
+  bad.host='anilist.co';
+  for (const value of [catalog,'https://www.anilist.co.:443/manga/789','https://ANILIST.co/manga/1',
+    'https://preview.anilist.co:444/manga/789/12']) {
+    assert.ok(aniListUrl(value));
+    assert.equal(describe(value,'Title',[bad]),null);
+    assert.equal(readerPosition(value,'12'),false);
+    assert.equal(parseReadingPosition(value,[bad]),undefined);
+  }
+  assert.throws(()=>normalizeRule(bad),/catalog/);
+  assert.equal(aniListUrl('https://anilist.co.reader.example/chapter-1'),false);
+  const local={id:'one',kind:'reading',personalStatus:'planning',title:row.title,references:[{url:catalog}],
+    progress:{resumeUrl:catalog},identities:['catalog:ANILIST:MANGA:789']};
+  assert.equal(plannedEntry(local),false);
+  assert.equal(readerEntry(local),null);
+  const mixed=readerEntry({...local,references:[...local.references,{url:chapter,chapter:'12'}]});
+  assert.deepEqual(mixed.references,[{url:chapter,chapter:'12'}]);
+  assert.equal(mixed.progress.resumeUrl,undefined);
+  assert.equal(local.progress.resumeUrl,catalog);
+  assert.deepEqual(frame([catalog,chapter]).tabs.map(item=>item.url),[chapter]);
+  assert.equal(browserArchive([{...tab(chapter,0),pendingUrl:catalog}],[],windows,{},'disposable').tabs.length,0);
+  assert.deepEqual(importedArchive('bookmarks',[{links:[{url:chapter},{url:catalog}]}]).tabs.map(item=>item.url),[chapter]);
+  const archive=frame([chapter]);
+  archive.tabs.push({...archive.tabs[0],url:catalog,id:'legacy'});
+  assert.equal(planReview(archive,[],[bad]).length,1);
+  assert.equal(readerReviewRows([{tabs:archive.tabs}])[0].tabs.length,1);
+  assert.equal(archive.tabs.length,2);
+  const [work]=accountWorks([row]);
+  const legacy={...work.resume,url:catalog};
+  await put('settings',{id:'linked-reading|'+owner,owner,works:[{...work,resume:legacy,positions:[legacy]}]});
+  const cached=await cachedLinkedReading(owner);
+  assert.equal(cached.works.length,1);
+  assert.equal(cached.works[0].resume,null);
+  assert.equal(cached.works[0].positions.length,0);
+  t.mock.method(globalThis,'fetch',async()=>Response.json({ownerId:acct.userId,rows:[{
+    batchId:oid(4),capture:{sourceKey:source(6),source:{resumeUrl:catalog}},
+  }]}));
+  assert.deepEqual(await readDecisions(acct),{errors:[],cards:[]});
+});
+
+test('a real chapter must match the reader, source, chapter and safe URL, including Webtoon, VIZ and owner rules',()=>{
+  const webtoon='https://www.webtoons.com/en/action/sky-fire/episode-12/viewer?title_no=78&episode_no=13';
+  assert.equal(parseReadingPosition(webtoon).chapter,'12');
+  assert.equal(readerPosition(webtoon,'13',{series:'78'}),true);
+  assert.equal(readerPosition(webtoon,'12',{series:'76'}),false);
+  assert.equal(readerPosition(webtoon+'&episode_no=17','12'),false);
+  assert.equal(readerPosition(webtoon.replace('/episode-12/viewer','/list'),'12'),false);
+  assert.equal(readerPosition('https://www.viz.com/shonenjump/sky-fire-chapter-12/chapter/441?action=read','12'),true);
+  assert.equal(readerPosition('https://www.viz.com/shonenjump/sky-fire-chapter-12/chapter/441?action=view','12'),false);
+  for (const link of [root,chapter.replace('12','13'),chapter+'?token=secret','http://mangak.io/title/chapter-12',
+    'https://reader.example/series/12','https://reader.example/series/abc','https://mangak.io/hidden-moon/chapter-13']) {
+    assert.equal(readerPosition(link,'12'),false);
+  }
+  const custom='https://reader.example/title/sky-fire/12';
+  const rule=normalizeRule({host:'reader.example',origin:'https://reader.example',path:'^/title/([^/]+)/([^/]+)/?$'});
+  assert.equal(parseReadingPosition(custom,[rule]).value,custom);
+  assert.equal(parseReadingPosition(custom),undefined);
+  assert.equal(parseReadingPosition(chapter.replace('mangak.io','mangabuddy.com')).value,chapter);
+});
+
+test('account rows remain independent from links, alternate sites and derived chapter counts',()=>{
+  const privateRow={trackingId:oid(3),mediaId:null,path:'/library#tracking-'+oid(3)};
+  assert.equal(pathFor(privateRow),privateRow.path);
+  for (const path of ['/library#tracking-'+oid(4),'/library?tracking='+oid(3),'//host.test/works/'+oid(3)]) {
+    assert.equal(pathFor({...privateRow,path}),undefined);
+  }
+  const alternate='https://reader.example/hidden-moon/chapter-12';
+  const first={...row,format:'MANGA',sources:[...row.sources,{...row.sources[0],sourceKey:source(2),url:alternate}],
+    selectedSourceKey:source(2),favorite:true,chapterCount:12};
+  const second={...row,identified:false,trackingId:oid(3),mediaId:null,sources:[],status:'reading',chaptersRead:10,
+    chapterCount:12,publishedComplete:true,lastReadAt:'2026-12-01T12:00:00.000Z'};
+  const works=accountWorks([first,second]);
+  assert.equal(works.length,2);
+  assert.equal(works[0].resume.url,alternate);
+  assert.equal(works[0].positions.length,2);
+  assert.equal(remaining(works[0]),null);
+  assert.equal(remaining(works[1]),2);
+  assert.equal(filterWorks(works,{view:'favorites'}).length,1);
+  assert.equal(filterWorks(works,{view:'reading',linked:true}).length,0);
+  assert.equal(filterWorks(works,{view:'completed'}).length,0);
+  assert.equal(filterWorks(works,{view:'recent'})[0].work.trackingId,second.trackingId);
+  assert.equal(filterWorks(works,{website:'mangak.io',group:true})[0].heading,'mangak.io · 1');
+  assert.equal(filterWorks(works,{group:true}).length,2);
+  assert.equal(filterWorks(works,{sort:'remaining'})[0].work.trackingId,second.trackingId);
+  const exact={...row,selectedSourceKey:'exact:'+row.trackingId,sources:[{...row.sources[0],sourceKey:'exact:'+row.trackingId,
+    url:'https://reader.example/title/book/12',origin:'https://reader.example',pattern:'^/title/([^/]+)/([^/]+)/?$',series:'book',
+    positions:[{url:'https://alternate.example/title/book/12',chapter:'12'},{url:'https://alternate.example/title/other/12',chapter:'12'}]}]};
+  assert.deepEqual(accountWorks([exact])[0].positions.map(p=>p.url),['https://reader.example/title/book/12','https://alternate.example/title/book/12']);
+});
+
+test('an older links-only page, a different owner or crossed tracking ID cannot replace the account list',async t=>{
+  const acct={origin:'https://hosted.example.test',userId:oid(3)};
+  const valid={ownerId:acct.userId,accountList:true,rows:[row]};
+  let page=valid;
+  t.mock.method(globalThis,'fetch',async()=>Response.json(page));
+  assert.deepEqual(await readReadingShelf(acct),[row]);
+  for (const changed of [{accountList:false},{ownerId:oid(5)},
+    {rows:[{...row,sources:[{...row.sources[0],trackingId:oid(999)}]}]},{rows:[row,row]}]) {
+    page={...valid,...changed};
+    await assert.rejects(readReadingShelf(acct),/could not confirm/);
+  }
+});
+
+test('review keeps unresolved positions out of the confident batch and only uses visible earlier captures',async()=>{
+  const acct={origin:'https://hosted.example.test',userId:oid(44)},owner=accountKey(acct);
+  const archive=frame([chapter,root+'/extra-bonus',catalog]);
+  const entry={id:'entry',kind:'reading',title:'Blue Sky',references:[{url:'https://mangak.io/blue-sky/chapter-2'}]};
+  const rows=await readingCandidates(owner,archive,[],{entries:[entry,{...entry,id:'another',account:{key:'different'},
+    references:[{url:'https://mangak.io/other-owner/chapter-2'}]}],sources:[],edits:[],rules:[]});
+  assert.equal(rows.length,2);
+  const held=rows.find(row=>row.state==='held');
+  assert.equal(held.positions,2);
+  assert.equal(held.capture,undefined);
+  assert.equal(rows.find(row=>row.state==='preview').title,'Blue Sky');
+});
+
+test('multi-page save survives a lost staging response, a stale match and recovery corruption without duplicating entries',
+  {skip:!site,timeout:120000},async t=>{
+    const req=createRequire(join(site,'package.json'));
+    const {withSite,batches}=req('./server/tests/fixtures/recoverySite.cjs');
+    const {seedReading}=req('./server/tests/fixtures/accountReading.cjs');
+    const Entity=req('./server/models/catalogEntity');
+    const Item=req('./server/models/mediaListItem');
+    const Batch=req('./server/models/readingBatch');
+    const original=globalThis.chrome;
+    const session={},local={},removed=[];
+    function storage(memory) {
+      return {getKeys:async()=>Object.keys(memory),get:async key=>({[key]:structuredClone(memory[key])}),
+        set:async obj=>Object.assign(memory,structuredClone(obj)),remove:async key=>{delete memory[key];}};
+    }
+    const samples=Array.from({length:54},(_,i)=>({title:'Morning Tide '+(i+1),status:'reading',progress:i+5,rating:7}));
+    const urls=samples.map((_,i)=>'https://mangak.io/morning-tide-'+(i+1)+'/chapter-'+(i+6));
+    const live=[...urls,'https://mangak.io/november-skies/chapter-7',catalog].map(tab);
+    globalThis.chrome={runtime:{getURL:path=>'chrome-extension://synthetic/'+path},
+      storage:{session:storage(session),local:storage(local)},windows:{getAll:async()=>windows},
+      tabGroups:{query:async()=>[]},tabs:{query:async()=>structuredClone(live),remove:async id=>{
+        const index=live.findIndex(item=>item.id===id);assert.ok(index>=0);removed.push(id);live.splice(index,1);
+      }}};
+    t.after(()=>{if(original) globalThis.chrome=original;else delete globalThis.chrome;});
+    await withSite(async({account,getOrigin,calls})=>{
+      const me=await account('multi-reader'),other=await account('foreign-reader');
+      const connection={origin:getOrigin(),userId:me.owner,token:me.browser};
+      const owner=accountKey(connection);
+      const ids=await seedReading(me.owner,samples);
+      const fetchReal=globalThis.fetch,requests=[];
+      let disconnect=true;
+      t.mock.method(globalThis,'fetch',async(url,options)=>{
+        assert.equal(new URL(url).origin,getOrigin());
+        const path=new URL(url).pathname;
+        const result=await fetchReal(url,options);
+        const payload=options.body?JSON.parse(options.body):undefined;
+        requests.push({path,size:payload?.captures?.length,key:options.headers['Idempotency-Key']});
+        if (disconnect&&path===batches) {
+          disconnect=false;
+          assert.equal(result.status,202);
+          await result.body.cancel();
+          throw Error('Simulated offline after stage');
+        }
+        return result;
+      });
+      const preview=await previewReadingMatches(connection);
+      assert.equal(preview.rows.filter(row=>row.state==='ready').length,54);
+      assert.equal(preview.rows.filter(row=>row.state==='unmatched').length,1);
+      assert.deepEqual(requests.filter(item=>item.path===batches+'/preview').map(item=>item.size),[50,5]);
+      assert.equal(await Batch.countDocuments({owner:me.owner}),0);
+      assert.equal(removed.length,0);
+      await assert.rejects(advanceReadingMatches(connection,{token:preview.token,mode:'save',selection:[]}),/changed/);
+      await assert.rejects(advanceReadingMatches(connection,{token:preview.token,mode:'save',
+        selection:[preview.rows.find(row=>row.state==='unmatched').sourceKey]}),/changed/);
+      await Entity.updateOne({_id:ids[12].mediaId},{$inc:{identityRevision:1}});
+      const save=()=>advanceReadingMatches(connection,{token:preview.token,mode:'save'});
+      await assert.rejects(save,/Simulated offline/);
+      assert.equal((await currentReadingPlan(owner)).task,'save');
+      await assert.rejects(previewReadingMatches(connection),/interrupted/);
+      await assert.rejects(advanceReadingMatches({...connection,userId:other.owner,token:other.browser},
+        {token:preview.token,mode:'save'}),/changed/);
+      let result;
+      for (let i=0;i<40;i++) {
+        result=await save();
+        if (!result.task) break;
+      }
+      assert.equal(result.task,undefined);
+      const writes=requests.filter(item=>item.path===batches);
+      assert.deepEqual(writes.map(item=>item.size),[50,50,4]);
+      assert.equal(writes[0].key,writes[1].key);
+      assert.notEqual(writes[1].key,writes[2].key);
+      assert.equal(await Batch.countDocuments({owner:me.owner}),2);
+      assert.equal(result.saved,53);
+      assert.match(result.rows.find(row=>row.state==='failed').reason,/changed/);
+      assert.equal((await readDecisions(connection)).cards.length,0);
+      const rows=await readReadingShelf(connection);
+      assert.equal(rows.length,54);
+      assert.equal(rows.filter(row=>row.sources.length===1).length,53);
+      assert.equal(rows.find(entry=>entry.trackingId===ids[12].trackingId).sources.length,0);
+      assert.equal(await Item.countDocuments({user:me.owner,rating:7,status:'reading',companionPrivate:true}),54);
+      assert.equal(removed.length,0);
+      const close=await previewVerifiedReading(connection,preview.token);
+      assert.equal(close.tabs.length,53);
+      assert.equal(close.tabs.some(tab=>tab.url===catalog||tab.url===urls[12]),false);
+      const [backup]=Object.keys(local);
+      const archive=await get('archives',local[backup].id);
+      assert.equal(archive.archive.tabs.length,53);
+      assert.ok(archive.verifiedAt&&archive.readingRecovery);
+      local[backup].archive.tabs=[];
+      await assert.rejects(closeVerifiedReading(connection,{token:preview.token,closeToken:close.token,
+        selectedTabs:[close.tabs[0].tabId]}),/recovery copy/);
+      assert.equal(removed.length,0);
+      const another=await previewReadingMatches(connection);
+      assert.equal(another.rows.filter(row=>row.state==='ready').length,54,
+        'all previously bound sources and the formerly stale row must be selectable');
+      const choice=another.rows.find(row=>row.state==='ready'&&row.title===samples[12].title);
+      let selected=await advanceReadingMatches(connection,{token:another.token,mode:'save',selection:[choice.sourceKey]});
+      while(selected.task) selected=await advanceReadingMatches(connection,{token:another.token,mode:'save'});
+      assert.equal(selected.saved,1);
+      assert.equal(selected.rows.filter(row=>row.state==='skipped').length,53);
+      const one=await previewVerifiedReading(connection,another.token);
+      assert.deepEqual(one.tabs.map(tab=>tab.url),[urls[12]]);
+      assert.equal(removed.length,0);
+      assert.equal(calls.length,0);
+      assert.equal(requests.some(row=>row.path.includes('/enrichment')),false);
+    });
+  });

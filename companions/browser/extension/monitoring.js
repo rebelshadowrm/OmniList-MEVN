@@ -1,65 +1,41 @@
-import {get, transaction} from './core/db.js';
-import {now, webUrl} from './core/archive.js';
+import {webUrl} from './core/archive.js';
+import {followsFeed,publicFeed} from './core/feed-monitor.js';
+import {dateLabel,message,node} from './ui.js';
 
-const pending = new Map();
-
-function receipt(xml) {
-  const document = new DOMParser().parseFromString(xml, 'text/xml');
-  if (document.querySelector('parsererror') || !['rss', 'feed', 'RDF'].includes(document.documentElement.localName)) {
-    throw new Error('This URL did not return an RSS or Atom feed.');
+export function releaseControls(entry,owner,record,refresh) {
+  const game=entry.kind==='game', current=record?.url===entry.feedUrl?record:null;
+  const state=current?.state;
+  const label=state?.changed?'New feed item':current?.enabled?'Automatic release checks on':'Release checks';
+  const controls=node('details',{},node('summary',{text:label}));
+  const send=async(action,fields={})=>{
+    await message('release-feed',{owner,id:entry.id,action,...fields});
+    await refresh();
+  };
+  if (game) {
+    const field=node('input',{type:'url',value:entry.feedUrl??'',placeholder:'https://…'});
+    controls.append(node('label',{},'Game-specific RSS or Atom feed ',field),
+      node('button',{text:'Save feed on this device',click:()=>send('game-url',{url:field.value.trim()})}));
   }
-  const item = document.querySelector('item, entry');
-  const title = item?.querySelector('title')?.textContent?.trim();
-  const link = item?.querySelector('link[rel="alternate"], link');
-  const identity = item?.querySelector('guid, id')?.textContent?.trim() || link?.getAttribute('href') ||
-    link?.textContent?.trim() || [title, item?.querySelector('pubDate, updated, published')?.textContent].filter(Boolean).join('|');
-  return {identity:identity || null, title:title?.slice(0,250) || null};
-}
-
-export function cancelFeed(id) {
-  pending.get(id)?.abort();
-}
-
-export async function refreshFeed(id) {
-  const entry = await get('entries', id);
-  const url = webUrl(entry?.feedUrl);
-  if (!url || !entry.monitoring || entry.monitoring === 'disabled') throw new Error('Save a series-specific RSS or Atom URL and enable monitoring first.');
-  if (entry.feed?.nextAt > Date.now()) throw new Error('Feed is cached. Try again after ' + new Date(entry.feed.nextAt).toLocaleString() + '.');
-  if (pending.size) throw new Error('A feed check is already running in this panel.');
-  const controller = new AbortController();
-  pending.set(id, controller);
-  let result;
-  try {
-    const response = await fetch(url.href, {credentials:'omit', redirect:'error', cache:'no-store',
-      signal:AbortSignal.any([controller.signal, AbortSignal.timeout(10000)])});
-    if (!response.ok || !response.body) throw new Error('Feed returned HTTP ' + response.status + '.');
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let xml = '', size = 0;
-    for (;;) {
-      const {value, done} = await reader.read();
-      if (done) break;
-      size += value.length;
-      if (size > 1024 * 1024) {
-        await reader.cancel();
-        throw new Error('Feed exceeded 1 MiB.');
-      }
-      xml += decoder.decode(value, {stream:true});
+  if (!entry.feedUrl) return controls;
+  if (state?.checkedAt) controls.append(node('p',{text:[state.title,dateLabel(state.checkedAt)].filter(Boolean).join(' · ')}));
+  if (state?.error) controls.append(node('p',{role:'status',text:[state.error,
+    state.nextAt>Date.now()?'Retry after '+dateLabel(state.nextAt):null].filter(Boolean).join(' ')}));
+  if (state?.changed) controls.append(node('p',{text:'Automatic checks pause until you catch up or acknowledge this release.'}),
+    node('button',{text:'Acknowledge release',click:()=>send('acknowledge',{identity:state.identity})}));
+  const approve=async automatic=>{
+    const url=automatic?publicFeed(entry.feedUrl):webUrl(entry.feedUrl);
+    if (!url) throw Error('Use a dedicated HTTPS feed without a login or access token.');
+    if (!await chrome.permissions.request({origins:[url.protocol+'//'+url.hostname+'/*']})) {
+      throw Error('Feed access was declined.');
     }
-    const latest = receipt(xml + decoder.decode());
-    result = {...latest, checkedAt:now(), nextAt:Date.now()+30*60000,
-      changed:!!latest.identity && !!entry.feed?.identity && latest.identity !== entry.feed.identity};
-  } catch (error) {
-    if (controller.signal.aborted) throw new Error('Feed check canceled.');
-    result = {...entry.feed, error:error.message, nextAt:Date.now()+10*60000};
-  } finally {
-    pending.delete(id);
-  }
-  await transaction(['entries'], 'readwrite', async store => {
-    const entries = store('entries');
-    const updated = await entries.get(id);
-    if (updated?.feedUrl === entry.feedUrl) await entries.put({...updated, feed:result});
-  });
-  if (result.error) throw new Error(result.error);
-  return result;
+    await send(automatic?'approve':'check',{url:entry.feedUrl,enabled:automatic});
+  };
+  controls.append(node('div',{class:'buttons'},
+    node('button',{text:'Check release feed',click:()=>approve(false)}),
+    node('button',{text:'Cancel check',click:()=>send('cancel')})));
+  if (current?.enabled) controls.append(node('button',{text:'Stop automatic checks',click:()=>send('approve',{enabled:false})}));
+  else if (followsFeed(entry)) controls.append(node('button',{text:'Check automatically every six hours',click:()=>approve(true)}));
+  else controls.append(node('p',{text:game?'Choose Followed to enable automatic checks.':
+    'Follow this title and select Priority follow or Waiting for a season to enable automatic checks.'}));
+  return controls;
 }

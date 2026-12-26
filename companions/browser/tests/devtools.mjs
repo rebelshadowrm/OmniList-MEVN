@@ -6,12 +6,14 @@ export async function connectTarget(url) {
   });
   let sequence = 0;
   const requests = new Map();
+  const listeners = new Map();
   socket.addEventListener('close', () => {
     for (const request of requests.values()) request.reject(new Error('DevTools target disconnected'));
     requests.clear();
   });
   socket.addEventListener('message', event => {
     const reply = JSON.parse(event.data);
+    if (reply.method) listeners.get(reply.method)?.(reply.params);
     const request = requests.get(reply.id);
     if (!request) return;
     requests.delete(reply.id);
@@ -32,6 +34,7 @@ export async function connectTarget(url) {
   });
   return {
     send,
+    on(method,listener) { listeners.set(method,listener); },
     async evaluate(expression) {
       const result = await send('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true, userGesture: true});
       if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);

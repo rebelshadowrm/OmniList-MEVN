@@ -12,6 +12,14 @@ The reading library continues to show manga and other reading titles. Mixed arch
 
 The same rules apply to the archived and current tab throughout preview and execution. Creating a preview leaves all tabs open. A confirmed preview only authorizes its listed tab IDs. Execution rechecks URL, pin and active state, window and stack membership, review status, and protection. A rename or newly saved rule can disqualify an approved tab. The browser’s tab removal API takes IDs and has no atomic compare-and-close operation.
 
+## Account-backed actions
+
+**Scan & Sync this window** can enroll eligible F95 threads as planned games. A compatible Website can save an unresolved F95 identity on a page flagged **Details under review**. Game enrollment keeps existing account history. Installed and update labels still depend on explicit evidence.
+
+A verified archive offers separate actions for duplicate tabs, games with saved progress, and saved new interests. Duplicate cleanup requires an unchanged matching tab to remain open. The other two actions check the Website's account evidence, then revalidate the exact open tabs before confirmation. Game listings and protected tabs stay open.
+
+Run `npm run test:duplicate-cleanup` for the explicit preview, stale-tab check, confirmed removal and restore flow in a disposable profile.
+
 ## Optional status evidence
 
 The inbox starts at **Unknown**. Import a local evidence snapshot under **F95 inbox**. Import replaces the previous snapshot. Fields have to refer to the exact F95 thread ID. OmniList stores the recognized observations locally and does not use file paths, browsing history or URLs from this format.
@@ -44,5 +52,3 @@ The browser does not contact Desktop or a catalog to generate this snapshot. An 
 ## Verification
 
 Run `npm test` and `npm run test:vivaldi`. The latter starts a headless Vivaldi instance with a fresh synthetic profile and a loopback-only fixture proxy. Content scripts, archive upload, library review, inbox, settings, preview and reading resume run through the extension. The fixture intercepts the download and tab-removal transports. It records what would reach the removal call and leaves all synthetic tabs open until browser teardown. There is no personal profile access, foreground window, mouse input, production login or remote download.
-
-[Sanitized headless receipt](../artifacts/headless-milestone-results.json) · [Core regressions](../artifacts/f95-core-results.tap)
