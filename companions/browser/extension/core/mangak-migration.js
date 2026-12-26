@@ -4,6 +4,7 @@ import {readPrivateAliasResponse} from './private-aliases.js';
 
 export const mangaK = 'https://mangak.io';
 export const mangaBuddy = 'https://mangabuddy.com';
+export const legacyReader=origin=>origin===mangaBuddy||origin==='https://www.mangabuddy.com';
 const slug = '[a-z0-9][a-z0-9_-]{0,179}';
 const landing = new RegExp('^/('+slug+')/?$', 'i');
 // The site redirects a short series handle to /titles/<case-sensitive ID>-<slug>.
@@ -43,14 +44,15 @@ export function chapterLabel(url,chapter) {
 }
 
 export function mangaKLocator(url) {
-  const match = capture.exec(url.pathname);
-  if (![mangaK,mangaBuddy].includes(url.origin) || !match) return null;
-  return {root:mangaK+'/'+match[1], legacy:url.origin===mangaBuddy};
+  const legacy=legacyReader(url.origin);
+  const match = capture.exec(legacy?url.pathname.replace(/^\/manga\//u,'/'):url.pathname);
+  if ((!legacy&&url.origin!==mangaK)||!match||reservedPages.test(match[1])) return null;
+  return {root:mangaK+'/'+match[1], legacy};
 }
 
 export function describeMangaKCapture(url,title) {
   if (!url || !mangaKLocator(url)) return null;
-  const [,series,chapter]=capture.exec(url.pathname);
+  const [,series,chapter]=capture.exec(legacyReader(url.origin)?url.pathname.replace(/^\/manga\//u,'/'):url.pathname);
   return {kind:'reading',source:url.hostname,sourceSeriesId:series,
     key:'reading:'+url.hostname+':'+series.toLowerCase(),chapter:chapter??null,
     title:typeof title==='string'&&title.trim()?title.trim():'MangaK series',
@@ -65,6 +67,7 @@ export function mangaKResume(original, root) {
   if (direct?.chapter&&direct.root===root&&url.href===original) return original;
   if (!url || !mangaKLocator(url) || destination?.origin!==mangaK || !landing.test(destination.pathname) ||
       destination.search || destination.hash) return null;
+  if (legacyReader(url.origin)) url.pathname=url.pathname.replace(/^\/manga\//u,'/');
   url.hostname = destination.hostname;
   url.pathname = destination.pathname.replace(/\/$/u,'')+url.pathname.replace(/^\/[^/]+/u,'');
   return url.href;

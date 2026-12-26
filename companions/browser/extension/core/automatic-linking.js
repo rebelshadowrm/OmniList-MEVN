@@ -67,6 +67,7 @@ async function prepareGames(account,job) {
     readGameInterests(account),all('entries')]);
   if (capabilities?.gameInterests?.revision!==1||!capabilities.gameInterests.privateDetails)
     throw Error('This Website cannot save private F95 interests.');
+  job.archiveById=capabilities.gameInterests.archiveById===true;
   const ignored=new Set(),seen=new Set(),disputed=new Set();
   for (const entry of entries.filter(row=>visibleToAccount(row,owner))) {
     for (const key of entry.identities??[]) {
@@ -82,8 +83,10 @@ async function prepareGames(account,job) {
       job.issues.push(issue(item,'Check the conflicting F95 links before adding this thread.'));
       return false;
     }
-    if (known) {job.linked++;return false;}
-    if (item.links.length>50) {
+    if (known?.verified&&known.trackingId) {job.linked++;return false;}
+    const saved=new Set(known?.details?.links??[]);
+    if (known&&item.links.every(link=>saved.has(link))) {job.interests++;return false;}
+    if (new Set([...saved,...item.links]).size>50) {
       job.issues.push(issue(item,'Choose up to 50 links for this thread in F95 Tabs.'));
       return false;
     }
@@ -122,7 +125,7 @@ async function compareGames(account,job) {
 
 async function writeGames(account,job) {
   const {content,key,details}=job.pending;
-  const result=await saveGameInterests(account,content,key,details);
+  const result=await saveGameInterests(account,content,key,details,job.archiveById);
   if (result?.ownerId!==account.userId||!Array.isArray(result.rows)||result.rows.length!==details.length)
     throw Error('Waiting for an account receipt for the F95 interests.');
   for (const {externalId,links} of details) {

@@ -44,6 +44,10 @@ function classify(proof,pc,tracked) {
   }
   if (local?.played) return review('Desktop has no confirmed played version or play status.');
   if (local && !local.installed) return review('Desktop has a mapping with no confirmed installation.');
+  if (proof.state==='available'&&proof.pageReady&&proof.watchlist?.id&&Number.isSafeInteger(proof.watchlist.revision)) {
+    return {state:'archived',reason:'Saved privately with a full OmniList page. No play status required.',
+      actions:['archived','planning']};
+  }
   return {state:pc?.complete?'new':'untracked',reason:pc?.complete?'No matching F95 ID in My List or Desktop.':
     'No matching F95 ID in My List. Desktop coverage is incomplete. You can add this game and keep its tab open.',
     actions:['planning']};

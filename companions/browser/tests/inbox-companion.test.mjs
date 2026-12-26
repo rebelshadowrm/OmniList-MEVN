@@ -34,7 +34,7 @@ test('open thread counts stay separate from account and Desktop evidence across 
     tabs:{query:async()=>structuredClone(tabs),remove:async()=>assert.fail('A scan cannot close any tabs')},
     windows:{getAll:async()=>[{id:1,type:'normal'},{id:2,type:'normal'}]},tabGroups:{query:async()=>[]}};
   const observed=[];
-  let failOne=false,offline=false,complete=false;
+  let failOne=false,offline=false,complete=false,archived=false;
   t.mock.method(globalThis,'fetch',async(url,options)=>{
     const path=new URL(url).pathname;
     assert.equal(new URL(url).origin,WEBSITE_ORIGIN);
@@ -48,7 +48,9 @@ test('open thread counts stay separate from account and Desktop evidence across 
     assert.ok(threads.length<=100);
     observed.push(...threads);
     if (failOne&&threads.includes('10100')) return Response.json({},{status:503});
-    return Response.json({...base,rows:threads.map(thread=>({thread,state:'missing'}))});
+    return Response.json({...base,rows:threads.map(thread=>archived&&thread==='10999'?
+      {thread,state:'available',pageReady:true,verification:'verified',version:'1.0',mediaId:'d'.repeat(24),
+        watchlist:{id:'c'.repeat(24),revision:2}}:{thread,state:'missing'})});
   });
   const scan=await scanInbox(me);
   assert.equal(scan.tabs,1636);
@@ -63,6 +65,13 @@ test('open thread counts stay separate from account and Desktop evidence across 
   assert.match(scan.rows[0].occurrences[0].protected,/Active tab/);
   assert.equal(scan.rows[0].occurrences[1].duplicateOf,10);
   assert.match(scan.rows[1].reason,/Desktop/);
+  archived=true;
+  const stored=await scanInbox(me);
+  assert.equal(stored.counts.archived,1);
+  const preview=await planInbox(me,{},['archived'],['10999']);
+  assert.equal(preview.save.length,0);
+  assert.deepEqual(preview.eligible.map(row=>row.thread),['10999']);
+  archived=false;
   complete=true;
   failOne=true;
   const partial=await scanInbox(me);

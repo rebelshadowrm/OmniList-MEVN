@@ -488,8 +488,8 @@ export async function accountGameHistory(connection,trackingId) {
   return {trackingId,events};
 }
 
-export function saveGameInterests(connection,content,key,details) {
-  return api(connection,'/game-interests',{method:'POST',key,timeout:25000,payload:{confirmed:true,content,details}});
+export function saveGameInterests(connection,content,key,details,archiveById=false) {
+  return api(connection,'/game-interests',{method:'POST',key,timeout:25000,payload:{confirmed:true,content,details,...(archiveById&&{archiveById})}});
 }
 
 export function readingLinksRequest(connection,{after,payload,key}={}) {

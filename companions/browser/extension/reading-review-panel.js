@@ -203,6 +203,12 @@ export function setupReviewMatches({paged,statusLine,refresh}) {
     const result=await message('reading-match-preview',{owner,includeEarlier});
     if (same()) display(result);
   });
+  onClick('readingMetadata',async()=>{
+    if (await chrome.permissions.request({origins:['https://mangak.io/*'],permissions:['webRequest']})) {
+      $('readingMetadata').hidden=true;
+      await preview($('readingEarlier').checked);
+    } else info('MangaK access declined. Your saved links are unchanged.');
+  });
   onClick('readingPreview',()=>preview($('readingEarlier').checked));
   $('readingEarlier').addEventListener('change',()=>preview($('readingEarlier').checked));
   const reset=()=>{

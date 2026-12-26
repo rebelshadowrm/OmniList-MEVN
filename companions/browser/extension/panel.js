@@ -873,7 +873,7 @@ async function displayAutomatic() {
     state.phase==='reading'?'Linking recognized reading tabs…':
     state.phase==='games'?gameProgress+' · Checking your account…':
     state.phase==='done'?['Checked '+count(state.readingTabs,'reading tab'),
-      state.linked&&count(state.linked,'F95 thread')+' already linked',
+      state.linked&&count(state.linked,'F95 thread')+' in My List',
       state.interests&&count(state.interests,'private F95 interest')+' saved',
       state.choices&&count(state.choices,'edition choice'),
       state.issues.length&&count(state.issues.length,'uncertain link')].filter(Boolean).join(' · '):

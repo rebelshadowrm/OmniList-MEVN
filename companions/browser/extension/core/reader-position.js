@@ -1,6 +1,6 @@
 import {compareChapters,describe,describeOfficialReader,isOfficialReader} from './adapters.js';
 import {exactResumeDestination} from './exact-resume.js';
-import {mangaK,mangaBuddy,mangaKPage} from './mangak-migration.js';
+import {mangaK,legacyReader,mangaKPage} from './mangak-migration.js';
 import {safeChapter} from './private-chapters.js';
 import {safeReaderUrl} from './reading-links.js';
 
@@ -27,7 +27,7 @@ export function readerPosition(value,chapter,recipe) {
       (page.chapter===chapter||page.display===chapter));
   }
   if (recipe?.pattern&&recipe.series&&exactResumeDestination({url:value,chapter,source:recipe})) return true;
-  const fromMangaK=[mangaK,mangaBuddy].includes(url.origin);
+  const fromMangaK=url.origin===mangaK||legacyReader(url.origin);
   let path;
   try {path=decodeURIComponent(url.pathname).replace(/\/$/u,'');} catch {return false;}
   const parts=path.split('/').slice(1);

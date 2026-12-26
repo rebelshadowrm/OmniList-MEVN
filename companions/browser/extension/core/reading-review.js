@@ -5,7 +5,7 @@ import {digest,webUrl} from './archive.js';
 import {cleanupPreview,closePreview,inspectBrowser} from './browser.js';
 import {get,put,transaction} from './db.js';
 import {readReadingShelf,sourceId} from './linked-reading.js';
-import {describeMangaKCapture,mangaK,mangaBuddy,mangaKLocator,mangaKPage,mangaKResume} from './mangak-migration.js';
+import {captureMangaKRoot,describeMangaKCapture,mangaK,legacyReader,mangaKLocator,mangaKPage,mangaKResume} from './mangak-migration.js';
 import {readerEntry} from './reader-library.js';
 import {readerPosition} from './reader-position.js';
 import {furthestObservation,publicMetadata} from './reading-batch.js';
@@ -68,7 +68,7 @@ export function parseReadingPosition(raw,rules=[]) {
   let series=parsed.sourceSeriesId??parsed.key.split(':').at(-1);
   let pattern=parsed.rule?.path??(parsed.key.startsWith('reading:viz:')?'viz-shonen-jump':undefined);
   let chapter=parsed.displayChapter??parsed.chapter;
-  const manga=[mangaK,mangaBuddy].includes(target.origin);
+  const manga=target.origin===mangaK||legacyReader(target.origin);
   if (manga) {
     const known=/^\/(?:manga\/)?([a-z0-9][a-z0-9_-]{0,179})\/((?:vol-\d+-)?(?:chapter-|ch-|extra-)([a-z0-9._-]+))\/?$/i.exec(target.pathname);
     if (known) {
@@ -114,6 +114,21 @@ function hostedSourceIndex(shelf) {
   return lookup;
 }
 
+// Only the converted series root can be used for metadata. Never follow
+// redirects to a different series or synthesize a chapter for a tagged URL.
+async function convertedMetadata(group) {
+  if (!group.converted||group.metadata?.metadata?.title||!group.root||!globalThis.chrome?.webRequest?.onHeadersReceived) return;
+  const visited=new Set();
+  let root=group.root;
+  while (visited.size<4&&!visited.has(root)) {
+    visited.add(root);
+    const result=await captureMangaKRoot(root).catch(()=>null);
+    if (result?.status==='resolved'&&result.root===group.root) group.metadata=result.evidence;
+    if (result?.status!=='redirect'||mangaKPage(webUrl(result.root))?.slug!==group.recipe.series) break;
+    root=result.root;
+  }
+}
+
 export async function readingCandidates(owner,archive,shelf,{entries,rules,sources,edits,scan={},automatic=false}) {
   const lookup=hostedSourceIndex(shelf);
   const local=new Map(sources.map(item=>[item.id,item]));
@@ -123,7 +138,7 @@ export async function readingCandidates(owner,archive,shelf,{entries,rules,sourc
   Object.assign(scan,{chapters:0,series:0,unsupported:0});
   const reader=raw=>{
     const url=safeReaderUrl(raw);
-    return url&&([mangaK,mangaBuddy].includes(url.origin)||isOfficialReader(url.origin)||
+    return url&&(url.origin===mangaK||legacyReader(url.origin)||isOfficialReader(url.origin)||
       rules.some(rule=>rule.origin===url.origin||!rule.origin&&rule.host===url.hostname));
   };
   function add(raw,entry,ref,tab) {
@@ -135,6 +150,7 @@ export async function readingCandidates(owner,archive,shelf,{entries,rules,sourc
         return;
       }
       const group=landingPages.get(page.key)??{...page,tabIds:[],entries:new Set(),originals:new Set()};
+      if (legacyReader(webUrl(raw)?.origin)) group.converted=true;
       if (entry) {group.entry??=entry;group.entries.add(entry.id);}
       if (tab) {group.tabIds.push(tab.tabId);group.originals.add(raw);scan.series++;}
       landingPages.set(page.key,group);
@@ -145,7 +161,9 @@ export async function readingCandidates(owner,archive,shelf,{entries,rules,sourc
     const group=groups.get(key)??{...found,positions:new Map(),originals:new Map(),entries:new Set(),
       tabIds:[],priorKeys:new Set(),active:new Set(),captured:false};
     groups.set(key,group);
-    const stored=lookup.get(value);
+    if (legacyReader(webUrl(raw)?.origin)) group.converted=true;
+    const stored=lookup.has(value)?lookup.get(value):lookup.get(raw);
+    if (raw!==value&&lookup.has(raw)&&lookup.has(value)&&lookup.get(raw)?.source.sourceKey!==stored?.source.sourceKey) group.disputed=true;
     if (stored) group.priorKeys.add(stored.source.sourceKey);
     else if (stored===null) group.disputed=true;
     const entryDate=ref?.captures?.find(item=>validTime(item.capturedAt))?.capturedAt??entry?.createdAt;
@@ -184,6 +202,7 @@ export async function readingCandidates(owner,archive,shelf,{entries,rules,sourc
     const {value,recipe,parsed,tabIds,entries,originals}=group;
     const sourceKey=await digest([recipe.origin,parsed.key]);
     if (lookup.has(value)||lookup.has(sourceKey)||pending.has(sourceKey)) continue;
+    await convertedMetadata(group);
     const fields=cleanMetadata(group);
     if (!fields) continue;
     rows.push({sourceKey,title:fields.title,site:new URL(value).hostname,root:group.root,
@@ -200,10 +219,9 @@ export async function readingCandidates(owner,archive,shelf,{entries,rules,sourc
     const prior=group.prior=lookup.get(sourceKey);
     const saved=local.get(sourcePrefix(owner)+sourceKey);
     if (!group.metadata&&saved?.sourceEvidence?.metadata?.title&&saved.root===root&&root) group.metadata=saved.sourceEvidence;
-    const fields=cleanMetadata(group);
     const events=[...positions.values()];
     const selected=positions.get(prior?.source.url)??(active.size===1?positions.get([...active][0]):null)??latestChapter(events);
-    const row={sourceKey,title:fields?.title??parsed.title,site:new URL(group.value).hostname,root,
+    const row={sourceKey,title:parsed.title,site:new URL(group.value).hostname,root,
       entryIds:[...entries],tabIds,originals:[...originals.values()],captured:group.captured,
       chapter:selected?.resumeChapter,url:selected?.resumeUrl,positions:events.length,state:'held'};
     // Manual cleanup can reverify an open tab. Startup must never replay a
@@ -224,7 +242,10 @@ export async function readingCandidates(owner,archive,shelf,{entries,rules,sourc
       row.reason=prior.source.batchId?explain('ambiguous'):'The available editions need to be refreshed.';
       continue;
     }
-    if (prior&&['not-searched','no-match','incomplete','authentication-required','retryable'].includes(prior.source.resolution)&&
+    await convertedMetadata(group);
+    const fields=cleanMetadata(group);
+    row.title=fields?.title??parsed.title;
+    if (prior&&(!group.converted||!group.metadata?.metadata?.title||saved?.sourceEvidence)&&['not-searched','no-match','incomplete','authentication-required','retryable'].includes(prior.source.resolution)&&
         events.every(observed)) {
       row.state='saved';row.mediaId=prior.row.mediaId;
       row.reason='Saved to your list. Catalog details are under review. Tabs stay open.';
@@ -244,6 +265,7 @@ export async function readingCandidates(owner,archive,shelf,{entries,rules,sourc
     if (activity?.resumeUrl===selected.resumeUrl&&validTime(activity.lastRead)) {
       progress.observedAt=new Date(activity.lastRead).toISOString();
     }
+    if (group.converted&&group.metadata) row.sourceEvidence=group.metadata;
     row.capture={sourceKey,...fields,source,progress};
     row.state='preview';
   }
@@ -331,7 +353,7 @@ function visiblePlan(plan) {
   if (!plan) return null;
   const rows=plan.rows.map(({sourceKey,title,chapter,url,site,state,reason,positions,tabIds,captured,existing,originals,root,mediaId})=>
     ({sourceKey,title,chapter,url,site,state,reason,positions,tabCount:tabIds.length,captured,existing,root,mediaId,
-      converted:originals.some(item=>webUrl(item.url)?.origin===mangaBuddy)}));
+      converted:originals.some(item=>legacyReader(webUrl(item.url)?.origin))}));
   rows.sort((a,b)=>phaseOrder.indexOf(a.state)-phaseOrder.indexOf(b.state)||a.title.localeCompare(b.title));
   return {token:plan.token,createdAt:plan.archive.capturedAt,rows,task:plan.task?.mode,scan:plan.scan,
     saved:rows.filter(row=>row.state==='verified').length,closed:plan.closed};
@@ -400,7 +422,7 @@ async function retainSource(plan,row,binding,batchId) {
         (previous.binding.trackingId!==binding.trackingId||previous.binding.mediaId!==binding.mediaId||
          previous.binding.revision>binding.revision)) throw changed();
     const sameBinding=previous?.binding?.trackingId===binding.trackingId&&previous?.binding?.mediaId===binding.mediaId;
-    await table.put({...previous,id,archiveId,...(root&&{root}),
+    await table.put({...previous,id,archiveId,...(root&&{root}),...(row.sourceEvidence&&{sourceEvidence:row.sourceEvidence}),
       entryIds:[...new Set([...previous?.entryIds??[],...entryIds])],
       observations:positionsByAddress(sameBinding?previous.observations:[],observations),
       originals:positionsByAddress(previous?.originals,originals.map(item=>({...item,archiveId}))),

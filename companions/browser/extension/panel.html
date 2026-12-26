@@ -73,6 +73,7 @@
       <div id="bulkReading" hidden>
         <div class="scan-options">
           <label class="check"><input id="readingEarlier" type="checkbox"> Include earlier captures</label>
+          <button id="readingMetadata" type="button">Allow MangaK metadata for MangaBuddy links</button>
           <button id="readingPreview" class="primary">Scan open tabs</button>
         </div>
         <p id="readingScope" class="scan-hint"></p>
@@ -204,7 +205,7 @@
         </div>
         <div id="automaticControls" hidden>
           <label class="check"><input id="automaticEnabled" type="checkbox"> Automatically link recognized tabs</label>
-          <p>Check open tabs at sign-in, startup and when a reader rule or tab changes. Save recognized reading links to My List and F95 threads as private interests. No tabs close. Unrecognized addresses stay on this device.</p>
+          <p>Check open tabs at sign-in, startup and when a reader rule or tab changes. Save recognized reading links to My List and F95 threads as private interests. OmniList looks up new F95 IDs to archive public game details. Your links stay private. No tabs close. Unrecognized addresses stay on this device.</p>
           <button id="automaticCheck">Check open tabs now</button>
         </div>
       </div>
@@ -282,7 +283,7 @@
           <h3 id="readingSyncHeading">Sync reading library</h3>
           <p>Save captured reading titles and resume links to your account.</p>
           <label class="check"><input id="readingBatchProviders" type="checkbox"> Let the Website search public titles in external catalogs when needed</label>
-          <label class="check"><input id="readingBatchMigration" type="checkbox"> Convert saved MangaBuddy links to MangaK before syncing</label>
+          <label class="check"><input id="readingBatchMigration" type="checkbox" checked> Convert saved MangaBuddy links to MangaK before syncing</label>
           <button id="readingBatchStart">Sync reading library</button>
           <button id="readingBatchChoices" hidden>Review editions</button>
           <p id="readingBatchStatus" role="status"></p>

@@ -10,7 +10,7 @@ import {saveArchive} from './library.js';
 import {linkedStatus} from './linked-account.js';
 import {f95Visit} from './private-links.js';
 
-const modes=['duplicates','tracked','installed','planning'];
+const modes=['duplicates','tracked','installed','planning','archived'];
 const planId=account=>'gameInbox|'+accountKey(account);
 const backupKey=id=>'gameRecovery|'+id;
 const receiptKey=id=>'game-inbox|'+id;
@@ -95,7 +95,8 @@ async function inspect(account,scope) {
     const ordinary=occurrences.filter(o=>!o.protected&&!o.deep&&!copies.has(o.tabId)).length;
     const choices=ordinary?[...actions]:[];
     if (occurrences.some(o=>copies.has(o.tabId))) choices.unshift('duplicates');
-    counts[actions[0]??'review']+=ordinary;
+    if (!actions.length) counts.review+=ordinary;
+    for (const name of actions) counts[name]=(counts[name]??0)+ordinary;
     counts.preserved+=occurrences.filter(o=>o.protected||o.deep).length;
     rows.push({thread,key:sourceKey('F95',thread),title:proof?.title||list[0].title||'F95 thread '+thread,
       state,reason,actions:choices,occurrences});
@@ -197,13 +198,14 @@ export async function planInbox(account,scope={},actions,selection) {
       continue;
     }
     const evidence=info.get(thread);
-    const action=evidence.actions.find(action=>row.actions.includes(action)&&actions.includes(action));
-    if (action&&row.state!=='tracked') {
+    const action=actions.includes('planning')&&row.actions.includes('planning')?'planning':
+      evidence.actions.find(action=>row.actions.includes(action)&&actions.includes(action));
+    if (action&&action!=='archived'&&row.state!=='tracked') {
       const task=await makeSave(thread,action,evidence.local);
       if (action==='planning'&&!view.comparison.complete) task.keepOpen=true;
       plan.tasks.push(task);
     }
-    if (action&&row.state==='tracked') plan.proofs[thread]=evidence.proof;
+    if (action==='archived'||action&&row.state==='tracked') plan.proofs[thread]=evidence.proof;
     if (action==='installed') plan.local[thread]=evidence.local;
     for (const {tabId,url,deep,windowId,groupId,stack} of row.occurrences) {
       const survivor=actions.includes('duplicates')&&copies.get(tabId);
@@ -336,6 +338,12 @@ async function proofReason(account,plan,candidate,tracking) {
     // Even without enrollment, a live authenticated read must bind this
     // preview to the current owner. Missing PC coverage is allowed here.
     await readDesktopInventory(account);
+    return;
+  }
+  if (action==='archived') {
+    const page=(await readGameProof(account,[thread])).get(thread);
+    if (page?.state!=='available'||!page.watchlist?.id||!page.pageReady||
+        await digest(page)!==await digest(plan.proofs[thread])) return 'Saved game changed. Preview again.';
     return;
   }
   const pc=await readDesktopInventory(account);

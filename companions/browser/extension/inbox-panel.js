@@ -2,6 +2,7 @@ import {$,action,currentOwnerKey,dateLabel,message,node,option,reviewSelection} 
 
 const actions = {
   duplicates:'Close extra open tabs',
+  archived:'Close saved games without adding to My List',
   tracked:'Close tabs for games in My List',
   installed:'Link installed or played games',
   planning:'Add to My List · Plan to Play',
@@ -50,11 +51,12 @@ function pickGames(data,preview,scan) {
   const active=row=>row.actions.some(name=>checked.has(name));
   const included=row=>active(row)&&!excluded.has(row.thread);
   const selected=()=>rows.filter(included);
-  const countTabs=row=>row.occurrences.filter(tab=>checked.has(tabAction(row,tab))).length;
+  const countTabs=row=>row.occurrences.filter(tab=>checked.has(tabAction(row,tab))||tabAction(row,tab)==='archived'&&checked.has('planning')).length;
   const unavailable=check.checked<data.games;
   const noInventory=!check.complete&&check.coverage!=='partial';
   const noMatches={
     duplicates:'No removable copies in these windows.',
+    archived:'No untracked games with a complete saved page.',
     tracked:unavailable?'Some My List checks failed. Scan again to retry.':check.accountMatches?
       'Account matches are protected or still need page verification.':'No tracked F95 threads matched these tabs.',
     installed:noInventory?'No current Desktop inventory is available.':unavailable?'Some My List checks failed.':
@@ -64,6 +66,7 @@ function pickGames(data,preview,scan) {
   };
   const descriptions={
     duplicates:'Extra copies of the same open thread. Keeps one unless it qualifies for another action.',
+    archived:'Keep the private game and its full page. Plan to Play takes priority if both are selected.',
     tracked:'Already verified on your account, including unstarted games.',
     installed:'Add confirmed Desktop matches to your account first.',
     planning:'No match in My List or known Desktop games. Selected entries follow your profile visibility.',
@@ -78,7 +81,7 @@ function pickGames(data,preview,scan) {
       render();
     });
     fieldset.append(node('label',{class:'check'},input,node('span',{},
-      node('strong',{text:text+' · '+number(counts[name],'tab')}),
+      node('strong',{text:text+' · '+number(counts[name]??0,'tab')}),
       node('small',{text:counts[name]?descriptions[name]:noMatches[name]}))));
   }
 

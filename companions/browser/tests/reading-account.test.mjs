@@ -30,6 +30,27 @@ const chapter=root+'/chapter-12';
 const row={mediaId:oid(1),trackingId:oid(2),title:'Hidden Moon',kind:'MANGA',identified:true,status:'planning',
   resumeChapter:'12',sources:[{sourceKey:source(1),resolution:'identified',url:chapter,chapter:'12',sourceRevision:1,positions:[]}]};
 
+test('MangaBuddy metadata comes from the converted MangaK series, retaining the private original',async t=>{
+  const before=globalThis.chrome;
+  t.after(()=>{globalThis.chrome=before;});
+  globalThis.chrome={permissions:{contains:async()=>true},runtime:{getURL:()=> 'chrome-extension://test/'},
+    webRequest:{onHeadersReceived:{addListener(){},removeListener(){}}}};
+  const calls=[];
+  t.mock.method(globalThis,'fetch',async(url,opts)=>{
+    calls.push([url,opts.credentials]);
+    const data={query:{slug:'hidden-moon'},props:{pageProps:{initialManga:{name:'The Lost Moon',
+      slug:'hidden-moon',altNames:[{name:'Lunar Sky'}],authors:[{name:'Test Writer'}]}}}};
+    return new Response('<script id="__NEXT_DATA__">'+JSON.stringify(data)+'</script>',{headers:{'Content-Type':'text/html'}});
+  });
+  const old=chapter.replace('mangak.io','mangabuddy.com');
+  const [entry]=await readingCandidates('fixture',frame([old]),[],{entries:[],sources:[],edits:[],rules:[]});
+  assert.deepEqual(calls,[[root,'omit']]);
+  assert.equal(entry.capture.title,'The Lost Moon');
+  assert.ok(entry.capture.aliases.includes('Lunar Sky'));
+  assert.equal(entry.capture.source.resumeUrl,chapter);
+  assert.equal(entry.originals[0].url,old);
+});
+
 test('AniList is metadata only, including stale imports, caches, mixed references and old reader rules',async t=>{
   const acct={origin:'https://hosted.example.test',userId:oid(23)},owner=accountKey(acct);
   const bad=normalizeRule({host:'reader.example',path:'^/manga/([^/]+)/([^/]+)$'});
@@ -90,6 +111,7 @@ test('a real chapter must match the reader, source, chapter and safe URL, includ
   assert.equal(parseReadingPosition(custom,[rule]).value,custom);
   assert.equal(parseReadingPosition(custom),undefined);
   assert.equal(parseReadingPosition(chapter.replace('mangak.io','mangabuddy.com')).value,chapter);
+  assert.equal(parseReadingPosition(chapter.replace('mangak.io','www.mangabuddy.com/manga')).value,chapter);
 });
 
 test('account rows remain independent from links, alternate sites and derived chapter counts',()=>{
