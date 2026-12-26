@@ -1,5 +1,6 @@
 const {createHash} = require('node:crypto')
 const {Artwork} = require('../models/pageArchive')
+const {reserveArtwork} = require('./artworkBudget')
 const Entity = require('../models/catalogEntity')
 const Source = require('../models/entitySource')
 const {verifiedGameSource} = require('./gamePageDetails')
@@ -71,6 +72,18 @@ async function gameRendition(bytes,mime) {
     return {bytes:small,mime:'image/webp',originalSize:bytes.length,storedHash:createHash('sha256').update(small).digest('hex')}
 }
 
+// Keep the original URL identity, animation, resolution and pixel values.
+async function pageRendition(bytes,mime) {
+    if (mime!=='image/png' || bytes.length<6500 || bytes.includes('acTL')) return {bytes,mime}
+    const sharp=require('sharp')
+    const input=sharp(bytes,{limitInputPixels:24000000}).timeout({seconds:4})
+    const meta=await input.metadata()
+    if (meta.pages>1 || meta.depth!=='uchar' || meta.orientation>1 || meta.hasProfile) return {bytes,mime}
+    const small=await input.webp({lossless:true,effort:3}).toBuffer()
+    if (small.length>bytes.length*0.94) return {bytes,mime}
+    return {bytes:small,mime:'image/webp',originalSize:bytes.length,storedHash:createHash('sha256').update(small).digest('hex')}
+}
+
 async function storeImage(source,{game=false,refresh=false,signal=AbortSignal.timeout(4500),checked=false}={}) {
     const old = checked ? null : await Artwork.findOne({source}).sort({storedAt:-1}).select('_id general').lean()
     if (!refresh && old) {
@@ -78,9 +91,10 @@ async function storeImage(source,{game=false,refresh=false,signal=AbortSignal.ti
         return prefix+old._id
     }
     try {
+        if (!await reserveArtwork()) return old && prefix+old._id
         const {bytes,mime} = await download(source,signal,game)
         const hash = createHash('sha256').update(bytes).digest('hex')
-        const display = game ? await gameRendition(bytes,mime).catch(()=>({bytes,mime})) : {bytes,mime}
+        const display = await (game ? gameRendition : pageRendition)(bytes,mime).catch(()=>({bytes,mime}))
         const insert = {...display,source,storedAt:new Date()}
         // Build a companion-sized image at the same time as the provider
         // page. A decoder failure must not discard the archived original.
@@ -88,6 +102,7 @@ async function storeImage(source,{game=false,refresh=false,signal=AbortSignal.ti
             const jpeg=await require('./thumbnailImage').thumbnail(bytes).catch(()=>null)
             if (jpeg) insert.thumbnail=jpeg
         }
+        if (!await reserveArtwork(display.bytes.length+(insert.thumbnail?.length??0))) return old && prefix+old._id
         await Artwork.updateOne({_id:hash},{$setOnInsert:insert,...(!game && {$set:{general:true}})},{upsert:true})
         return prefix+hash
     } catch {
@@ -234,4 +249,4 @@ async function archiveGamePreviews(previews,{signal,timeoutMs=4500}={}) {
     }
     return results
 }
-module.exports = {gameRendition,archiveArtwork,retainedArtwork,gameArtwork,archiveGamePreviews,serve,publicImage,own,prefix,imageType}
+module.exports = {gameRendition,pageRendition,archiveArtwork,retainedArtwork,gameArtwork,archiveGamePreviews,serve,publicImage,own,prefix,imageType}

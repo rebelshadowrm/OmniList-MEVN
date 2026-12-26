@@ -27,9 +27,10 @@ async function processNext(localPass) {
 }
 
 function worker(localPass) {
-    let running
+    let running, retryAt=0
     const timer = setInterval(() => {
-        if (!running) running = processNext(localPass).catch(error => {
+        if (!running && Date.now()>=retryAt) running = processNext(localPass).catch(error => {
+            retryAt=Date.now()+(error.code===8000 ? 60000 : 5000)
             console.error('Saved reading search will retry',error.name,error.code ?? '')
         }).finally(() => { running = null })
     },localPass ? 250 : 750)
