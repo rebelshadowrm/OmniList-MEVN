@@ -18,13 +18,10 @@ const recordSchema = new mongoose.Schema({
     decision: {type: String, enum: ['unresolved', 'source', 'manual', 'rejected'], default: 'unresolved'},
     rejectedEntities: {type: [String], default: []},
     personal: mongoose.Schema.Types.Mixed,
-    archiveAt: {type:Date,select:false},
-    archiveAttempts: {type:Number,select:false},
     card: {type: mongoose.Schema.Types.Mixed, select: false},
     provenance: {type: [mongoose.Schema.Types.Mixed], default: []},
     revision: {type: Number, default: 0},
 }, {timestamps: true, collection: 'discoveryObservations'})
-recordSchema.index({archiveAt:1},{sparse:true})
 recordSchema.index({user: 1, key: 1}, {unique: true})
 recordSchema.index({user:1,provider:1,kind:1,_id:1})
 const draftSchema = new mongoose.Schema({

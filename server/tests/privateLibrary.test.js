@@ -17,7 +17,7 @@ const metadata={title:'Saved game',developer:'Synthetic Studio',tags:['strategy'
     description:'A quiet expedition.',links:[link],version:'0.9',capturedAt}
 const data={format:'omnilist.game-discovery',version:1,exportedAt:capturedAt,
     records:[{id:randomUUID(),title:'Synthetic',discoveredAt:capturedAt,aliases:['Test'],sources:[source]}]}
-const submit={confirmed:true,content:data,details:[{externalId,...metadata}]}
+const submit={confirmed:true,archiveById:false,content:data,details:[{externalId,...metadata}]}
 const manual={url,title:'Niche reader',tags:['wuxia'],chapter:'234',author:'Test',readAt:capturedAt}
 
 test('exact private URLs stay in their own thread and reject paths, keys, mirrors and inconsistent snapshots',()=>{

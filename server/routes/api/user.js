@@ -29,7 +29,7 @@ function daysRemaining(ms) {
 
 const validId = value => typeof value === 'string' && /^[a-f0-9]{24}$/i.test(value)
 const isModerator = role => role === 'ADMIN' || role === 'MOD'
-const publicFields = authorFields + ' bgImg userProfile userPreferences'
+const publicFields = authorFields + ' bgImg userProfile userPreferences profilePrivate'
 
 router.use((req, res, next) => { res.set('Cache-Control', 'private, no-store'); next() })
 
@@ -49,12 +49,14 @@ router.get('/:id', authenticateToken, async (req, res) => {
     const query = UserModel.findById(id)
     const user = await (owner ? query : query.select(publicFields))
     if (!user) return res.sendStatus(400)
+    if (!owner && user.profilePrivate) return res.sendStatus(404)
     res.send(owner ? ownerAccount(user) : await publicUserResult(req, publicProfile(user)))
 })
 
 router.get('/username/:username', authenticateToken, async (req, res) => {
     const user = await UserModel.findOne({userName: req.params.username}).select(publicFields)
     if (!user) return res.sendStatus(400)
+    if (user.profilePrivate && String(user._id)!==req.user?.user?._id) return res.sendStatus(404)
     res.send(await publicUserResult(req, publicProfile(user)))
 })
 
@@ -107,6 +109,10 @@ router.put('/:id', authenticateToken, async (req, res) => {
                     }
 
                     user.userName = nextUserName
+                }
+                if (req.body?.profilePrivate!==undefined) {
+                    if (typeof req.body.profilePrivate!=='boolean') return res.sendStatus(400)
+                    user.profilePrivate=req.body.profilePrivate
                 }
                 user.firstName = req?.body?.firstName ?? user.firstName
                 user.lastName = req?.body?.lastName ?? user.lastName

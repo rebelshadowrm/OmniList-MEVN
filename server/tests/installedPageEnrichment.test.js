@@ -27,6 +27,39 @@ const cache = (id,title,patch={}) => rememberGameEvidence('F95',[{externalId:id,
 const read = item => Item.findById(item.trackingId).select('+notes +installedVersion +savedVersion +companion +mediaIdentityId').lean()
 const result = value => value.results[0].outcome.saved
 
+test('browser searches existing shared pages across users before creating a Plan to Play entry',async()=>{
+    await withSite(async({account,send,restart})=>{
+        const a=await account('catalog-owner'),b=await account('catalog-browser')
+        await restart('',false,'http://127.0.0.1:1')
+        const page=create('a','Far Harbor')
+        page.media.developer='Ocean Works'
+        const first=result(await send(api+'/imports',a.desktop,body(page),200,randomUUID()))
+        await cache('80914','Far Harbor')
+        const row={baseRevision:0,media:{kind:'GAME',title:'F95 thread 80914',allowPublicPlaceholder:true,
+            externalRefs:[{domain:'GAME',provider:'F95',externalId:'80914'}]},patch:{status:'planning'},
+            returnLinks:['https://f95zone.to/threads/far-harbor-v2.80914/']}
+        const saved=result(await send(api+'/imports',b.browser,body(row),200,randomUUID()))
+        assert.equal(saved.mediaId,first.mediaId)
+        assert.notEqual(saved.trackingId,first.trackingId)
+        assert.equal(saved.tracking.status,'planning')
+        assert.equal(saved.tracking.visibility,'public')
+        assert.equal((await read(first)).status,'playing')
+        assert.equal((await read(first)).companion?.gameLinks,undefined)
+        const again=result(await send(api+'/imports',b.browser,body(row),200,randomUUID()))
+        assert.equal(again.trackingId,saved.trackingId)
+        assert.equal(await Source.countDocuments({entityId:first.mediaId,source:'F95'}),1)
+        const c=await account('catalog-played')
+        const evidence={revision:1,capturedAt:new Date().toISOString(),complete:false,records:[{
+            externalId:'80914',installed:true,played:true,ambiguous:false,saveOnly:false,
+            playedStatus:'completed',playedVersion:'1.2'}]}
+        await send(api+'/desktop-inventory',c.desktop,evidence,200,undefined,'PUT')
+        const played=result(await send(api+'/imports',c.browser,body(row),200,randomUUID()))
+        assert.equal(played.mediaId,first.mediaId)
+        assert.equal(played.tracking.status,'completed')
+        assert.equal(played.tracking.lastPlayedVersion.value,'1.2')
+    })
+})
+
 test('planning and Desktop intake converge in both orders without resetting play state',async()=>{
     await withSite(async({account,send,restart})=>{
         const a=await account('opposite-game')
@@ -43,6 +76,21 @@ test('planning and Desktop intake converge in both orders without resetting play
         assert.equal(linked.providerRefs[0].externalId,'80801')
         assert.equal((await read(first)).rating,8)
         assert.equal((await read(first)).status,'playing')
+        const link='https://f95zone.to/threads/blue-harbor.80801/page-5#post-79'
+        const captured={confirmed:true,content:{format:'omnilist.game-discovery',version:1,
+            exportedAt:new Date().toISOString(),records:[{id:randomUUID(),title:'Browser label',aliases:[],
+                discoveredAt:new Date().toISOString(),sources:[{provider:'F95',externalId:'80801'}]}]},
+            details:[{externalId:'80801',links:[link]}]}
+        const capture=()=>send(api+'/game-interests',a.browser,captured,200,randomUUID())
+        for (const {rows:[page]} of [await capture(),await capture(),await send(api+'/game-interests?thread=80801',a.browser)]) {
+            assert.equal(page.trackingId,first.trackingId)
+            assert.equal(page.mediaId,first.mediaId)
+            assert.equal(page.tracking.status,'playing')
+            assert.equal(page.tracking.rating,8)
+            assert.deepEqual(page.details.links,[link])
+        }
+        assert.equal(await require('../models/discovery').Observation.countDocuments({user:a.owner,threadId:'80801'}),0)
+        assert.deepEqual((await read(first)).companion.gameLinks['80801'],[link])
         assert.equal(result(await write(a.browser,plan('80801'))).trackingId,first.trackingId)
         await cache('80802','Sunrise')
         const second=result(await write(a.browser,plan('80802')))

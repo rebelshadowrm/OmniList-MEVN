@@ -51,12 +51,13 @@ router.use((req, res, next) => {
 router.get('/:username', async (req, res) => {
     if (req.params.username.length > 128) return res.sendStatus(404)
     const profile = await User.findOne({userName:req.params.username})
-        .select('userName status img imgAlt bgImg userPreferences.themes.profileTheme').lean()
+        .select('userName status img imgAlt bgImg profilePrivate userPreferences.themes.profileTheme').lean()
     if (!profile || (profile.status ?? 'OK') !== 'OK') return res.sendStatus(404)
     const signedIn = Boolean(req.user)
     const isOwner = req.user?.user?._id === String(profile._id)
+    if (!isOwner && profile.profilePrivate) return res.status(404).json({message:'Profile unavailable'})
     const rows = await Item.find({user:profile._id, ...(!isOwner && {companionPrivate:{$ne:true}})})
-        .select(publicFields + (isOwner ? ' +companion +mediaIdentityId' : '')).lean()
+        .select(publicFields + (isOwner ? ' +companion +mediaIdentityId' : ' companion.completedChapter')).lean()
     // Older companion imports can have a shared identity but no website catalogEntityId.
     // Only use a shared work of the right kind as a fallback for non-AniList titles.
     const fallbackIds = isOwner ? rows.filter(row => !row.catalogEntityId && row.mediaIdentityId &&
@@ -113,6 +114,9 @@ router.get('/:username', async (req, res) => {
         const id = String(game ? row.catalogEntityId : row.entityRef?.externalId ?? row.externalId ?? row.sourceId ?? row.mediaId ?? row.animeId ?? '')
         const externalId = /^[a-z\d_.-]{1,180}$/i.test(id) ? id : undefined
         const privateEntry = row.companionPrivate === true
+        const completed = row.companion?.completedChapter
+        const progress = mediaType==='MANGA' && !(row.progress>=0) && /^\d+(?:\.\d+)?$/.test(completed)
+            ? Number(completed) : row.progress
         // Navigation and permission to edit a tracking record are independent.
         // An ID from MAL or Kitsu is not interchangeable with an AniList ID.
         const provider = row.entityRef?.provider ?? row.source
@@ -131,7 +135,7 @@ router.get('/:username', async (req, res) => {
             ...((isOwner || !privateEntry) && aniListId && {aniListId:id}),
             ...(isOwner && reading.has(String(row._id)) && {reading:reading.get(String(row._id))}),
             ...((!privateEntry || isOwner) && !game && workId && {workId:String(workId)}),
-            progress:row.progress, progressTotal:row.progressTotal ?? row.totalEpisodes, progressUnit:row.progressUnit,
+            progress, progressTotal:row.progressTotal ?? row.totalEpisodes, progressUnit:row.progressUnit,
             image:publicImage(row.image), genres:[...new Set([...facets(row.genres ?? []), ...(gameTags.get(id) ?? [])])].slice(0,80),
             ...(game && {classifications:[...new Set([game.kind,...(game.classifications ?? [])])].filter(kind => ['VN','AVN'].includes(kind))}),
             ...(!privateEntry && row.entityRef?.provider === 'OMNILIST' && !game && {firstPartyReading:true}),

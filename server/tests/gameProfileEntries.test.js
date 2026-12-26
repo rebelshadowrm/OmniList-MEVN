@@ -139,6 +139,11 @@ test('a corrected Desktop game is a normal catalog and profile entry, with priva
             assert.ok([first.mediaId,second.mediaId].includes(row.externalId))
             assert.equal(row.gameLinks,undefined)
         }
+        await User.updateOne({_id:a.owner},{$set:{profilePrivate:true}})
+        await send(profile+'?includeAdult=true',b.website,undefined,404)
+        await send(profile,null,undefined,404)
+        assert.equal((await send(profile,a.website)).isOwner,true)
+        await User.updateOne({_id:a.owner},{$set:{profilePrivate:false}})
         const own=await send(profile,a.website)
         assert.ok(own.rows.every(row=>row.gameLinks.review && !row.gameLinks.privatePage && row.editable))
         assert.equal((await send(profile,null)).rows.length,0)

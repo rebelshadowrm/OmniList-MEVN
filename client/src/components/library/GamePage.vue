@@ -1,13 +1,13 @@
 <template>
-  <article class="flow" aria-label="Private game">
+  <article class="flow" aria-label="My List">
     <div class="toolbar space">
       <RouterLink to="/discovery/games">All my games</RouterLink>
-      <p class="eyebrow">Private game · F95 {{ row.externalId }}</p>
+      <p class="eyebrow">My List · F95 {{ row.externalId }}</p>
     </div>
     <section class="panel flow">
       <div class="toolbar space">
         <div>
-          <h2>{{ row.title }}</h2>
+          <h2><RouterLink v-if="row.mediaId" :to="'/games/'+row.mediaId">{{ row.title }}</RouterLink><template v-else>{{ row.title }}</template></h2>
           <p v-if="d.developer">{{ d.developer }}</p>
         </div>
         <a :href="row.returnUrl" class="button" target="_blank" rel="noreferrer noopener">Open F95 thread</a>
@@ -17,7 +17,7 @@
         <span v-if="game.grade" class="chip">Grade {{ game.grade }}</span>
         <span>{{ game.rating == null ? 'Unrated' : game.rating + '/10' }}</span>
         <span v-if="row.tracking?.progress!=null">{{ row.tracking.progress }}% progress</span>
-        <span class="chip">{{ row.verified ? 'Verified catalog identity' : 'Private source ID' }}</span>
+        <span class="chip">{{ row.verified ? 'Verified catalog identity' : 'Source needs verification' }}</span>
         <span v-if="row.review==='deferred'">Deferred</span>
       </div>
       <p v-if="row.privateTracking" role="status">This history is private. The catalog has yet to verify this thread. Keep the tab open until you check the match.</p>
@@ -88,7 +88,7 @@
     </div>
     <div class="toolbar">
       <button v-if="row.state==='ignored'" :disabled="busy" @click="change('restore')">Restore interest</button>
-      <button v-else-if="row.state!=='watchlist'&&!row.tracking" :disabled="busy" @click="change('save')">Save private interest</button>
+      <button v-else-if="row.state!=='watchlist'&&!row.tracking" :disabled="busy" @click="change('save')">Save link</button>
       <button class="secondary" :disabled="busy" @click="change('review',{decision:row.review==='deferred'?'open':'deferred'})">
         {{ row.review==='deferred'?'Return to review':'Defer review' }}
       </button>

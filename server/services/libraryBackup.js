@@ -67,6 +67,7 @@ async function snapshot(context,readOnly,{includeCatalog=true}={}) {
             stale:Boolean(exact.stale || exact.mediaId !== value.media.id)}
         return {id,workId:value.media.id,title:item.title,catalogued:Boolean(item.catalogEntityId),
             createdAt:item.createdAt ?? null,updatedAt:item.updatedAt ?? null,personal:pick(value,personalKeys),
+            ...(item.companion?.gameLinks && {gameLinks:item.companion.gameLinks}),
             ...(item.companion?.resumeSourceKey && {resumeSourceKey:item.companion.resumeSourceKey}),
             ...(exactResume && {exactResume})}
     })
@@ -209,6 +210,7 @@ function copyPrivate(owner,file,keys){
 function toItem(owner,work,item) {
     const p = item.personal
     const companion = {...pick(p,['following','monitoring','readingSources','completedChapter','resumeChapter']),
+        ...(item.gameLinks && {gameLinks:item.gameLinks}),
         ...(item.resumeSourceKey && {resumeSourceKey:item.resumeSourceKey})}
     const row = {...listShape(work),_id:new ObjectId(),user:owner,title:item.title,mediaIdentityId:work.id,
         companionPrivate:work.provisional || p.visibility === 'private',

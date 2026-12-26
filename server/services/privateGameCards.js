@@ -16,7 +16,7 @@ function safe(value,field,max) {
     try{return input.text(value.replace(/\s+/g,' ').trim().slice(0,max),field,max)}catch{return undefined}
 }
 function providerDetails(source) {
-    if(!source?.lastSuccessAt||!source.metadata?.title)return {}
+    if(!source?.metadata?.title||!source.lastSuccessAt&&source.error?.code!=='not_found')return {}
     const m=source.metadata
     return Object.fromEntries(Object.entries({title:safe(m.title,'title',240),version:safe(m.currentVersion,'version',80),
         description:safe(m.description,'description',3000),developer:safe(m.developer,'developer',160),
@@ -53,7 +53,7 @@ async function readCards(owner,session,{after,thread,limit=50}={}) {
             {$match:{user:new ObjectId(String(owner)),mediaType:'GAME',catalogEntityId:{$type:'objectId'}}},
             {$lookup:{from:Source.collection.name,localField:'catalogEntityId',foreignField:'entityId',as:'link'}},
             {$unwind:'$link'},
-            {$match:{'link.source':'F95','link.lastSuccessAt':{$ne:null},'link.metadata.title':{$type:'string',$ne:''},
+            {$match:{'link.source':'F95',
                 ...(thread&&{'link.externalId':thread})}},
             {$project:{_id:'$link._id',externalId:'$link.externalId',entityId:'$link.entityId',title:1}},
         ]).session(session)
@@ -142,7 +142,7 @@ async function project(owner,records,session){
     const tracking=await Item.find({user:owner,mediaType:'GAME',$or:[
         {catalogEntityId:{$in:sources.map(s=>s.entityId)}},
         {mediaIdentityId:{$in:privateRefs.map(r=>r.mediaId)}},{_id:{$in:claims.map(c=>c.trackingId)}},
-    ]}).select('catalogEntityId title status progress rating +mediaIdentityId +installedVersion +playedVersion +personalTags').session(session).lean()
+    ]}).select('catalogEntityId title status progress rating +mediaIdentityId +installedVersion +playedVersion +personalTags +companion').session(session).lean()
     const byGame=new Map(tracking.map(item=>[String(item.catalogEntityId),item]))
     const byId=new Map(tracking.map(item=>[String(item._id),item]))
     const byWork=new Map(tracking.map(item=>[String(item.mediaIdentityId),item]))
@@ -166,8 +166,8 @@ async function project(owner,records,session){
             Boolean(personal.size&&(!linked||personal.size!==1||!personal.has(linked)))
         const verified=Boolean(!conflict&&source?.lastSuccessAt&&source.metadata?.title)
         const privateItem=!source&&!record.entityId&&record.decision!=='rejected'&&personal.size===1?[...personal][0]:null
-        const item=verified?linked:privateItem
-        const provider=verified?providerDetails(source):{}
+        const item=!conflict&&linked?linked:privateItem
+        const provider=!conflict&&source?.metadata?.title?providerDetails(source):{}
         const captured=mergeDetails(record.card?.capture,provider)
         // A later browser visit often only has a URL slug. Prefer the catalog
         // name and retain the saved spelling for search. Owner edits still win.
@@ -176,14 +176,16 @@ async function project(owner,records,session){
         const details={links:[],...captured,...(provider.title&&{title:provider.title}),aliases:dedupe([...(captured.aliases??[]),...aliases],40),
             tags:dedupe([...(captured.tags??[]),...(item?.personalTags??[]).map(v=>safe(v,'tag',64))],32),
             ...record.card?.edits}
-        details.title=details.title||safe(record.title,'title',240)||'F95 '+externalId
+        const savedLinks=(item??linked)?.companion?.gameLinks?.[externalId]??[]
+        if (savedLinks.length) details.links=[...new Set([...details.links,...savedLinks])]
+        details.title=details.title||safe(item?.title,'title',240)||safe(record.title,'title',240)||'F95 '+externalId
         details.capturedAt??=iso(record.createdAt)
         const played=last.get(String(item?._id))
         const release=releases(record,verified?source:null,item)
         if(conflict)release.hasUpdate=null
         return {id:String(record._id),provider:'F95',externalId,title:details.title,details,
             state:record.state,revision:record.revision??0,conflict,verified,
-            trackingId:verified&&item?String(item._id):null,mediaId:verified?mediaId:null,
+            trackingId:!conflict&&linked?String(linked._id):null,mediaId:!conflict&&(verified||linked)?mediaId:null,
             ...(privateItem&&{privateTracking:true}),
             returnUrl:sourceIdentity('F95',externalId).url,review:record.card?.review??'open',
             queued:record.card?.queued===true,trackedOnly:Boolean(record.trackedOnly),...release,

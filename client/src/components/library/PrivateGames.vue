@@ -8,15 +8,15 @@
       <GamePage v-if="current" :key="current.row.id+'-'+current.row.revision" :game="current" :busy="busy" :lookup="lookup"
                 @change="change" @enrich="checkOne" />
       <div v-else class="flow">
-        <p>This account has no private page for this ID.</p>
+        <p>This game is not on your list.</p>
         <RouterLink to="/discovery/games">Back to my games</RouterLink>
       </div>
     </template>
     <template v-else-if="ready">
       <div class="toolbar space">
-        <h2>Private games</h2>
+        <h2>Games on My List</h2>
         <div class="toolbar">
-          <button type="button" :aria-expanded="mode==='interest'" @click="toggle('interest')">Add interest</button>
+          <RouterLink to="/games" class="button">Find a game</RouterLink>
           <button type="button" class="secondary" :aria-expanded="mode==='evidence'" @click="toggle('evidence')">Desktop inventory</button>
           <button type="button" class="secondary" :disabled="busy" @click="load">Refresh list</button>
         </div>
@@ -56,7 +56,7 @@
       </div>
       <div v-if="confirmReview&&selected.length" class="panel flow">
         <h3>Confirm your personal review</h3>
-        <p>These decisions keep the thread IDs in your private library. They do not combine catalog works or change tracking.</p>
+        <p>These decisions keep the thread IDs in your account. They do not combine catalog works or change tracking.</p>
         <div v-for="row in choices" :key="row.id" class="toolbar">
           <a :href="row.returnUrl" target="_blank" rel="noreferrer noopener">F95 {{ row.externalId }}</a>
           <span>{{ row.title }} · {{ row.details.developer || 'Unknown developer' }} · {{ row.details.version || 'Version unknown' }}</span>
@@ -98,7 +98,7 @@
           <a :href="game.row.returnUrl" target="_blank" rel="noreferrer noopener">Open F95</a>
         </article>
       </div>
-      <p v-if="!rows.length" class="panel">Save a thread with Add interest or link Browser to this account and use Save interest from the Game Inbox.</p>
+      <p v-if="!rows.length" class="panel">Find a game on OmniList or link the browser extension to add F95 games to Plan to Play.</p>
       <p v-else-if="!visible.length" class="panel">No games match these filters. Clear filters to return to your library.</p>
       <div v-if="pages>1" class="toolbar">
         <button class="secondary" :disabled="page<=1" @click="page--">Previous page</button>
@@ -119,7 +119,7 @@ import GamePage from './GamePage.vue'
 import GameIntake from './GameIntake.vue'
 const props=defineProps({owner:{type:String,required:true},thread:String,lookup:String})
 const router=useRouter(),controller=new AbortController(),api=privateLibrary(props.owner,controller.signal)
-const ready=ref(false),busy=ref(false),notice=ref('Loading your private games…'),error=ref(false)
+const ready=ref(false),busy=ref(false),notice=ref('Loading your games…'),error=ref(false)
 const selected=ref([]),page=ref(1),size=ref(10),confirmReview=ref(false),mode=ref('')
 const rows=shallowRef([]),filter=reactive(defaults()),presets=shallowRef({filters:[],revision:0})
 const games=computed(()=>rows.value.map(facts))
@@ -191,7 +191,7 @@ function change(action,changes,onSuccess){
     if(action==='save'&&!props.thread)await router.push('/discovery/games/'+saved[0].externalId)
     notice.value=action==='queue'?'Selections saved. Check the queue when ready.':
       action==='inventory'?'Inventory evidence saved for '+saved.length+' threads.':
-      action==='remove'?'Interest removed. Tracking history is unchanged.':'Private library saved.'
+      action==='remove'?'Interest removed. Tracking history is unchanged.':'Saved.'
   })
 }
 function checkOne(row,checkRelease=false){

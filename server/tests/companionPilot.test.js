@@ -98,7 +98,7 @@ test('game interest is explicit, paginated, private, replayable and independent 
         const a=await account('interest-a'),b=await account('interest-b')
         const content=discovery()
         content.records.push({...content.records[0],id:randomUUID(),title:'Same title v0.10'})
-        const body={confirmed:true,content}
+        const body={confirmed:true,archiveById:false,content}
         const key=randomUUID()
         const save=()=>send(interests,a.browser,body,200,key)
         assert.equal((await send(api+'/capabilities')).savedWork.gameInterests.revision,1)

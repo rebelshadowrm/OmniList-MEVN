@@ -8,6 +8,14 @@ const {entityRefFromPayload, entityRefQuery, normalizeDomain, normalizeExternalI
 const {publicLibraryResult} = require('../../utils/gameVisibility')
 const {websiteRef, saveWebsiteWork} = require('../../services/savedWork')
 const router = express.Router()
+const User = require('../../models/user/user')
+
+async function checkProfile(req,res,next) {
+    const owner = req.params.id ?? req.params.userId
+    if (!/^[0-9a-f]{24}$/i.test(owner)) return res.sendStatus(400)
+    if (req.user.user._id !== owner && await User.exists({_id:owner,profilePrivate:true})) return res.sendStatus(404)
+    next()
+}
 
 // Private game fields are excluded by the schema on all legacy reads. Legacy
 // mutation endpoints also require ownership and cannot mutate canonical games.
@@ -115,7 +123,7 @@ function mediaFindQuery({user, mediaId, mediaType, source}) {
 
 
 // Get media list items by user id.
-router.get('/:id', authenticateToken, async (req, res) => {
+router.get('/:id', authenticateToken, checkProfile, async (req, res) => {
     if(req?.params?.id == 'undefined') return res.sendStatus(400)
     const mediaType = req?.query?.mediaType
     const source = req?.query?.source
@@ -152,7 +160,7 @@ router.get('/:id', authenticateToken, async (req, res) => {
 })
 
 // Get media list item by user id, media type, and media id.
-router.get('/:userId/:mediaType/:mediaId/', authenticateToken, async (req, res) => {
+router.get('/:userId/:mediaType/:mediaId/', authenticateToken, checkProfile, async (req, res) => {
     if(req?.params?.userId == 'undefined') {
         res.sendStatus(400)
     } else {
@@ -166,7 +174,7 @@ router.get('/:userId/:mediaType/:mediaId/', authenticateToken, async (req, res) 
     }
 })
 
-router.get('/:userId/:animeId/', authenticateToken, async (req, res) => {
+router.get('/:userId/:animeId/', authenticateToken, checkProfile, async (req, res) => {
     if(req?.params?.userId == 'undefined') {
         res.sendStatus(400)
     } else {

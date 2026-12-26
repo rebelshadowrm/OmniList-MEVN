@@ -485,11 +485,11 @@ async function persist({owner, device, batchId, capture, decision, previous, sav
             if (existing) trackingId = String(existing.resourceId)
             else {
                 const {completedChapter, resumeChapter} = privateCapture.progress
-                // Public catalog identity and owner visibility are independent. Keep the
-                // shared work pointer but never publish a new reader's activity by default.
+                // Reading locations stay in the owner's recovery data. Shared
+                // editions use the same default list visibility as other media.
                 const item = await editTracking(context, {baseRevision:0, patch:{
-                    visibility:'private',status:capture.status ?? 'planning',completedChapter,resumeChapter}},
-                    null, target, {publicTracking:Boolean(savedWorkRevision)})
+                    visibility:target.provisional?'private':'public',status:capture.status ?? 'planning',completedChapter,resumeChapter}},
+                    null, target, {publicTracking:!target.provisional})
                 trackingId = item.id
                 importedPosition = true
             }
