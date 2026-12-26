@@ -8,7 +8,7 @@ const Item = require('../models/mediaListItem')
 const {Receipt, GameHistory, GameSourceClaim, Reference} = require('../models/companion')
 const {sourceIdentity} = require('../utils/gameInput')
 const {ApiError} = require('../utils/companionInput')
-const {snapshotPatch,cachedVndb} = require('./gameCatalog')
+const {snapshotPatch,cachedVndb,readGameEvidence} = require('./gameCatalog')
 const {gamePagePatch,verifiedGameSource,syntheticGameTitle} = require('./gamePageDetails')
 const {canSupplement} = require('./installedGameMatches')
 
@@ -67,7 +67,7 @@ async function defaultTitle(owner,page,trackingId,session) {
 // Use the fresh, canonical search row when there is no separate ID cache.
 // No client-supplied title can cause a provider lookup here.
 async function currentVndbChoice(proof,ref) {
-    if (!proof?.ownerChoice || ref.provider !== 'VNDB') return
+    if (!proof?.ownerChoice || proof.selectedVndb || ref.provider !== 'VNDB') return
     const page = await Entity.findOne({_id:proof.pageId,kind:'GAME',provisionalOwner:null,
         mergedInto:null,workState:'details-under-review'}).select('title').lean()
     if (!page?.title) return
@@ -84,10 +84,20 @@ async function selectedVndb(page,ref,metadata,proof,intake,session) {
     if (!proof.ownerChoice || ref.provider !== 'VNDB' || proof.pageId !== String(page._id) ||
         intake(proof.localKey) !== page.workIntakeKey ||
         ['','na','unknown','uncredited','none','anonymous','default','developer','studio','defaultcompany'].includes(credit(metadata.developer)) ||
-        text(metadata.developer) !== text(proof.developer) || text(metadata.title) !== text(proof.title) ||
-        key(page.title) !== key(metadata.title) || key(page.title).length < 3) return false
+        text(metadata.developer) !== text(proof.developer) || text(metadata.title) !== text(proof.title)) return false
     if (page.developer && ![metadata.developer,...metadata.developer.split(',')]
         .some(name=>credit(page.developer) && credit(name)===credit(page.developer))) return false
+    // An owner can identify an internal project name using the credited
+    // record returned by the provider. Never fall back to title search here.
+    if (proof.selectedVndb) {
+        const row = await readGameEvidence('VNDB',ref.externalId,session)
+        return proof.selectedVndb === ref.externalId && row?.externalId === ref.externalId &&
+            row.source === 'VNDB' && row.url === sourceIdentity('VNDB',ref.externalId).url &&
+            text(row.metadata?.title) === text(metadata.title) &&
+            text(row.metadata?.developer) === text(metadata.developer) &&
+            (row.metadata?.releaseDate ?? null) === (metadata.releaseDate ?? null)
+    }
+    if (key(page.title) !== key(metadata.title) || key(page.title).length < 3) return false
     const snapshot = await cachedVndb(page.title,1,session)
     const selected = snapshot?.results?.filter(v=>v.externalId===ref.externalId) ?? []
     return selected.length===1 && text(selected[0].metadata?.developer)===text(metadata.developer) &&

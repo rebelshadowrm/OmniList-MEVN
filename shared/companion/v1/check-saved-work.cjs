@@ -31,6 +31,8 @@ test('Desktop can amend an enrollment or explicitly reconcile it with a verified
     }
     const chosen = {...media,externalRefs:[{...ref,provider:'VNDB',externalId:'v1'}],installedMatch:{...proof,ownerChoice:true}}
     assert.ok(good({...row,media:chosen}),ajv.errorsText(validate.errors))
+    assert.ok(good({...row,media:{...chosen,installedMatch:{...chosen.installedMatch,selectedVndb:'v1'}}}))
+    assert.equal(good({...row,media:{...media,installedMatch:{...proof,selectedVndb:'v1'}}}),false)
     for (const patch of [{externalRefs:[ref]}, {installedMatch:{...proof,ownerChoice:false}},
         {installedMatch:{...proof,ownerChoice:true,projectAlias:true}}, {completeGamePage:undefined,addF95Source:true}]) {
         assert.equal(good({...row,media:{...chosen,...patch}}),false)

@@ -24,7 +24,7 @@ function describe(available) {
     return {revision:1, readingBatch:true, readingProgress:{revision:1,vizActionRead:true}, gameEnrollment:true, gameTrackingStatuses:gameStatuses, publicPage:true,
         readingReadback:{revision:1,limit:50}, gameInterests:{revision:1,privateDetails:true,lookup,pageSize:250}, privateReading:{revision:1},
         f95Connection:{revision:1}, gameSourceClaims:{revision:1}, gameLookup:{revision:1}, desktopInventory:{revision:1}, gameCleanup:{revision:1},
-        installedGamePages:{revision:1,profileEntries:true,catalogMatches:true,combineCopies:true,lookupBeforeCreate:true,addF95Source:true,enrichInPlace:true,undoEnrichment:true,reviewVndb:true,reconcileF95:true,reviewF95:true},
+        installedGamePages:{revision:1,profileEntries:true,catalogMatches:true,combineCopies:true,lookupBeforeCreate:true,addF95Source:true,enrichInPlace:true,undoEnrichment:true,reviewVndb:true,reviewVndbId:true,reconcileF95:true,reviewF95:true},
         gameThumbnails:{revision:1,limit:16,packageFallback:true},
         ...(gameRefreshEnabled() && {gameRefresh:{revision:1,...gameRefreshLimits}}),limits:{
         readingBatchBytes:4*1024*1024, readingBatchCaptures:1000, gameImportBytes:512*1024,

@@ -35,9 +35,9 @@ async function rememberGameEvidence(provider, results) {
     }})))
 }
 
-async function readGameEvidence(provider, externalId) {
+async function readGameEvidence(provider, externalId, session = null) {
     const cached = await SearchCache.findOne({_id:'verified:' + provider + ':' + externalId,
-        expiresAt:{$gt:new Date()}}).select('result').lean()
+        expiresAt:{$gt:new Date()}}).select('result').session(session).lean()
     return cached?.result
 }
 
