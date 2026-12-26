@@ -992,7 +992,7 @@
       "post": {
         "operationId": "importTracking",
         "summary": "Apply an atomic batch of tracking upserts",
-        "description": "Saved-work game rows use saved-work.schema.json#/$defs/gameImport. Desktop may request an in-place source update with completeGamePage or addF95Source when installedGamePages advertises enrichInPlace and undoEnrichment. Existing tracking ID and revision are required. A source already on another work requires review.",
+        "description": "Saved-work game rows use saved-work.schema.json#/$defs/gameImport. Desktop may request an in-place source update with completeGamePage or addF95Source when installedGamePages advertises enrichInPlace and undoEnrichment. Existing tracking ID and revision are required. With reconcileF95, a confirmed F95 source already on another work can use canonicalPage to reconcile a Desktop placeholder.",
         "responses": {
           "200": {
             "description": "OK",

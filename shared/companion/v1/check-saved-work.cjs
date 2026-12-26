@@ -10,7 +10,7 @@ ajv.addSchema(contract, 'saved-work')
 const validator = name => ajv.getSchema('saved-work#/$defs/' + name)
 const clone = name => structuredClone(examples[name])
 
-test('Desktop can amend only the same work, with no tracking or file fields', () => {
+test('Desktop can amend an enrollment or explicitly reconcile it with a verified F95 page', () => {
     const validate = validator('gameImport')
     const ref = {domain:'GAME',provider:'F95',externalId:'39401'}
     const proof = {pageId:'c'.repeat(24),localKey:'desktop-install:'+'a'.repeat(64),title:'Sky',developer:'Studio One'}
@@ -18,6 +18,10 @@ test('Desktop can amend only the same work, with no tracking or file fields', ()
     const row = {media,trackingId:'d'.repeat(24),baseRevision:3,patch:{}}
     const good = (r) => validate({savedWorkRevision:1,existing:'skip',rows:[r]})
     assert.ok(good(row),ajv.errorsText(validate.errors))
+    const canonicalPage={mediaId:'b'.repeat(24),trackingId:'e'.repeat(24),trackingRevision:4}
+    assert.ok(good({...row,media:{...media,canonicalPage}}),ajv.errorsText(validate.errors))
+    assert.equal(good({...row,media:{...media,completeGamePage:undefined,canonicalPage}}),false)
+    assert.equal(good({...row,media:{...media,canonicalPage:{...canonicalPage,trackingRevision:undefined}}}),false)
     assert.ok(good({...row,media:{kind:'GAME',externalRefs:[ref],addF95Source:true}}))
     assert.equal(good({...row,media:{...media,installedMatch:undefined}}),false)
     const intake={kind:'GAME',title:'Sky',localKey:proof.localKey,allowPublicPlaceholder:true}

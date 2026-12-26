@@ -27,6 +27,35 @@ const cache = (id,title,patch={}) => rememberGameEvidence('F95',[{externalId:id,
 const read = item => Item.findById(item.trackingId).select('+notes +installedVersion +savedVersion +companion +mediaIdentityId').lean()
 const result = value => value.results[0].outcome.saved
 
+test('a reviewed F95 listing fills an enrolled placeholder even with an internal launcher name',async()=>{
+    await withSite(async({account,send,restart})=>{
+        await restart(undefined,false,'http://127.0.0.1:1')
+        const a=await account('picked-thread')
+        const write=(row,status=200,key=randomUUID())=>send(api+'/imports',a.desktop,body(row),status,key)
+        const page=result(await write(create('a','Project_02-Week1')))
+        const id='91940', title='Ocean Walk'
+        await cache(id,title)
+        const proof=credit(page,'a',title)
+        const pick=extra=>attach(page,id,{...proof,selectedThread:id,...extra})
+        await write(attach(page,id,proof),409)
+        await write(pick({selectedThread:'91941'}),400)
+        await write(pick({projectAlias:true}),400)
+        await write(pick({localKey:localKey('b')}),409)
+        await write(pick({developer:'Unrelated Studio'}),409)
+        await write(pick({title:'Ocean Walk 2'}),409)
+        await send(api+'/imports',a.browser,body(pick()),403,randomUUID())
+        const receipt=randomUUID()
+        const updated=result(await write(pick(),200,receipt))
+        assert.equal(updated.mediaId,page.mediaId)
+        assert.equal(updated.trackingId,page.trackingId)
+        assert.equal(updated.workState,'identified')
+        assert.equal(updated.tracking.rating,8)
+        const undo=await send(history+'/undo',a.desktop,{receipt,...target(updated)},200,randomUUID())
+        assert.equal(undo.results[0].saved.mediaId,page.mediaId)
+        assert.equal(await Source.countDocuments({entityId:page.mediaId}),0)
+    })
+})
+
 test('a public placeholder retry cannot reassign a Desktop page by combining intake and another identity',async()=>{
     await withSite(async({account,send,restart})=>{
         await restart(undefined,false,'http://127.0.0.1:1')
@@ -515,5 +544,50 @@ test('a confirmed Ren’Py package can restore a possessive character name only 
         const filled=result(await save(attach(item,'93760',credit(item,'7',article,developer))))
         assert.equal(filled.mediaId,item.mediaId)
         assert.equal((await send(api+'/catalog/public/'+item.mediaId,null)).title,article)
+    })
+})
+
+
+test('a reviewed F95 ID reuses its verified page and retires only a compatible intake',async()=>{
+    await withSite(async({account,send,restart})=>{
+        await restart(undefined,false,'http://127.0.0.1:1')
+        const a=await account('f95-canonical')
+        const write=(row,status=200,key=randomUUID())=>send(api+'/imports',a.desktop,body(row),status,key)
+        const identity=sourceIdentity('F95','95812')
+        const work=await Entity.create({kind:'GAME',title:'Orchard Story',workState:'details-under-review'})
+        await Source.create({...identity,entityId:work._id,lastSuccessAt:new Date(),
+            metadata:{title:work.title,threadId:identity.externalId,threadUrl:identity.url,
+                developer:'Ocean Works',currentVersion:'Week 3 v3.6.14'}})
+        const canonical=result(await write({baseRevision:0,media:{kind:'GAME',id:String(work._id)},patch:{visibility:'public'}}))
+        const lookup={threads:[identity.externalId]}
+        assert.equal((await send(api+'/game-cleanup-evidence',a.desktop,lookup)).rows[0].state,'tracked')
+        assert.equal((await send(api+'/game-cleanup-evidence',a.browser,lookup)).rows[0].state,'unverified')
+        const input=create('a','OrchardStory Week 1')
+        input.patch={visibility:'public',status:'playing'}
+        const local=result(await write(input))
+        const request=attach(local,identity.externalId,credit(local,'a',work.title))
+        request.media.canonicalPage={mediaId:canonical.mediaId,trackingId:canonical.trackingId,
+            trackingRevision:canonical.trackingRevision}
+        const stale=structuredClone(request)
+        stale.media.canonicalPage.trackingRevision++
+        await write(stale,409)
+        const key=randomUUID()
+        const accepted=await write(request,200,key)
+        assert.deepEqual(await write(request,200,key),accepted)
+        assert.equal(result(accepted).mediaId,canonical.mediaId)
+        assert.equal(result(accepted).trackingId,canonical.trackingId)
+        assert.equal(result(accepted).tracking.status,'playing')
+        assert.equal(result(accepted).workState,'details-under-review')
+        assert.equal(String((await Entity.findById(local.mediaId)).mergedInto),canonical.mediaId)
+        assert.equal(await Item.countDocuments({user:a.owner}),1)
+        assert.equal(await Item.exists({_id:local.trackingId}),null)
+        assert.equal(await Source.countDocuments({source:'F95',externalId:identity.externalId}),1)
+        const replay=await send(api+'/sync',a.desktop)
+        assert.ok(replay.changes.some(c=>c.id===local.trackingId && c.deleted))
+        const edited=result(await write(create('b','Orchard Story Other Install')))
+        const protectedRequest=attach(edited,identity.externalId,credit(edited,'b',work.title))
+        protectedRequest.media.canonicalPage={...request.media.canonicalPage,trackingRevision:result(accepted).trackingRevision}
+        assert.equal((await write(protectedRequest,409)).code,'personal_reconciliation_required')
+        assert.equal((await read(edited)).rating,8)
     })
 })

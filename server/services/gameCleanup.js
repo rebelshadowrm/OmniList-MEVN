@@ -40,13 +40,13 @@ async function read(ownerId,body,{desktop=false}={}) {
         if (source) targets.add(String(source.entityId))
         const matches = items.filter(item => targets.has(String(item.catalogEntityId)) ||
             targets.has(String(item.mediaIdentityId)) ||
-            claimed.some(row => String(row.trackingId) === String(item._id)))
+            (!desktop || !source) && claimed.some(row => String(row.trackingId) === String(item._id)))
         if (targets.size > 1 || matches.length > 1) return {thread,state:'ambiguous'}
         const [item] = matches
         const work = source && works.find(row => String(row._id) === String(source.entityId))
         if (!source && !item && !targets.size && !claimed.length) return {thread,state:'missing'}
-        if (!work || !verifiedGameSource(source) || work.workState === 'details-under-review' ||
-            claimed.some(row => String(row.trackingId)!==String(item?._id)) ||
+        if (!work || !verifiedGameSource(source) || !desktop && work.workState === 'details-under-review' ||
+            !desktop && claimed.some(row => String(row.trackingId)!==String(item?._id)) ||
             item && (String(item.catalogEntityId ?? item.mediaIdentityId) !== String(work._id) ||
                 item.catalogEntityId && item.mediaIdentityId && String(item.catalogEntityId) !== String(item.mediaIdentityId))) {
             return {thread,state:'unverified'}
@@ -61,7 +61,8 @@ async function read(ownerId,body,{desktop=false}={}) {
         if (meta.imageUnavailable || meta.image && (!own.test(meta.image) || !images.has(meta.image.split('/').at(-1)))) missing.push('artwork')
         const page = {thread,mediaId,verification:'verified',pageReady:!missing.length,missing,version:meta.currentVersion,
             ...(meta.developer && {creator:meta.developer}),
-            title:work.overrides?.title || meta.title,archivedAt:source.lastSuccessAt}
+            title:work.overrides?.title || meta.title,archivedAt:source.lastSuccessAt,
+            ...(desktop && {providerTitle:meta.title})}
         if (!item) return {...page,state:'available'}
         const trackingId = String(item._id)
         const change = changes.find(row => String(row.resourceId) === trackingId)
