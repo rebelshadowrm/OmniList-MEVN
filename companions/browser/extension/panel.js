@@ -850,17 +850,49 @@ chrome.runtime.onMessage.addListener(event=>{
   if (event?.type==='f95-assistance-changed') void displayBrowserAssist().catch(report);
 });
 let automaticVersion=0,automaticOwner;
-let lastReadingUpdate=0;
+let lastReadingUpdate=0,latestImport,historyRequest=0;
+async function showImportResults(index=0) {
+  const ticket=++historyRequest,owner=automaticOwner,importId=latestImport;
+  if (!$('importResults').open||!owner||!importId) return;
+  const page=await message('reading-import-results',{owner,importId,after:index});
+  if (ticket!==historyRequest||owner!==automaticOwner||importId!==latestImport) return;
+  const batch=page.batches[0];
+  const controls=node('div',{class:'buttons'},
+    ...(index?[node('button',{text:'Previous',click:()=>showImportResults(index-1)})]:[]),
+    node('span',{text:'Batch '+batch.batchNumber+' of '+page.totalBatches}),
+    ...(page.batches.length>1?[node('button',{text:'Next',click:()=>showImportResults(index+1)})]:[]),
+    node('button',{text:'Refresh',click:()=>showImportResults(index)}));
+  const list=node('ul');
+  for (const row of batch.entries) {
+    const label=row.state==='review'?'Choose in Conflicts':row.state==='queued'?'Waiting for matching':
+      row.state==='deferred'?'Waiting for a catalog search':row.needsData?'Saved, page needs details':
+      row.mediaId?'Saved':'Check this import';
+    list.append(node('li',{text:row.title+' ? '+label}));
+  }
+  $('importOutcomes').replaceChildren(controls,list);
+}
+$('importResults').addEventListener('toggle',action(()=>showImportResults()));
 async function displayAutomatic() {
   const ticket=++automaticVersion;
   const owner=await currentOwnerKey();
   const state=owner&&await message('automatic-status',{owner});
   if (ticket!==automaticVersion) return;
+  if (automaticOwner!==owner||latestImport!==state?.lastImport) {
+    $('importResults').open=false;
+    $('importOutcomes').replaceChildren();
+    latestImport=state?.lastImport;
+    $('importResults').hidden=!latestImport;
+  }
   automaticOwner=owner;
   if (owner) void displayBrowserAssist().catch(report);
   else $('browserAssist').hidden=true;
   for (const id of ['automaticControls','automaticOverview','automaticGames']) $(id).hidden=!owner;
   if (!owner) return;
+  if (state.readingUpdate>lastReadingUpdate&&state.phase!=='done'&&currentView==='conflicts'&&
+      !document.querySelector('dialog[open]')) {
+    lastReadingUpdate=state.readingUpdate;
+    void readingPanel.conflicts().catch(report);
+  }
   if (state.readingUpdate>lastReadingUpdate&&state.phase!=='done'&&currentView==='library'&&
       !document.querySelector('dialog[open]')&&Date.now()-lastReadingUpdate>10000) {
     lastReadingUpdate=Date.now();
@@ -875,8 +907,9 @@ async function displayAutomatic() {
   const gameProgress=state.threads?'Checked '+state.checked+' of '+count(state.threads,'F95 thread'):'No recognized F95 threads';
   const batches=state.batches;
   const progress=batches?.total?[
-    'Reading batches '+batches.sent+' of '+batches.total,
-    batches.remaining&&batches.remaining+' awaiting catalog results',
+    'Sent '+batches.sent+' of '+batches.total+' reading batches',
+    batches.entries&&batches.received+' of '+batches.entries+' results received',
+    !batches.entries&&batches.remaining&&batches.remaining+' awaiting catalog results',
     state.choices&&count(state.choices,'edition choice'),
     state.retryAt>Date.now()+4000&&'Next check '+new Date(state.retryAt).toLocaleTimeString()
   ].filter(Boolean).join(' · '):'Linking recognized reading tabs…';
@@ -891,7 +924,7 @@ async function displayAutomatic() {
       state.choices&&count(state.choices,'edition choice'),
       state.issues.length&&count(state.issues.length,'uncertain link')].filter(Boolean).join(' · '):
       'Checking recognized tabs…';
-  $('automaticProgress').textContent=state.enabled&&['games','done'].includes(state.phase)
+  $('automaticProgress').textContent=state.phase==='games'&&batches?.remaining?progress:state.enabled&&['games','done'].includes(state.phase)
     ?'Checked '+count(state.readingTabs,'reading tab'):summary;
   $('automaticGames').textContent=summary+'. Tabs stay open. Cleanup and Plan to Play use your selection below.';
 }

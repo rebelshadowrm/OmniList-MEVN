@@ -68,7 +68,7 @@ test('Vivaldi startup, rule save, decisions, navigation and restart use the sign
         assert.equal(state.choices,1);
         assert.deepEqual(state.issues,[]);
         await present(initial);
-        assert.deepEqual(await titles(),['Distant Cloud','Paper Kite','Quiet Meadow','Silver Grove']);
+        assert.deepEqual(await titles(),['Distant Cloud','Paper Kite','Quiet Meadow']);
         const fresh=await library();
         assert.equal(fresh.find(row=>row.title==='Quiet Meadow').identified,true);
         assert.equal(fresh.find(row=>row.title==='Distant Cloud').status,'planning');
@@ -86,6 +86,9 @@ test('Vivaldi startup, rule save, decisions, navigation and restart use the sign
         await click('nav [data-view=library]');
         await until(async()=>/Paper Kite/.test(await text('#linkedRows')),'new reader pages visible');
         await d.screenshot('automatic-library.png',{height:1110});
+        await click('#importResults summary');
+        await until(async()=>/Silver Grove .*Choose in Conflicts/.test(await text('#importOutcomes')),'import outcomes');
+        await click('#importResults summary');
         await click('#automaticReview');
         await until(async()=>/Ren Tanaka/.test(await text('#conflictRows')),'automatic edition decision');
         assert.match(await text('#conflictRows'),/Tori Sato/);
@@ -93,6 +96,8 @@ test('Vivaldi startup, rule save, decisions, navigation and restart use the sign
         await click('#conflictRows .edition button');
         await until(async()=>/^No conflicts\.$/.test(await text('#conflictStatus')),'decision verified');
         assert.equal((await message('automatic-status')).choices,0);
+        assert.deepEqual(await titles(),['Distant Cloud','Paper Kite','Quiet Meadow','Silver Grove']);
+        assert.equal((await library()).find(row=>row.title==='Silver Grove').resumeChapter,'3');
         await click('nav [data-view=settings]');
         await ev(url=>{document.querySelector('#readingSample').value=url;},custom);
         await click('#previewReadingSource');

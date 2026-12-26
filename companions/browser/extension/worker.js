@@ -6,7 +6,7 @@ import {registerAssistance,disableAssistance,forgetAssistance,assistanceStatus} 
 import {feedAlarm,manageFeed,rescheduleFeeds,runScheduledFeed} from './core/feed-service.js';
 import {all, get,transaction} from './core/db.js';
 import {checkPrivateAliases,loadPrivateAliasCache,privateAliasCache,privateAliasSources} from './core/private-aliases.js';
-import {matchReadingSource,readReadingInventory,readReadingObservations,readSavedWorkCapabilities,readingEnrichment,readingEnrichmentQueue,searchReadingAlias,searchReadingProviders,supportsReadingEnrichment,supportsReviewedReading} from './core/account.js';
+import {readingBatchRequest,matchReadingSource,readReadingInventory,readReadingObservations,readSavedWorkCapabilities,readingEnrichment,readingEnrichmentQueue,searchReadingAlias,searchReadingProviders,supportsReadingEnrichment,supportsReviewedReading} from './core/account.js';
 import {confirmInventorySave,prepareInventorySave} from './core/reading-inventory.js';
 import {confirmExactReadingResume,confirmReviewedReadingSave,inspectExactReadingResume,openExactReadingResume,prepareReviewedReadingSave,reviewExactReadingResume} from './core/exact-resume.js';
 import {captureBrowser, cleanupPreview, closePreview, inspectBrowser, noteCleanupNavigation, restoreArchive, saveCleanupProtection} from './core/browser.js';
@@ -698,6 +698,13 @@ const uiHandlers = {
   }),
   'account-read-library': () => accountOperation(accountLibrary),
   'account-scope-check': () => accountOperation(checkReadingScope),
+  'reading-import-results': async ({owner,importId,after})=>{
+    const account=await readingBatchAccount(owner);
+    if (!/^[a-f0-9-]{36}$/.test(importId)||!Number.isSafeInteger(after)||after<0) throw Error('Invalid reading import.');
+    const page=await readingBatchRequest(account,'/imports/'+importId+'?after='+after);
+    if (page.ownerId!==account.userId||page.importId!==importId) throw Error('Account changed.');
+    return page;
+  },
   'automatic-status': ({owner})=>accountOperation(async()=>{
     await localAccount(owner);
     return automaticStatus(owner);

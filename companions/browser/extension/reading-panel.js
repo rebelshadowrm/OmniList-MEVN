@@ -71,8 +71,9 @@ function conflictCard(card,choose,origin) {
         node('small',{text:'Page '+(index+1)+' of '+pages.length}),
         ...(index+1<pages.length?[node('button',{text:'Next editions',click:()=>display(index+1)})]:[])));
     }
-    display(0);
+    if (pages.length) display(0);
     article.append(options);
+    if (card.canCreate) article.append(pick('Create a new OmniList page','new-page'));
     if (card.canSeparate) {
       const other=pick('Keep separate','keep-separate');
       other.title='Keep the current page and all positions without matching an edition.';

@@ -165,3 +165,64 @@ test('unseeded Website accepts explicit chapter and series imports, returns real
       assert.equal(calls.length,0);
     });
   });
+
+test('automatic submission and result polling progress independently through a stalled acknowledgement',async t=>{
+  const {automaticReadingStep}=await import('../extension/core/reading-import.js');
+  const {recognizedTabs}=await import('../extension/core/automatic-linking.js');
+  const connection={origin:'https://example.org',userId:'f'.repeat(24),token:'test'};
+  const {reading}=recognizedTabs(tabs(Array.from({length:101},(_,i)=>
+    'https://mangak.io/fixture-'+i+'/chapter-1')),[],'reading');
+  const accepted=[],finish=Promise.withResolvers(),history=Promise.withResolvers();
+  let listening=false;
+  const answer=body=>Response.json(body);
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    const {pathname,searchParams}=new URL(url);
+    if(pathname.endsWith('/library')) return answer({ownerId:connection.userId,rows:[],accountList:true});
+    if(pathname.endsWith('/reading-batches')) {
+      const body=JSON.parse(options.body);
+      const {batchNumber,totalEntries,totalBatches,importId,captures}=body;
+      assert.equal(importId,reading.id);
+      assert.equal(totalEntries,101);
+      assert.equal(totalBatches,3);
+      assert.equal(batchNumber,accepted.length+1);
+      assert.equal(captures[0].status,'reading');
+      const batchId=String(batchNumber).padStart(24,'0');
+      accepted.push({batchNumber,batchId,captures});
+      if(batchNumber===3) await finish.promise;
+      return answer({importId,totalEntries,totalBatches,batchNumber,batchId,total:captures.length,
+        acceptedThrough:Math.min(batchNumber*50,totalEntries)});
+    }
+    if(pathname.includes('/imports/')) {
+      assert.equal(searchParams.get('summary'),'1');
+      listening=true;
+      await history.promise;
+      return answer({ownerId:connection.userId,importId:reading.id,totalEntries:101,totalBatches:3,
+        batches:accepted.map(({batchNumber,batchId})=>({batchNumber,batchId,resultVersion:batchNumber===2?1:0}))});
+    }
+    if(pathname.endsWith('/'+accepted[1]?.batchId)) {
+      const {batchId,captures}=accepted[1];
+      return answer({batchId,batchNumber:2,importId:reading.id,resultVersion:1,outcomes:captures.map(({sourceKey},i)=>
+        i?{sourceKey,state:'queued'}:{sourceKey,state:'review',ticket:true,conflictId:batchId+':'+sourceKey})});
+    }
+    throw Error('Unexpected request '+pathname);
+  });
+  async function until(condition) {
+    for(let n=0;n<200;n++) {
+      const state=await automaticReadingStep(connection,reading);
+      if (condition(state)) return state;
+      await new Promise(resolve=>setTimeout(resolve,10));
+    }
+    assert.fail('import stopped responding');
+  }
+  try {
+    await until(()=>listening&&accepted.length===3);
+    history.resolve();
+    const partial=await until(state=>state.batches?.received===1);
+    assert.equal(partial.batches.sent,2);
+    assert.deepEqual(partial.decisions,[accepted[1].captures[0].sourceKey]);
+    finish.resolve();
+    const submitted=await until(state=>state.batches?.sent===3);
+    assert.equal(submitted.batches.remaining,100);
+    assert.equal(submitted.complete,false);
+  } finally {history.resolve();finish.resolve();}
+});

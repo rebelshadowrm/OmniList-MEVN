@@ -273,7 +273,7 @@ export async function readingCandidates(owner,archive,shelf,{entries,rules,sourc
     const fields=cleanMetadata(group);
     row.title=fields?.title??parsed.title;
     const needsLookup=automatic&&prior?.source.resolution==='not-searched';
-    if (!needsLookup&&prior&&(!group.converted||!group.metadata?.metadata?.title||saved?.sourceEvidence)&&['not-searched','no-match','incomplete','authentication-required','retryable'].includes(prior.source.resolution)&&
+    if (!needsLookup&&prior&&(!group.converted||!group.metadata?.metadata?.title||saved?.sourceEvidence)&&['not-searched','no-match','incomplete','authentication-required','retryable','separate'].includes(prior.source.resolution)&&
         events.every(observed)) {
       row.state='saved';row.mediaId=prior.row.mediaId;
       row.reason=lookupMessage(prior.source.resolution);
@@ -296,10 +296,9 @@ export async function readingCandidates(owner,archive,shelf,{entries,rules,sourc
     if (group.converted&&group.metadata) row.sourceEvidence=group.metadata;
     const page=mangaKPage(webUrl(selected.resumeUrl));
     const chapter=page?.display??selected.resumeChapter;
-    const started=Number(chapter.match(/^\d+(?=[.-]|$)/)?.[0])>1||
-      Number(page?.chapter?.match(/vol-(\d+)-/i)?.[1])>1;
+    const started=Number(chapter.match(/^\d+(?:\.\d+)?(?=-|$)/)?.[0])>0;
     row.capture={sourceKey,...fields,source,progress,
-      ...(progress.observedAt||started?{status:'reading'}:{})};
+      status:started?'reading':'planning'};
     row.state=needsLookup?'unmatched':'preview';
   }
   const occurrences=new Map();
@@ -323,12 +322,13 @@ function latestChapter(events) {
 }
 
 function capturePart(row) {
+  if (row.importId) return row.capture;
   const {capture}=row;
   if (row.seriesOnly) return capture;
   const observations=capture.source.observations.slice(row.offset??0,(row.offset??0)+50);
   return {...capture,source:{...capture.source,observations}};
 }
-function nextChunk(rows) {
+export function nextChunk(rows) {
   const encoder=new TextEncoder(),chunk=[];
   let size=0;
   for (const row of rows) {
@@ -480,7 +480,7 @@ const actionStates={save:'ready',decisions:'ambiguous',create:'unmatched',plan:'
 const eligible=(row,mode)=>row.state===actionStates[mode];
 const pendingPage=outcome=>['tentative','deferred'].includes(outcome.state)&&
   outcome.saved?.workState==='details-under-review'&&
-  ['not-searched','no-match','incomplete','authentication-required','retryable'].includes(outcome.resolution);
+  ['not-searched','no-match','incomplete','authentication-required','retryable','separate'].includes(outcome.resolution);
 function enoughEvidence(row,outcome) {
   if (!outcome?.saved||!objectId(outcome.trackingId)||!objectId(outcome.mediaId)) return false;
   if (row.expected?.positionsOnly) return pendingPage(outcome)&&row.expected.mediaId===outcome.mediaId&&
@@ -492,7 +492,7 @@ function enoughEvidence(row,outcome) {
     outcome.state==='linked'&&outcome.resolution==='identified'&&outcome.saved.workState==='identified');
 }
 
-async function verifyChunk(account,plan,chunk,receipt,automatic) {
+export async function verifyChunk(account,plan,chunk,receipt,automatic) {
   const requested=chunk.filter((row,index)=>enoughEvidence(row,receipt.outcomes[index])).map(row=>{
     const {sourceKey,trackingId}=receipt.outcomes.find(outcome=>outcome.sourceKey===row.sourceKey);
     return {trackingId,sourceKey};
@@ -500,6 +500,9 @@ async function verifyChunk(account,plan,chunk,receipt,automatic) {
   const bulk=requested.length?await readInventoryBatch(account,requested):new Map();
   for (const [index,row] of chunk.entries()) {
     const outcome=receipt.outcomes[index];
+    if (row.importId && outcome.state==='review' && outcome.ticket && outcome.conflictId===receipt.batchId+':'+row.sourceKey) {
+      row.state='decision';row.reason=explain('ambiguous');continue;
+    }
     if (!enoughEvidence(row,outcome)) {
       row.state='failed';row.reason=explain(outcome.reason);continue;
     }
@@ -648,14 +651,14 @@ async function readPendingBatch(account,plan) {
 
 // Automatic ingestion has its own journal. It cannot replace a manual
 // selection, generate a cleanup token, or include old local captures.
-export async function automaticReadingStep(account,archive) {
+// Finish a 1.0.20 request using its original key and payload on upgrade.
+export async function legacyReadingStep(account,archive) {
   const owner=accountKey(account);
   const prior=await get('settings',planId(owner,true));
   const pending=prior?.task||prior?.waiting?.length;
-  const resumed=pending&&prior.archive.id!==archive.id;
-  if (!archive.tabs.length&&!pending) return {complete:true,count:0,issues:[]};
-  let view=prior&&(pending||prior.archive.id===archive.id)?visiblePlan(prior):
-    await previewReadingMatches(account,{includeEarlier:false},archive);
+  if (!pending) return;
+  const resumed=prior.archive.id!==archive.id;
+  let view=visiblePlan(prior);
   const next=()=>view.task??Object.keys(actionStates).find(mode=>view.rows.some(row=>eligible(row,mode)));
   const mode=next();
   if (mode) {

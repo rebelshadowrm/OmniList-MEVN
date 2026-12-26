@@ -34,18 +34,18 @@ export async function readEditionDecisions(account,errors) {
       if (aniListUrl(capture?.source?.resumeUrl)||aniListUrl(capture?.source?.seriesUrl)) continue;
       const sourceKey=capture?.sourceKey;
       if (!sourceId(sourceKey)||seen.has(sourceKey)||!/^[a-f0-9]{24}$/u.test(batchId)||
-          outcome?.state!=='review'||outcome.saved?.sourceKey!==sourceKey||!outcome.choicesComplete||
-          !Array.isArray(outcome.choices)||outcome.choices.length<2) throw changed();
+          outcome?.state!=='review'||!Array.isArray(outcome.choices)||
+          (!outcome.ticket&&(outcome.saved?.sourceKey!==sourceKey||!outcome.choicesComplete||outcome.choices.length<2))) throw changed();
       seen.add(sourceKey);
       const original=reviewEvidence(capture,connectorChoices);
       if (!original.url&&!original.seriesOnly) {unavailable++;continue;}
       const evidence=await personalEvidence(accountKey(account),sourceKey);
       const comparison=compareEditions(outcome,original,evidence);
-      const revisions=readingChoiceRevisions(outcome);
+      const revisions=outcome.ticket?{baseEvidenceRevision:outcome.evidenceRevision}:readingChoiceRevisions(outcome);
       if (!comparison.complete||!Object.values(revisions).every(value=>Number.isSafeInteger(value)&&value>=0)) throw changed();
       cards.push({type:'edition',key:'edition|'+sourceKey,title:original.title,position:original,choices:comparison.choices,
-        reason:outcome.reason,canSeparate:outcome.saved.workState==='details-under-review'&&outcome.reason!=='duplicate-tracking',
-        review:{sourceKey,batchId,mediaId:outcome.mediaId,trackingId:outcome.trackingId,revisions,
+        reason:outcome.reason,canCreate:outcome.ticket===true,canSeparate:outcome.saved?.workState==='details-under-review'&&outcome.reason!=='duplicate-tracking',
+        review:{sourceKey,batchId,...(outcome.ticket?{ticket:true}:{mediaId:outcome.mediaId,trackingId:outcome.trackingId}),revisions,
           candidates:comparison.choices.map(({choiceId,mediaId,existingTrackingId})=>({choiceId,mediaId,
             ...(existingTrackingId&&{existingTrackingId})}))}});
     }
@@ -60,19 +60,21 @@ export async function readEditionDecisions(account,errors) {
 // current owner binding and actual source again before clearing the decision.
 async function confirmEdition(account,decision) {
   const {sourceKey,batchId,mediaId}=decision.review;
-  const trackingId=decision.reuseTrackingId??decision.review.trackingId;
   const {capture,outcome,selectedChoice}=await readingBatchRequest(account,sourcePath(decision.review));
+  const trackingId=decision.review.ticket?outcome?.trackingId:decision.reuseTrackingId??decision.review.trackingId;
+  const created=decision.choice==='new-page';
   const separate=decision.choice==='keep-separate';
   if (capture?.sourceKey!==sourceKey||selectedChoice!==decision.choice||outcome?.trackingId!==trackingId||
       separate && (outcome.resolution!=='separate'||outcome.mediaId!==mediaId)||
-      !separate && (outcome.state!=='linked'||outcome.resolution!=='identified'||
+      created && (outcome.state!=='tentative'||outcome.saved?.workState!=='details-under-review')||
+      !created && !separate && (outcome.state!=='linked'||outcome.resolution!=='identified'||
         decision.target&&decision.target!==outcome.mediaId)) throw changed();
   const binding=await verifyReadingBinding(account,{...outcome,sourceKey},undefined);
   const actual=await readReadingInventory(account,trackingId,1);
   if (actual.binding?.mediaId!==binding.mediaId||actual.binding?.trackingId!==trackingId||
       !actual.rows?.some(item=>item.sourceKey===sourceKey&&item.resolution===outcome.resolution)) throw changed();
   const owner=accountKey(account);
-  if (!separate&&!await rememberReadingChoice(owner,sourceKey,binding,outcome.saved)) throw changed();
+  if (!created&&!separate&&!await rememberReadingChoice(owner,sourceKey,binding,outcome.saved)) throw changed();
   const jobId='reading-batch|'+owner;
   const receipt=await readingBatchRequest(account,'/'+batchId);
   if (receipt.batchId!==batchId) throw changed();
@@ -209,7 +211,7 @@ export async function decideReading(account,{key,review,choice}) {
     else await verifySync(account,pending,true);
   } else if (card.type==='edition') {
     const target=card.choices.find(option=>option.choiceId===choice);
-    if (!target&&!(card.canSeparate&&choice==='keep-separate')) throw changed();
+    if (!target&&!(card.canCreate&&choice==='new-page')&&!(card.canSeparate&&choice==='keep-separate')) throw changed();
     const reuse=target?.existingTrackingId?{reuseTrackingId:target.existingTrackingId}:{};
     const decision={id,key,choice,title:card.title,review,target:target?.mediaId,type:card.type,...reuse};
     await put('settings',decision);

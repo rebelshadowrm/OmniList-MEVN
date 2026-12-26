@@ -5,7 +5,8 @@ import {all,get,put} from './db.js';
 import {refreshInterestPages} from './game-interests.js';
 import {sourceKey} from './game-source.js';
 import {confirmedDetails,f95Visit,gameDetails} from './private-links.js';
-import {automaticReadingStep,parseReadingPosition,parseSeriesPage} from './reading-review.js';
+import {automaticReadingStep,resolvedImportChoice,retryImport} from './reading-import.js';
+import {parseReadingPosition,parseSeriesPage} from './reading-review.js';
 import {gameDiscoveries} from './transfer.js';
 
 const journal=owner=>'automatic-links|'+owner;
@@ -46,7 +47,7 @@ async function scan(owner,scope,prior) {
   const {reading,games}=recognizedTabs(await chrome.tabs.query({windowType:'normal'}),rules,scope);
   // A new chapter must not fetch thousands of F95 interests again. Keep
   // the last result of the other category until it changes or sign-in.
-  const job={id:journal(owner),reading,games,readingTabs:reading.tabs.length,threads:games.length,
+  const job={id:journal(owner),lastImport:prior?.lastImport,reading,games,readingTabs:reading.tabs.length,threads:games.length,
     phase:'reading',checked:0,linked:0,interests:0,issues:[],decisions:[],startedAt:Date.now()};
   if (scope==='reading') {
     for (const key of ['threads','checked','linked','interests']) job[key]=prior[key];
@@ -158,6 +159,7 @@ async function verifyGames(account,job) {
 function finish(job) {
   if (job.catalogPending) {
     delete job.catalogPending;
+    delete job.receipts;
     job.phase='reading';
     return;
   }
@@ -168,11 +170,12 @@ function finish(job) {
 }
 export async function automaticStatus(owner) {
   const enabled=await automaticEnabled(owner);
-  const {phase,readingTabs,threads,checked,linked,interests,issues=[],decisions=[],message,retryAt,finishedAt,batches,readingUpdate}=
+  const {phase,readingTabs,threads,checked,linked,interests,issues=[],decisions=[],message,retryAt,finishedAt,batches,lastImport,readingUpdate}=
     (await get('settings',journal(owner)))??{};
-  return {enabled,phase,readingTabs,threads,checked,linked,interests,issues,choices:decisions.length,message,retryAt,finishedAt,batches,readingUpdate};
+  return {enabled,phase,readingTabs,threads,checked,linked,interests,issues,choices:decisions.length,message,retryAt,finishedAt,batches,lastImport,readingUpdate};
 }
 export async function resolvedAutomaticChoice(owner,sourceKey) {
+  await resolvedImportChoice(owner,sourceKey);
   const job=await get('settings',journal(owner));
   if (!job?.decisions?.includes(sourceKey)) return;
   job.decisions=job.decisions.filter(key=>key!==sourceKey);
@@ -182,6 +185,7 @@ export async function startAutomatic(owner,enabled,scope='all') {
   if (typeof enabled==='boolean') await put('settings',{id:preference(owner),enabled});
   if (!await automaticEnabled(owner)) return false;
   const job=await get('settings',journal(owner));
+  if (job?.phase==='blocked') await retryImport(owner);
   if (job&&!['done','blocked'].includes(job.phase)) {
     job.again=job.again&&job.again!==scope?'all':scope;
     await put('settings',job);
@@ -206,27 +210,33 @@ export async function automaticStep(account) {
   delete job.retryAt;
   delete job.message;
   try {
-    if (job.phase==='reading') {
+    if (job.phase==='reading'||job.catalogPending) {
       const part=await automaticReadingStep(account,job.reading);
       const refreshed=job.batches?.sent!==part.batches?.sent||job.batches?.remaining!==part.batches?.remaining;
       if (refreshed) job.readingUpdate=Date.now();
       job.batches=part.batches;
+      if (part.batches?.accepted) job.lastImport=part.batches.importId;
+      if (part.message) job.message=part.message;
       job.decisions=part.decisions??[];
       if (!part.complete&&part.batches?.remaining&&part.batches.sent>=part.batches.total&&job.games.length) {
         job.catalogPending=true;
         job.phase='games';
-      } else if (!part.complete&&part.retryAt) job.retryAt=part.retryAt;
+      } else if (job.phase==='reading'&&!part.complete&&part.retryAt) job.retryAt=part.retryAt;
       if (part.complete) {
+        delete job.catalogPending;
         job.issues.push(...part.issues);
         job.phase='games';
-        if (!job.games.length) finish(job);
+        if (!job.games.length&&!job.pending&&!job.receipts?.length) finish(job);
       }
-    } else if (job.pending) await writeGames(account,job);
-    else if (!job.receipts) await prepareGames(account,job);
-    else if (job.games.length) await compareGames(account,job);
-    else {
-      if (job.receipts.length) await verifyGames(account,job);
-      finish(job);
+    }
+    if (job.phase==='games') {
+      if (job.pending) await writeGames(account,job);
+      else if (!job.receipts) await prepareGames(account,job);
+      else if (job.games.length) await compareGames(account,job);
+      else {
+        if (job.receipts.length) await verifyGames(account,job);
+        finish(job);
+      }
     }
     job.failures=0;
   } catch (error) {
@@ -245,7 +255,7 @@ export async function automaticStep(account) {
       job.message=error.message||'The Website could not be reached.';
       job.failures=(job.failures??0)+1;
       if ([401,403,404,409,422].includes(error.status)||job.failures>=5&&error.status!==429) {
-        if (job.phase==='reading'&&job.games.length) {
+        if (job.phase==='reading'&&job.games.length&&!error.importBlocked) {
           job.issues.push({kind:'reading',title:'Reading tabs',reason:job.message});
           job.phase='games';
           job.failures=0;
