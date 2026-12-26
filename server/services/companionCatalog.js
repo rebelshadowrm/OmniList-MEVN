@@ -3,7 +3,7 @@ const Source = require('../models/entitySource')
 const {Reference} = require('../models/companion')
 const {canonicalEntityRef, catalogRef, catalogRefKeys, entityRefFromPayload} = require('../utils/entityRef')
 const {sourceIdentity} = require('../utils/gameInput')
-const {gameDescriptionProjection,gamePageDetails} = require('./gamePageDetails')
+const {gameDescriptionProjection,gamePageDetails,gameEvidenceProjection} = require('./gamePageDetails')
 const ReadingTitle = require('../utils/readingTitle')
 const {ApiError, invalid, gameKinds, kinds, readingKinds} = require('../utils/companionInput')
 
@@ -70,7 +70,7 @@ async function describeAll(entities, session) {
         const sources = await Source.aggregate([
             {$match:{entityId:{$in:games.map(game=>game._id)}}},
             {$project:{entityId:1,source:1,externalId:1,url:1,lastSuccessAt:1,'metadata.title':1,
-                'metadata.threadId':1,'metadata.threadUrl':1,
+                'metadata.threadId':1,'metadata.threadUrl':1,previousTitles:1,
                 'metadata.description':gameDescriptionProjection('$metadata.description')}},
             {$sort:{source:1,externalId:1}},
         ]).session(session ?? null)
@@ -97,7 +97,8 @@ async function describeAll(entities, session) {
         }}),
         // Mongo omits undefined keys. Emit the same object on every read so a
         // source alias cannot manufacture a new tracking revision on retry.
-        aliases: (media.aliases ?? []).map(({title, language}) => ({title,...(language !== undefined && {language})})),
+        aliases: (pages.get(String(media._id))?.aliases ?? media.aliases ?? []).map(({title, language}) =>
+            ({title,...(language !== undefined && {language})})),
         ...(media.developer && {developer: media.developer}),
         classifications: media.classifications ?? [],
         externalRefs: [...new Map(references.get(String(media._id)).map(ref => {
@@ -218,8 +219,16 @@ async function match(owner, input) {
         if (input.kind === 'GAME') kindFilters.push({kind: null}, {kind: 'VN'}, {kind: 'AVN'})
         if (['VN', 'AVN'].includes(input.kind)) kindFilters.push({kind: {$in: ['GAME', null]}, classifications: input.kind})
         const escaped = input.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+        const literal = {$regex: `^${escaped}$`, $options: 'i'}
+        const names = [{titleKeys:titleKey(input.title)}, {title:literal}]
+        if (gameKinds.includes(input.kind)) {
+            const former = await Source.aggregate([
+                {$match:{previousTitles:literal}},{$match:{$expr:gameEvidenceProjection().title}},{$group:{_id:'$entityId'}},
+            ])
+            if (former.length) names.push({_id:{$in:former.map(row=>row._id)}})
+        }
         candidates = await Entity.find({...visible(owner), mergedInto: null, $and: [
-            {$or: kindFilters}, {$or: [{titleKeys: titleKey(input.title)}, {title: {$regex: `^${escaped}$`, $options: 'i'}}]},
+            {$or: kindFilters}, {$or: names},
         ]}).limit(21).sort('_id').lean()
     }
     const results = matches.length ? matches : candidates.slice(0, 20)
