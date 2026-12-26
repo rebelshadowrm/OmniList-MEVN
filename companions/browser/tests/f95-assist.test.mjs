@@ -16,6 +16,15 @@ test('discard CSS without changing account fields, links, or literal text in pos
   assert.equal(withoutStyles(page),'<html data-csrf="fixture"><head><link rel="canonical" href="/threads/17/"></head>'+
     '<body><h1 title="a > b style=choice">Game</h1><article data-style="ok">Use style=original<br>1.2</article></body></html>');
 });
+test('HTML attribute recovery removes presentation and keeps the following fields separate',()=>{
+  const page='<html/style="margin:0"data-csrf="check"><!--test--!><title>Forum</title/>'+
+    '<p data-label="style=hello"STYLE="color:red"class="title">Keep</p>'+
+    '<a href="/threads/t.17/?style=wide" /style=color:gray>Link</a>'+
+    '<span data-style="x" style>More</span><style>body{color:red}</style/><br>';
+  assert.equal(withoutStyles(page),'<html data-csrf="check"><!--test--!><title>Forum</title/>'+
+    '<p data-label="style=hello" class="title">Keep</p>'+
+    '<a href="/threads/t.17/?style=wide">Link</a><span data-style="x">More</span><br>');
+});
 test('only allowlisted game fields leave the background parser',()=>{
   assert.deepEqual(game({thread_id:320,title:'Test',secret:'private',creator:'Studio',tags:[{name:'RPG',foo:'private'}],
     cover:'https://example.org/path?private=true'}),{thread_id:'320',title:'Test',creator:'Studio',tags:['RPG']});
@@ -71,13 +80,17 @@ test('Vivaldi detects the actual profile, asks for approval, checks the member a
             const violations=[];
             frame.contentDocument.addEventListener('securitypolicyviolation',e=>violations.push(e.effectiveDirective));
             const parser=new frame.contentWindow.DOMParser();
-            const doc=parser.parseFromString(withoutStyles('<html style="padding:0" data-csrf="check">'+
-              '<style>p{color:red}</style><h1 style="color:blue">Test</h1></html>'),'text/html');
+            const page='<html style="padding:0" data-csrf="check">'+
+              '<style>p{color:red}</style><h1 data-label="title"style="color:blue">Test</h1>'+
+              '<p/style="color:gray">Text</p>'+
+              Array.from({length:100},(_,i)=>'<span style="padding:'+i+'px">x</span>').join('')+'</html>';
+            const doc=parser.parseFromString(withoutStyles(page),'text/html');
             await new Promise(resolve=>setTimeout(resolve,100));
-            return [violations,doc.documentElement.dataset.csrf,doc.querySelector('h1').textContent];
+            return [violations,doc.documentElement.dataset.csrf,doc.querySelector('h1').textContent,
+              doc.querySelectorAll('[style],style').length,doc.querySelectorAll('span').length];
           } finally { frame.remove(); }
         });
-        assert.deepEqual(styles,[[],'check','Test']);
+        assert.deepEqual(styles,[[],'check','Test',0,100]);
         assert.equal((await call('start',{interactive:false,revision:0})).state,'unavailable');
         const {id}=await call('start',{interactive:true,revision:0});
         assert.ok(id);

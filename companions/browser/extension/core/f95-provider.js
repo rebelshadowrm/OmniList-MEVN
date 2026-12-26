@@ -10,35 +10,45 @@ const text=(value,max=180)=>typeof value==='string'||Number.isSafeInteger(value)
 // Chromium checks inline CSS even in DOMParser's detached document. Discard
 // presentation before parsing. The offscreen CSP remains the security boundary.
 export function withoutStyles(raw) {
-  const tags=/<(!--|[a-z][\w:.-]*(?=[\s/>]))/gi;
-  const endTag=/(?:[^<>"']|"[^"]*"|'[^']*')*>/y;
+  const tags=/<(!--|[a-z][^\t\n\f\r />]*)/gi;
+  // HTML also recognizes attributes after a stray slash or directly after
+  // a closing quote. Consume whole values so literal "style=" in a link,
+  // title or data field is never mistaken for an attribute.
+  const attribute=/[\t\n\f\r /]*([^\t\n\f\r />=]+|=)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"[^"]*"|'[^']*'|[^"'\t\n\f\r >][^\t\n\f\r >]*))?/y;
+  const endTag=/[\t\n\f\r /]*>/y;
   const parts=[];
   let start=0,match;
   while ((match=tags.exec(raw))) {
     const name=match[1].toLowerCase();
     if (name==='!--') {
-      const end=raw.indexOf('-->',tags.lastIndex);
-      if (end<0) break;
-      tags.lastIndex=end+3;
+      const close=/--!?>/g;
+      close.lastIndex=tags.lastIndex-2;
+      if (!close.test(raw)) break;
+      tags.lastIndex=close.lastIndex;
       continue;
+    }
+    while (tags.lastIndex<raw.length) {
+      attribute.lastIndex=tags.lastIndex;
+      const attr=attribute.exec(raw);
+      if (!attr) break;
+      if (name!=='style'&&attr[1].toLowerCase()==='style') {
+        parts.push(raw.slice(start,attr.index));
+        start=attribute.lastIndex;
+        if (!/[\t\n\f\r />]/.test(raw[start])) parts.push(' ');
+      }
+      tags.lastIndex=attribute.lastIndex;
     }
     endTag.lastIndex=tags.lastIndex;
     if (!endTag.test(raw)) continue;
     tags.lastIndex=endTag.lastIndex;
-    const tag=raw.slice(match.index,tags.lastIndex);
-    // Skip quoted values so a title or data attribute containing "style="
-    // stays intact, including embedded quotes and angle brackets.
-    const clean=tag.replace(/"[^"]*"|'[^']*'|\sstyle\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*)/gi,
-      token=>/^\s/.test(token)?'':token);
-    if (name==='style'||clean!==tag) {
-      parts.push(raw.slice(start,match.index),name==='style'?'':clean);
-      start=tags.lastIndex;
-    }
     if (['style','script','title','textarea'].includes(name)) {
-      const close=new RegExp('</'+name+'\\s*>','ig');
+      const close=new RegExp('</'+name+'(?=[\\t\\n\\f\\r />])[^>]*>','ig');
       close.lastIndex=tags.lastIndex;
       tags.lastIndex=close.test(raw)?close.lastIndex:raw.length;
-      if (name==='style') start=tags.lastIndex;
+      if (name==='style') {
+        parts.push(raw.slice(start,match.index));
+        start=tags.lastIndex;
+      }
     }
   }
   return parts.length?parts.join('')+raw.slice(start):raw;
