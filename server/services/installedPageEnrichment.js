@@ -80,13 +80,18 @@ async function currentVndbChoice(proof,ref) {
 // An explicit VNDB choice is tied to the current public search, not just
 // a pasted ID. Confirm the title, edition, credit and enrollment again using
 // server records. An expired result requires another comparison.
-async function selectedVndb(page,ref,metadata,proof,intake,session) {
+async function selectedVndb(page,ref,metadata,proof,intake,session,trackingId,owner) {
     if (!proof.ownerChoice || ref.provider !== 'VNDB' || proof.pageId !== String(page._id) ||
         intake(proof.localKey) !== page.workIntakeKey ||
         ['','na','unknown','uncredited','none','anonymous','default','developer','studio','defaultcompany'].includes(credit(metadata.developer)) ||
         text(metadata.developer) !== text(proof.developer) || text(metadata.title) !== text(proof.title)) return false
     if (page.developer && ![metadata.developer,...metadata.developer.split(',')]
-        .some(name=>credit(page.developer) && credit(name)===credit(page.developer))) return false
+        .some(name=>credit(page.developer) && credit(name)===credit(page.developer))) {
+        // Unity company strings can differ from the credited studio. Only
+        // an explicit ID on an untouched intake may replace a package credit.
+        if (!proof.selectedVndb || !(page.identityRevision === 1 && !page.overrides?.title ||
+            await defaultTitle(owner,page,trackingId,session))) return false
+    }
     // An owner can identify an internal project name using the credited
     // record returned by the provider. Never fall back to title search here.
     if (proof.selectedVndb) {
@@ -251,7 +256,7 @@ async function enrich(context,row,previous,preview,intake) {
         if (!installedMatch || !row.completeGamePage || old.workState !== 'details-under-review' ||
             old.externalRefs?.length || previousSources.length || page.metadataSnapshot?.attribution ||
             !(installedMatch?.ownerChoice
-              ? await selectedVndb(page,ref,probed.metadata,installedMatch,intake,session)
+              ? await selectedVndb(page,ref,probed.metadata,installedMatch,intake,session,trackingId,owner)
               : corroborated(page,probed.metadata,installedMatch,intake,ref.provider))) review()
         removeDefault = await defaultTitle(owner,page,trackingId,session)
     }

@@ -32,7 +32,9 @@ test('a confirmed VNDB ID can identify a launcher only with fresh matching provi
         await restart(undefined,false,undefined,undefined,true)
         const a=await account('picked-vndb-id')
         const write=(row,status=200)=>send(api+'/imports',a.desktop,body(row),status,randomUUID())
-        const page=result(await write(create('a','Launcher_03')))
+        const intake=create('a','Launcher_03')
+        intake.media.developer='Engine Company'
+        const page=result(await write(intake))
         const id='v50708',title='Ocean Walk'
         const proof={...credit(page,'a',title),ownerChoice:true,selectedVndb:id}
         const pick=extra=>attach(page,id,{...proof,...extra},'VNDB')
