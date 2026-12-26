@@ -154,6 +154,7 @@ async function workTracking(owner, workId, write, {game = false, keepExisting = 
         if ((binding?.trackingRevision ?? 0) !== write.baseRevision) throw conflict(binding?.trackingId)
         if (item && !item.catalogEntityId) await Item.updateOne({_id:item._id,user:owner},
             {$set:{catalogEntityId:media.id,mediaIdentityId:media.id}},{session})
+        if (!game) await require('./pageArchive').queueWork(media,session)
         const entry = game && !current ? {...write,patch:{visibility:'public',...write.patch}} : write
         const next = await editTracking(context, entry, current, media, {publicTracking:true})
         item = await Item.findOne({_id:next.id, user:owner}).select(selected).session(session).lean()

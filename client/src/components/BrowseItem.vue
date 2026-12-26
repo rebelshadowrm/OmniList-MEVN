@@ -3,7 +3,8 @@
   <router-link class="title-link" :to="detailPath" :title="title">
     <h2>{{title}}</h2>
   </router-link>
-  <button v-if="isLoggedIn"
+  <router-link v-if="isLoggedIn && workId && workId === id" class="library-toggle" :to="detailPath">Open title</router-link>
+  <button v-else-if="isLoggedIn"
           type="button"
           class="library-toggle"
           :class="statusClass"
@@ -126,7 +127,7 @@ export default {
     detailPath() {
       const path = catalogMediaPath(this.entityRef)
       if (path && path === '/' + this.mediaPath + '/' + this.id) return path
-      return this.workId ? `/works/${this.workId}` : `/${this.mediaPath}/${this.id}`
+      return '/' + this.mediaPath + '/' + (this.workId || this.id)
     },
     scoreLabel() {
       return Number.isFinite(this.score) ? this.score : 'N/A'

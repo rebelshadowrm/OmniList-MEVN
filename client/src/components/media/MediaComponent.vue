@@ -7,8 +7,9 @@
     <div class="text">
       <h1 class="title">{{ mediaTitle }}</h1>
       <MediaAttribution :media="data" />
-      <div class="description">{{ synopsis }}</div>
-      <button v-if="isLoggedIn && added && data?.workId" type="button" :disabled="refreshing"
+      <div class="description">{{ synopsis || 'No synopsis available yet.' }}</div>
+      <a v-for="link in publicLinks" :key="link.url" :href="link.url" rel="noreferrer">{{ link.label || link.url }}</a>
+      <button v-if="isLoggedIn && added && data?.workId && canRefresh" type="button" :disabled="refreshing"
               @click="$emit('refresh-page')">{{ refreshing ? 'Refreshing…' : 'Refresh page details' }}</button>
       <small v-if="refreshNotice" role="status">{{ refreshNotice }}</small>
     </div>
@@ -19,12 +20,17 @@
            @error="setFallbackImage($event, 'poster', mediaTitle)">
       <div class="btn-container">
         <template v-if="isLoggedIn">
-        <div v-if="added" class="added">
+        <button v-if="useTracking" type="button" aria-controls="media-tracking" @click="openTracking">
+          {{ added ? 'Edit my list' : 'Add to List' }}
+        </button>
+        <div v-else-if="added" class="added">
           <select @change="updateStatus"
                   class="status"
                   name="status"
                   id="status"
                   :value="listItem?.status">
+            <option value="planning">Planning</option>
+            <option value="repeating">Repeating</option>
             <option :value="activeStatusValue">{{ activeStatusLabel }}</option>
             <option value="on-hold">On-Hold</option>
             <option value="completed">Completed</option>
@@ -64,6 +70,12 @@
                   :infos="info"
       />
       <div class="main">
+        <details v-if="isLoggedIn && data.workId" v-show="useTracking || added || trackingError"
+                 id="media-tracking" ref="tracking" class="media-tracking">
+          <summary>{{ media.type === 'MANGA' ? 'My list and saved places' : 'My list' }}</summary>
+          <MediaTracking :key="trackingKey" :edition="{id:data.workId,kind:data.kind || media.type}"
+                         @binding="onBinding" @saved="onSaved" @error="trackingError = true"/>
+        </details>
         <MediaCharacters v-if="section === 'overview' || section === 'characters'"
                          :heading="['MOVIE', 'TV'].includes(media.type) ? 'Cast' : 'Characters'"
                          :section="section" :characters="data?.characters?.edges"/>
@@ -77,7 +89,7 @@
                       :entity-ref="data?.entityRef"
                       :subject-id="subjectId"
                       :media-type="media.type"
-                      :source="media.source"
+                      :source="data?.entityRef?.provider || media.source"
                       :is-authenticated="isLoggedIn"/>
         <MediaDiscussions v-if="section === 'overview' || section === 'discussions'"
                           :section="section"
@@ -86,7 +98,7 @@
                           :entity-ref="data?.entityRef"
                           :subject-id="subjectId"
                           :media-type="media.type"
-                          :source="media.source"
+                          :source="data?.entityRef?.provider || media.source"
                           :is-authenticated="isLoggedIn"/>
       </div>
     </div>
@@ -94,6 +106,7 @@
 </template>
 
 <script>
+import MediaTracking from "./MediaTracking.vue"
 import MediaPageNav from "./MediaNav.vue";
 import MediaAside from "./MediaAside.vue";
 import MediaCharacters from "./MediaCharacters.vue";
@@ -112,6 +125,7 @@ import {catalogSynopsis} from "../../utils/catalogSynopsis.js";
 export default {
   name: "MediaComponent",
   components: {
+    MediaTracking,
     MediaAttribution,
     MediaDiscussions,
     MediaReviews,
@@ -140,9 +154,27 @@ export default {
   data() {
     return {
       section: '',
+      hasBinding: false,
+      trackingError: false,
     }
   },
   computed: {
+    trackingKey() {
+      return [this.data.workId, this.listItem?._id, this.listItem?.progress, this.listItem?.status].join(':')
+    },
+    useTracking() {
+      return this.data.byOmniListId || (this.hasBinding && !this.listItem?._id)
+    },
+    canRefresh() {
+      return !this.data.byOmniListId || this.data.externalRefs?.some(ref =>
+        ['ANILIST','TMDB','OPENLIBRARY','KITSU','MANGAUPDATES'].includes(ref.provider))
+    },
+    publicLinks() {
+      const publication = this.data.publication
+      return [...(publication?.references || []), ...(publication?.officialSources || [])].filter(link => {
+        try { return new URL(link.url).protocol === 'https:' } catch { return false }
+      })
+    },
     synopsis() {
       return catalogSynopsis(this.data?.description)
     },
@@ -189,6 +221,23 @@ export default {
     }
   },
   methods: {
+    openTracking() {
+      this.$refs.tracking.open = true
+      this.$refs.tracking.scrollIntoView({block:'nearest'})
+    },
+    onBinding(binding, review) {
+      this.trackingError = false
+      this.hasBinding = !!binding
+      if (this.useTracking) this.$emit('set-added', !!binding)
+      if (review && this.$refs.tracking) this.$refs.tracking.open = true
+    },
+    onSaved(binding) {
+      this.onBinding(binding)
+      if (this.listItem?._id === binding.trackingId) {
+        this.listItem.status = binding.tracking.status
+        this.listItem.progress = binding.tracking.progress
+      }
+    },
     imageSrc(src, type, label) {
       return imageOrFallback(src, type, label)
     },
@@ -248,6 +297,7 @@ export default {
             const listId = this.listItem?._id
             if (listId) {
               await MediaListService.deleteMediaListItem(listId)
+              this.hasBinding = false
               this.$emit('set-added', false)
             }
           } catch (err) {
@@ -334,6 +384,14 @@ export default {
   object-fit: cover;
 
 }
+
+.media-tracking {
+  padding: .75rem 1rem;
+  border-radius: var(--radius-sm);
+  background: var(--clr-secondary-800-5);
+}
+.media-tracking summary { cursor: pointer; font-weight: 600; }
+.text a { margin-inline-end: .75rem; color: var(--clr-primary-400); }
 
 .description {
   white-space: pre-line;
@@ -521,7 +579,15 @@ option {
     grid-row: 3/4;
   }
 
-  .description {
+  .media-tracking {
+  padding: .75rem 1rem;
+  border-radius: var(--radius-sm);
+  background: var(--clr-secondary-800-5);
+}
+.media-tracking summary { cursor: pointer; font-weight: 600; }
+.text a { margin-inline-end: .75rem; color: var(--clr-primary-400); }
+
+.description {
     display: none;
   }
 

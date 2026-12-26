@@ -42,6 +42,27 @@ test('My List resolves imported identities for the owner without exposing privat
         assert.equal(byTitle.get('Private game').editable, false)
         assert.equal(byTitle.get('Imported anime').workId, shared.id)
         assert.equal((await send('/api/catalog/works/' + shared.id)).title, 'Shared edition')
+        const partial = await Entity.create({kind:'MANHWA', title:'One Permanent Title',
+            aliases:[{title:'Old Name'}],workState:'details-under-review',
+            publication:{editionDetails:{description:'Preserved synopsis'}}})
+        const [result] = await send('/api/catalog/manga/search?search=Old%20Name')
+        assert.equal(result.workId,partial.id)
+        assert.equal(result.source,'OMNILIST')
+        const detail = await send('/api/catalog/manga/'+partial.id+'?detail=full')
+        assert.deepEqual(detail,result)
+        assert.equal(detail.description,'Preserved synopsis')
+        assert.equal(detail.title.english,partial.title)
+        const trackingPath='/api/work-tracking/'+partial.id
+        const {binding}=await send(trackingPath,visitor.website,{baseRevision:0,
+            patch:{status:'reading',completedChapter:'7',resumeChapter:'8'}},200,undefined,'PUT')
+        assert.equal(binding.mediaId,partial.id)
+        assert.equal((await send(trackingPath,visitor.website)).binding.tracking.completedChapter,'7')
+        assert.deepEqual(await send('/api/catalog/manga/'+partial.id),detail)
+        const review=await send('/api/reviews',visitor.website,{subject:partial.title,title:'A review',
+            body:'A series to follow.',source:'OMNILIST',mediaType:'MANGA',sourceId:partial.id},201)
+        assert.equal((await send('/api/reviews/media/MANGA/'+partial.id))[0]._id,review._id)
+        await send('/api/catalog/anime/'+partial.id,null,undefined,404)
+        await send('/api/catalog/anime/'+provisional.id,null,undefined,404)
         assert.equal(byTitle.get('Unpublished').workId, undefined)
         assert.equal(byTitle.get('Other source').aniListId, undefined)
         assert.equal(byTitle.get('Invalid').aniListId, undefined)

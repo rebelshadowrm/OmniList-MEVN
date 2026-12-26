@@ -67,7 +67,7 @@ test('compact owner list keeps the exact resume location and the edition review 
   expect(page).toContain('href="' + url + '"')
   expect(page).toContain('rel="noreferrer noopener"')
   expect(page).toContain('Review edition')
-  expect(page).toContain('href="/works/edition"')
+  expect(page).toContain('href="/manga/edition"')
 })
 
 test('visitors and non-HTTPS locations cannot render a reader link', async () => {
@@ -107,8 +107,8 @@ test('uses verified detail routes without making private imports editable', asyn
     row('MAL', {externalId:'13', workId:'shared'}), row('Kitsu', {externalId:'14'})]
   const page = await listPage({rows, ownerId:'owner'})
   expect(page).toContain('href="/anime/12"')
-  expect(page).toContain('href="/works/shared"')
-  expect(page).not.toContain('/works/alternate')
+  expect(page).toContain('href="/anime/shared"')
+  expect(page).not.toContain('/anime/alternate')
   expect(page).not.toMatch(/\/anime\/(13|14)/)
   expect(page).toMatch(/<select[^>]*disabled[^>]*aria-label="Rating for Native"/)
 })

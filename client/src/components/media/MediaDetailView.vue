@@ -28,6 +28,7 @@ import ThreadService from "../../services/ThreadService"
 import UserService from "../../services/UserService"
 import CatalogService from "../../services/CatalogService"
 import { axiosAuth } from "../../axiosInterceptor"
+import {accountMediaPath} from "../../utils/mediaLinks.js"
 import {mediaConfig} from "../../config/mediaTypes.js"
 
 export default {
@@ -58,6 +59,12 @@ export default {
     }
   },
   computed: {
+    mediaKey() {
+      return this.mediaType + '/' + this.id
+    },
+    byOmniListId() {
+      return /^[a-f0-9]{24}$/i.test(this.id)
+    },
     media() {
       return mediaConfig(this.mediaType)
     },
@@ -65,13 +72,11 @@ export default {
   async created() {
     await this.loadMedia()
   },
+  beforeUnmount() {
+    this.requestId++
+  },
   watch: {
-    async id() {
-      await this.loadMedia()
-    },
-    async mediaType() {
-      await this.loadMedia()
-    },
+    mediaKey: 'loadMedia',
   },
   methods: {
     favoriteMediaKey(media = {}) {
@@ -100,16 +105,21 @@ export default {
       this.resetState(requestId)
       try {
         const mediaId = `${this.id}`
-        const data = await CatalogService.detail(this.media.catalogPath, mediaId, true)
-
-        if (requestId !== this.requestId) {
-          return
-        }
-
+        const legacy = this.mediaType === 'LEGACY'
+        const data = await CatalogService.detail(legacy ? 'works' : this.media.catalogPath, mediaId, !legacy)
+        if (requestId !== this.requestId) return
         if (!data?.id) throw new Error('Missing catalog identity')
-        const entityId = `${data?.entityRef?.externalId ?? data?.id}`
+        if (this.byOmniListId) {
+          const path = accountMediaPath(legacy ? data : {...data, id:data.workId})
+          if (!path || data.provisional !== false) throw new Error('Invalid media identity')
+          if (path !== this.$route.path) {
+            await this.$router.replace({path, query:this.$route.query, hash:this.$route.hash})
+            return
+          }
+        }
+        const entityId = this.byOmniListId ? data.workId : String(data.entityRef?.externalId ?? data.id)
         this.dataSetup(data)
-        await this.addedCheck(entityId, requestId)
+        if (!this.byOmniListId) await this.addedCheck(entityId, requestId)
         await this.populateReviews(entityId, requestId)
         await this.populateDiscussions(entityId, requestId)
         await this.setFavorite(entityId, requestId)
@@ -175,6 +185,7 @@ export default {
     },
     setAdded(val) {
       this.added = val
+      if (!val) this.listItem = {}
     },
     async updateFavorite(val) {
       try {
@@ -197,6 +208,7 @@ export default {
       try {
         const res = await MediaListService.createMediaListItem(data)
         if(res.status === 201 || res.status === 200) {
+          if (res.data.binding?.mediaId) this.data.workId = res.data.binding.mediaId
           this.listItem = res.data
           this.added = true
         }
@@ -286,12 +298,20 @@ export default {
       const progressTotal = data?.progressTotal ?? data?.[this.media.totalField] ?? 0
       const progressDisplay = data?.progressDisplay && data.progressDisplay !== '---'
           ? data.progressDisplay : this.aniListProgressDisplay(data) ?? (progressTotal > 0 ? progressTotal : null)
-      const sourceMaterial = this.media.source === 'ANILIST'
+      const source = this.byOmniListId ? data.source : this.media.source
+      const sourceMaterial = source === 'ANILIST'
           ? data?.sourceMaterial ?? (data?.source === 'ANILIST' ? null : data?.source) : null
       this.data = {
         ...data,
+        byOmniListId: this.byOmniListId,
+        ...(this.byOmniListId && {
+          id:data.workId,
+          linkedSources:data.externalRefs,
+          entityRef:{provider:'OMNILIST',domain:this.media.type,externalId:data.workId,
+            key:['OMNILIST',this.media.type,data.workId].join(':')},
+        }),
         mediaType: this.media.type,
-        source: this.media.source,
+        source,
         sourceMaterial,
         progressLabel: this.media.progressLabel,
         progressUnit: this.media.progressUnit,
@@ -302,7 +322,7 @@ export default {
       let startDate = new Date(`${data.startDate?.month ?? '1'}/${data.startDate?.day ?? '11'}/${data.startDate?.year ?? '1111'}`)
       let endDate = new Date(`${data.endDate?.month ?? '1'}/${data.endDate?.day ?? '11'}/${data.endDate?.year ?? '1111'}`)
 
-      if(endDate < new Date('1/12/1111')) {
+      if(!data.endDate?.year || endDate < new Date('1/12/1111')) {
         endDate = '---'
       } else {
         endDate = endDate.toLocaleDateString('en-US', {
@@ -312,7 +332,7 @@ export default {
         })
       }
 
-      if(startDate < new Date('1/12/1111')) {
+      if(!data.startDate?.year || startDate < new Date('1/12/1111')) {
         startDate = '---'
       } else {
         startDate = startDate.toLocaleDateString('en-US', {
@@ -373,7 +393,7 @@ export default {
           : []
 
       this.infoArr = [
-        this.infoEntry('format', data?.format ?? '---'),
+        this.infoEntry('format', data?.format || data.kind),
         ...progressInfo,
         this.infoEntry('status', data?.status ?? '---'),
         this.infoEntry('start date', startDate),
@@ -387,7 +407,8 @@ export default {
         ...movieInfo,
         ...tvInfo,
         ...this.providerFactEntries(data),
-        this.infoEntry('provider', this.media.source),
+        this.infoEntry('creators', (data.creators || []).map(credit => credit.role ? credit.name + ' (' + credit.role + ')' : credit.name)),
+        this.infoEntry('provider', source),
         this.infoEntry('genres', genres),
         this.infoEntry('romaji', data?.title?.romaji ?? '---'),
         this.infoEntry('english', data?.title?.english ?? '---'),

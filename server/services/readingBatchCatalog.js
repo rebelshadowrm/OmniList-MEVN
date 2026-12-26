@@ -480,7 +480,10 @@ async function persist({owner, device, batchId, importId, resolveTicket, capture
                     localKey:'browser-inventory:' + capture.sourceKey}, session)
         }
         const target = String(entity._id) === media.id ? media : await Catalog.serialize(entity, session)
-        if (savedWorkRevision && !target.provisional) await Catalog.fenceSharedWork(target.id, session)
+        if (savedWorkRevision && !target.provisional) {
+            await Catalog.fenceSharedWork(target.id, session)
+            await require('./pageArchive').queueWork(target,session)
+        }
         if (current && !multiple && current.value.media.id === target.id &&
             target.workState === 'identified' && current.value.media.workState === 'details-under-review') {
             await editTracking(context,{id:trackingId,baseRevision:current.sequence,patch:{}},current,target,{refreshIdentity:true})

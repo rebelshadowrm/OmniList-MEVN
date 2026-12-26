@@ -15,11 +15,20 @@ export function catalogMediaPath(ref) {
   return null
 }
 
+const mediaPaths = {
+  MANGA:'manga', MANHWA:'manga', MANHUA:'manga', WEBCOMIC:'manga',
+  ANIME:'anime', MOVIE:'movies', TV:'tv', BOOK:'books', GAME:'games', VN:'games', AVN:'games',
+}
+
+export function mediaPathForId(kind, id) {
+  return Object.hasOwn(mediaPaths, kind) && id ? '/' + mediaPaths[kind] + '/' + encodeURIComponent(id) : null
+}
+
 export function accountMediaPath(media) {
   const paths = new Set((media.externalRefs ?? [])
-    .filter(ref => ref.domain === media.kind)
+    .filter(ref => ref.domain === media.kind || (ref.domain === 'MANGA' && mediaPaths[media.kind] === 'manga'))
     .map(catalogMediaPath).filter(Boolean))
   if (paths.size === 1) return [...paths][0]
   if (media.provisional !== false || !/^[a-f0-9]{24}$/i.test(media.id)) return null
-  return ['GAME', 'AVN', 'VN'].includes(media.kind) ? '/games/' + media.id : '/works/' + media.id
+  return mediaPathForId(media.kind, media.id)
 }
