@@ -42,7 +42,7 @@ router.get('/games/search', wrap(async (req, res) => {
         // source snapshot. Resolve them before pagination and visibility filters.
         const legacy = await catalog.Source.aggregate([
             {$match:{source:{$in:['F95','VNDB']},$or:[{'metadata.title':contains},
-                {'metadata.aliases':contains},{'metadata.aliases.title':contains}]}},
+                {previousTitles:contains},{'metadata.aliases':contains},{'metadata.aliases.title':contains}]}},
             {$match:{$expr:gameEvidenceProjection().title}},{$group:{_id:'$entityId'}},
         ])
         query.$or = [{title:contains},{'overrides.title':contains},{'aliases.title':contains},

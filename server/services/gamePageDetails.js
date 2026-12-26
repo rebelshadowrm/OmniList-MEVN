@@ -71,8 +71,9 @@ function gamePageDetails(game, sources = [], {addVn = false, extraAliases = []} 
     extraAliases.forEach(remember)
     let developer = clean(game.developer)
     const classifications = [...(game.classifications ?? [])]
-    for (const {source,metadata} of verified) {
+    for (const {source,metadata,previousTitles} of verified) {
         remember(metadata.title)
+        if (Array.isArray(previousTitles)) previousTitles.forEach(remember)
         if (Array.isArray(metadata.aliases)) metadata.aliases.forEach(remember)
         const credit = clean(metadata.developer)
         if (!developer && credit.length <= 160) developer = credit

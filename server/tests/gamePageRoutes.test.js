@@ -33,7 +33,7 @@ test('search, profile, detail and administrator review agree on legacy game page
         const wrong = await create('Unverified title')
         const ref = sourceIdentity('F95','7081')
         const thread = await Source.create({...ref,entityId:legacy._id,lastSuccessAt:new Date(),
-            metadata:{threadId:ref.externalId,threadUrl:ref.url,title:'Harbor Light',aliases:[alias],description:'A public summary'}})
+            previousTitles:['Old Harbor'],metadata:{threadId:ref.externalId,threadUrl:ref.url,title:'Harbor Light',aliases:[alias],description:'A public summary'}})
         const vn = await Source.create({...sourceIdentity('VNDB','v7082'),entityId:titleOnly._id,lastSuccessAt:new Date(),
             metadata:{title:'Written on Water',currentVersion:'3.0',developer:'Good Studio'}})
         await Source.create({...sourceIdentity('F95','7083'),entityId:wrong._id,lastSuccessAt:new Date(),
@@ -67,10 +67,15 @@ test('search, profile, detail and administrator review agree on legacy game page
             assert.deepEqual(await Item.collection.find({user:user._id}).sort({_id:1}).toArray(),original)
         })
         await t.test('lookup handles escaped legacy source aliases, title keys, paging and visibility',async()=>{
-            for (const term of ['旧タイトル',alias.toUpperCase(),'Harbor Light','Package Title']) {
+            const catalog = require('../services/companionCatalog')
+            const match = await catalog.match(user._id,{kind:'GAME',title:'Old Harbor'})
+            assert.equal(match.outcome,'candidates')
+            assert.ok(match.matches[0].aliases.some(row=>row.title==='Old Harbor'))
+            for (const term of ['旧タイトル',alias.toUpperCase(),'Harbor Light','Package Title','Old Harbor']) {
                 const found = await send(search(term),null)
                 assert.deepEqual(found.map(page=>page.id),[id(legacy)])
                 assert.equal(found[0].title.english,'Harbor Light')
+                assert.ok(found[0].aliases.includes('Old Harbor'))
             }
             for (const term of ['.*','Foreign title']) assert.deepEqual(await send(search(term),null),[])
             const demo = {classifications:['VN'],adult:'non-adult',aliases:[{title:'Volume [#]'}]}

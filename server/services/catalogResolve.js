@@ -1,5 +1,6 @@
 const Entity = require('../models/catalogEntity')
 const Source = require('../models/entitySource')
+const {verifiedGameSource} = require('./gamePageDetails')
 const Catalog = require('./companionCatalog')
 const {canonicalEntityRef} = require('../utils/entityRef')
 const {GameError, sourceIdOnly, discoveryText} = require('../utils/gameInput')
@@ -91,13 +92,14 @@ async function titleCandidates(owner, input, deadline) {
     const expressions = names.map(name => `^${separator}*${name.split(' ').join(`${separator}+`)}${separator}*$`)
     const matching = fields => fields.flatMap(field => expressions.map(expression => ({[field]: {$regex: expression, $options: 'i'}})))
     const visible = {provisionalOwner: {$in: [owner, null]}, mergedInto: null, kind: {$in: [...gameKinds, null]}}
+    const projection = 'entityId source externalId url lastSuccessAt previousTitles metadata.title metadata.aliases metadata.developer metadata.threadId metadata.threadUrl'
     const [local, snapshots] = await Promise.all([
         within(deadline, Entity.find({...visible, $or: [
             {titleKeys: {$in: [...names, input.title.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ')]}},
             ...matching(['title', 'aliases.title', 'overrides.title']),
         ]}).sort('_id').limit(POOL_LIMIT).lean()),
-        within(deadline, Source.find({$or: matching(['metadata.title', 'metadata.aliases'])})
-            .select('entityId metadata.title metadata.aliases metadata.developer').sort('_id').limit(POOL_LIMIT).lean()),
+        within(deadline, Source.find({$or: matching(['metadata.title', 'metadata.aliases', 'previousTitles'])})
+            .select(projection).sort('_id').limit(POOL_LIMIT).lean()),
     ])
     const games = new Map(local.map(media => [String(media._id), media]))
     const missing = [...new Set(snapshots.map(source => String(source.entityId)).filter(id => !games.has(id)))]
@@ -107,13 +109,14 @@ async function titleCandidates(owner, input, deadline) {
     }
     if (!games.size) return []
     const evidence = await within(deadline, Source.find({entityId: {$in: [...games.keys()]}})
-        .select('entityId metadata.title metadata.aliases metadata.developer').sort('_id').limit(POOL_LIMIT * 8).lean())
+        .select(projection).sort('_id').limit(POOL_LIMIT * 8).lean())
     evidence.push(...snapshots)
     const byGame = new Map()
     for (const entry of evidence) {
         const id = String(entry.entityId)
         if (!byGame.has(id)) byGame.set(id, [])
         byGame.get(id).push(entry.metadata ?? {})
+        if (entry.previousTitles?.length && verifiedGameSource(entry)) byGame.get(id).push({aliases:entry.previousTitles})
     }
     const developer = normalize(input.developer)
     const ranked = []

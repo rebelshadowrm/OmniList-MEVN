@@ -8,6 +8,8 @@ const schema = new mongoose.Schema({
     linkedBy: mongoose.Schema.Types.ObjectId,
     linkedAt: {type: Date, default: Date.now},
     metadata: {type: mongoose.Schema.Types.Mixed, default: {}},
+    // Names belong to this listing, even when it is moved to another work.
+    previousTitles: {type: [{type:String,trim:true,maxlength:500}], default:undefined},
     imageSource: {type:String,select:false},
     artworkRetryAt: {type:Date,select:false},
     fetchedVia: String,

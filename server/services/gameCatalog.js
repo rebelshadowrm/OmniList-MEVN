@@ -117,9 +117,13 @@ async function saveGameSnapshot(source,result,{session} = {}) {
     const identity = {_id,entityId,source:provider,externalId,url}
     for (let attempt=0; attempt<3; attempt++) {
         const snapshot = snapshotPatch(result,source.metadata,identity)
+        const update = {$set:snapshot}
+        if (verifiedGameSource(source) && source.metadata.title.trim() !== snapshot.metadata.title.trim()) {
+            update.$addToSet = {previousTitles:source.metadata.title.trim()}
+        }
         const current = await Source.findOneAndUpdate({...identity,updatedAt:source.updatedAt ?? null,
             lastSuccessAt:source.lastSuccessAt ?? null,'metadata.image':{$eq:source.metadata?.image ?? null}},
-            {$set:snapshot},{new:true,session,runValidators:true}).lean()
+            update,{new:true,session,runValidators:true}).lean()
         if (current) return current
         const latest = await Source.findOne(identity).session(session ?? null).lean()
         if (!latest || Number(latest.lastSuccessAt ?? 0) !== Number(source.lastSuccessAt ?? 0)) return latest
