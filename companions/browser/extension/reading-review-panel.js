@@ -3,12 +3,12 @@ import {$,currentOwnerKey,dateLabel,message,node,onClick,reviewSelection} from '
 import {chapterLabel} from './core/mangak-migration.js';
 
 const quantity=(n,unit)=>n+' '+unit+(n===1?'':'s');
-const label={ready:'Ready to save',unmatched:'No catalog match',series:'Series without a chapter',
+const label={ready:'Matched chapters',unmatched:'No catalog match',series:'Series without a chapter',
   ambiguous:'Several editions',decision:'Choose an edition',failed:'Needs another check',held:'Kept open',
   saved:'Saved to My List',verified:'Saved and verified',skipped:'Not selected'};
 const choices={
-  ready:{id:'readingSave',mode:'save',title:'Save selected matches',all:'Save all confident matches',
-    hint:'Each checked title will be linked to its matching page. You can clear the selection and pick individual titles.'},
+  ready:{id:'readingSave',mode:'save',title:'Save selected positions',
+    hint:'Add missing chapter positions to the matching titles. Existing entries stay on your list. Tabs stay open.'},
   unmatched:{id:'readingCreate',mode:'create',title:'Create selected pages',
     hint:'Save the selected chapters to My List. Matches use existing pages. Tabs stay open.'},
   series:{id:'readingPlanSeries',mode:'plan',title:'Add to Plan to Read',
@@ -66,7 +66,7 @@ export function setupReviewMatches({paged,statusLine,refresh}) {
   }
   async function advance(mode,same,selection) {
     const token=current.token;
-    const allowProviders=$('readingAllowProviders')?.checked===true;
+    const allowProviders=true;
     let result;
     do {
       info(mode==='stop'?'Stopping…':'Saving and checking the account… '+(result?.saved??current.saved)+' verified');
@@ -161,11 +161,12 @@ export function setupReviewMatches({paged,statusLine,refresh}) {
     const groups=Object.keys(label).map(state=>[state,rows.filter(row=>row.state===state)]).filter(([,items])=>items.length);
     const counts=Object.fromEntries(groups.map(([state,items])=>[state,items.length]));
     if (closed) {
-      info(quantity(closed.count,'tab')+' closed. Recovery is available in Settings under Advanced.');
+      info(quantity(closed.count,'tab')+' closed. Use Import and recovery in Settings to restore them.');
       panel.append(node('button',{'data-view':'archivesView',text:'View recovery copies'}));
       if (closed.skipped.length) panel.append(skippedRows(closed.skipped));
     } else {
-      const summary=[counts.ready&&counts.ready+' ready',counts.verified&&counts.verified+' verified',
+      const existing=rows.filter(row=>row.state==='ready'&&row.existing).length;
+      const summary=[existing&&existing+' already on your list',counts.ready>existing&&(counts.ready-existing)+' new to your list',counts.verified&&counts.verified+' verified',
         counts.saved&&counts.saved+' saved',counts.ambiguous&&counts.ambiguous+' ambiguous',
         counts.decision&&counts.decision+' in Conflicts',counts.unmatched&&counts.unmatched+' unmatched',
         counts.series&&counts.series+' series',counts.held&&counts.held+' held',counts.failed&&counts.failed+' failed',
@@ -183,8 +184,7 @@ export function setupReviewMatches({paged,statusLine,refresh}) {
         }
       }
       if (actions.children.length) panel.append(actions);
-      if (!task&&(counts.unmatched||counts.series)) panel.append(node('label',{class:'check scan-hint'},
-        node('input',{type:'checkbox',id:'readingAllowProviders',checked:true}),'Search external catalogs for missing titles'));
+
     }
     const jump=node('div',{class:'buttons match-jump'});
     if (groups.length>1&&rows.length>8&&!closed) panel.append(jump);

@@ -812,7 +812,7 @@ const readingPanel = setupReadingPanel({
   syncOptions:async()=>{
     await showView('settings');
     if (!$('readingBatch').hidden) $('settingsAdvanced').open=true;
-    $($('readingBatch').hidden?'accountSettingsHeading':'readingSyncHeading').scrollIntoView({block:'start'});
+    $($('readingBatch').hidden?'accountSettingsHeading':'readingBatch').scrollIntoView({block:'start'});
   },
 });
 onClick('reviewOpenReaders',async()=>{
@@ -840,7 +840,7 @@ async function displayBrowserAssist() {
     site_challenge:'Complete the site check on F95.'
   }[state.state];
   $('browserAssistState').textContent=state.enabled?
-    'Member #'+state.memberId+' · '+(issue||'Desktop can use this browser to identify games. Your sign-in stays here.'):'';
+    issue||'Desktop can request F95 searches while this browser is open. F95 sign-in stays here. Disconnecting F95 leaves your OmniList account connected.':'';
 }
 $('stopBrowserAssist').addEventListener('click',async()=>{
   try { await message('f95-assist-stop'); await displayBrowserAssist(); status('Desktop will use its own F95 sign-in.'); }
@@ -867,7 +867,7 @@ async function showImportResults(index=0) {
     const label=row.state==='review'?'Choose in Conflicts':row.state==='queued'?'Waiting for matching':
       row.state==='deferred'?'Waiting for a catalog search':row.needsData?'Saved, page needs details':
       row.mediaId?'Saved':'Check this import';
-    list.append(node('li',{text:row.title+' ? '+label}));
+    list.append(node('li',{text:row.title+' · '+label}));
   }
   $('importOutcomes').replaceChildren(controls,list);
 }
@@ -887,6 +887,7 @@ async function displayAutomatic() {
   if (owner) void displayBrowserAssist().catch(report);
   else $('browserAssist').hidden=true;
   for (const id of ['automaticControls','automaticOverview','automaticGames']) $(id).hidden=!owner;
+  $('reviewOpenTabs').hidden=!owner;
   if (!owner) return;
   if (state.readingUpdate>lastReadingUpdate&&state.phase!=='done'&&currentView==='conflicts'&&
       !document.querySelector('dialog[open]')) {
@@ -898,9 +899,9 @@ async function displayAutomatic() {
     lastReadingUpdate=Date.now();
     void readingPanel.loadLibrary({afterSync:true}).catch(report);
   }
-  $('automaticEnabled').checked=state.enabled;
+  $('automaticCheck').hidden=state.enabled;
   const busy=state.enabled&&['reading','games'].includes(state.phase);
-  $('automaticCheck').disabled=!state.enabled||busy;
+  $('automaticCheck').disabled=busy;
   $('automaticReview').hidden=!state.enabled||!(state.issues.length||state.choices);
   $('automaticRetry').hidden=!state.enabled||state.phase!=='blocked';
   const count=(n,word)=>n+' '+word+(n===1?'':'s');
@@ -913,7 +914,7 @@ async function displayAutomatic() {
     state.choices&&count(state.choices,'edition choice'),
     state.retryAt>Date.now()+4000&&'Next check '+new Date(state.retryAt).toLocaleTimeString()
   ].filter(Boolean).join(' · '):'Linking recognized reading tabs…';
-  const summary=!state.enabled?'Automatic linking is off. Turn it on in Settings.':
+  const summary=!state.enabled?'Sync is paused. Resume it in Settings.':
     state.phase==='blocked'?'Linking paused. '+state.message:
     state.retryAt&&state.message?'Waiting to retry. '+state.message:
     state.phase==='reading'?progress:
@@ -925,7 +926,7 @@ async function displayAutomatic() {
       state.issues.length&&count(state.issues.length,'uncertain link')].filter(Boolean).join(' · '):
       'Checking recognized tabs…';
   $('automaticProgress').textContent=state.phase==='games'&&batches?.remaining?progress:state.enabled&&['games','done'].includes(state.phase)
-    ?'Checked '+count(state.readingTabs,'reading tab'):summary;
+    ?'Checked '+count(state.readingTabs,'open reading tab')+' · '+(state.choices?count(state.choices,'choice')+' to review':'Automatic sync on'):summary;
   $('automaticGames').textContent=summary+'. Tabs stay open. Cleanup and Plan to Play use your selection below.';
 }
 const checkAutomatic=async enabled=>{
@@ -933,8 +934,9 @@ const checkAutomatic=async enabled=>{
   await message('automatic-start',{owner:automaticOwner,enabled});
   await displayAutomatic();
 };
-$('automaticEnabled').addEventListener('change',action(()=>checkAutomatic($('automaticEnabled').checked)));
-for (const id of ['automaticCheck','automaticRetry']) onClick(id,()=>checkAutomatic());
+onClick('automaticCheck',()=>checkAutomatic(true));
+onClick('automaticRetry',()=>checkAutomatic());
+onClick('reviewOpenTabs',()=>showView('tabReview'));
 chrome.runtime.onMessage.addListener((event,sender) => {
   if (sender.id!==chrome.runtime.id) return;
   if (event?.type==='automatic-links-changed') {
@@ -970,7 +972,7 @@ chrome.runtime.onMessage.addListener((event,sender) => {
     $('advancedGameTools').open?gameTools():null]).catch(report);
 });
 async function showView(view,scan=false) {
-  const available=['library','conflicts','localReading','accountLibrary','imports','archivesView','gameInbox','settings'];
+  const available=['library','tabReview','conflicts','localReading','accountLibrary','imports','archivesView','gameInbox','settings'];
   if (!available.includes(view)) return;
   if (view!==currentView) {
     readingPanel.leave();
@@ -982,12 +984,13 @@ async function showView(view,scan=false) {
   for (const id of available) $(id).hidden=id!==view;
   if (view==='conflicts'||location.hash==='#conflicts') history.replaceState(null,'',view==='conflicts'?'#conflicts':location.pathname);
   for (const tab of document.querySelectorAll('nav button')) {
-    const destination={localReading:'library',imports:'library',archivesView:'settings',accountLibrary:'settings'}[view]??view;
+    const destination={tabReview:'library',localReading:'library',imports:'library',archivesView:'settings',accountLibrary:'settings'}[view]??view;
     if (tab.dataset.view===destination) tab.setAttribute('aria-current','page');
     else tab.removeAttribute('aria-current');
   }
   status('');
   if (view==='library') await readingPanel.loadLibrary();
+  if (view==='tabReview') await readingPanel.reviewTabs();
   if (view==='conflicts') await readingPanel.conflicts();
   if (view==='localReading') await loadLibrary();
   if (view==='accountLibrary') await accountLibrary();
@@ -1004,6 +1007,7 @@ async function showView(view,scan=false) {
 }
 document.addEventListener('click',action(async event=>{
   const target=event.target.closest('[data-view]');
+  if (target?.id==='readingImport') $('settingsAdvanced').open=false;
   if (target) await showView(target.dataset.view,target.dataset.scan==='open');
 }));
 window.addEventListener('hashchange',action(async()=>{

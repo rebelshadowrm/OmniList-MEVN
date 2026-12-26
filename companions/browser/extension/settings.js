@@ -10,9 +10,8 @@ import {privateRulesForAccount,visibleToAccount} from './core/account-scope.js';
 import {hostName, isOfficialReader, normalizeRule} from './core/adapters.js';
 import {advancedReaderUrl, grantedReaderOrigins, readerPattern, readerOrigins} from './core/reader-access.js';
 import {matchOlderSample, samplePath, sampleRule} from './core/reading-sample.js';
-import {applySourceScan, planSourceScan} from './core/library.js';
 import {backupLibrary, gameDiscoveries, isPrivateReadingBackup, libraryReceipts, restoreLibrary} from './core/transfer.js';
-import {$, action, download, message, node, onClick, onFile, option, status} from './ui.js';
+import {$, action, download, recentFailures, message, node, onClick, onFile, option, status} from './ui.js';
 
 export function setPreference(changes) {
   return transaction(['settings'], 'readwrite', async store => {
@@ -30,93 +29,14 @@ export function setupSettings(onChanged,openAccount,showDetails) {
   const ruleKey = rule => rule.origin ?? rule.host;
   const ruleFields = {ruleHost:'host',ruleSource:'source',rulePath:'path',ruleTitle:'titleSelector',
     ruleChapter:'chapterSelector',ruleEnd:'endSelector'};
-  let scan, scanPlan, scanOwner, scanPage = 0, scanVersion = 0, refreshVersion = 0;
-  const selected = new Map();
-  const pageSize = 35;
-  function renderScan() {
-    const pages = Math.max(1,Math.ceil(scanPlan.rows.length / pageSize));
-    $('sourceScan').hidden = false;
-    const source = scan.rule?.source ?? (scan.rules ? 'Saved reading sources' :
-      scan.officialOrigin ? new URL(scan.officialOrigin).hostname : 'Official readers');
-    $('sourceScanSummary').textContent = source + ' · ' + scanPlan.matchedTabs + ' matched tabs across ' +
-      scanPlan.windows + ' windows · ' + scanPlan.rows.length + ' series · ' + selected.size + ' selected';
-    $('sourceScanRows').replaceChildren(...scanPlan.rows.slice(scanPage * pageSize,(scanPage + 1) * pageSize).map(row => {
-      const checkbox = node('input',{type:'checkbox','aria-label':'Select ' + row.title});
-      checkbox.checked = selected.has(row.id);
-      checkbox.disabled = !row.choice;
-      checkbox.onchange = () => {
-        if (checkbox.checked) selected.set(row.id,row.choice); else selected.delete(row.id);
-        renderScanFooter();
-      };
-      const details = node('details',{},node('summary',{text:row.tabs.length + ' tabs · Show original URLs'}));
-      details.addEventListener('toggle',() => {
-        if (details.open && details.children.length === 1) details.append(...[...new Set(row.tabs.map(tab => tab.url))]
-          .map(url => node('p',{text:url})));
-      });
-      return node('article',{class:'review-row'},node('label',{class:'check'},checkbox,node('strong',{text:row.title})),
-        node('small',{text:[row.status,row.chapters.length ? 'Chapters ' + row.chapters.join(', ') : 'Series page'].join(' · ')}),details);
-    }));
-    $('previousSourceScan').disabled = scanPage === 0;
-    $('nextSourceScan').disabled = scanPage + 1 >= pages;
-    $('sourceScanPage').textContent = (scanPage + 1) + ' / ' + pages;
-    renderScanFooter();
-  }
-  function renderScanFooter() {
-    $('sourceScanSummary').textContent = $('sourceScanSummary').textContent.replace(/\d+ selected$/,selected.size + ' selected');
-    $('addSourceScan').disabled = selected.size === 0;
-  }
-  function clearSourceScan() {
-    scanVersion++;
-    scan = null;
-    selected.clear();
-    $('sourceScan').hidden = true;
-    $('sourceScanRows').replaceChildren();
-    $('sourceScanSummary').textContent = '';
-  }
-  async function scanSource(rule,officialOrigin,{includeSaved=false} = {}) {
-    const version = ++scanVersion;
-    const capturedAt = new Date().toISOString();
-    const [tabs,owner,entries,config] = await Promise.all([chrome.tabs.query({windowType:'normal'}),key(),all('entries'),
-      includeSaved ? get('settings','preferences') : null]);
-    if (version !== scanVersion) return;
-    if (rule?.owner && rule.owner !== owner) throw new Error('This source belongs to a different account.');
-    scanOwner = owner;
-    const rules=includeSaved ? privateRulesForAccount(config,owner) : undefined;
-    scan = {id:crypto.randomUUID(),capturedAt,rule,rules,officialOrigin,tabs:tabs.filter(tab => !tab.incognito && tab.url && !tab.pendingUrl)
-      .map(({id,windowId,url,title}) => ({id:String(id),windowId,url,title}))};
-    scanPlan = planSourceScan(scan,entries,owner);
-    scanPage = 0;
-    selected.clear();
-    for (const row of scanPlan.rows) if (row.preselected) selected.set(row.id,row.choice);
-    renderScan();
-    $('sourceScan').scrollIntoView({block:'nearest'});
-  }
-  $('previousSourceScan').addEventListener('click',() => {scanPage--; renderScan();});
-  $('nextSourceScan').addEventListener('click',() => {scanPage++; renderScan();});
-  onClick('scanOfficialReaders',() => scanSource(null));
-  onClick('scanSavedReaders',() => scanSource(null,null,{includeSaved:true}));
-  onClick('addSourceScan',async () => {
-    const current = scan;
-    const decisions = new Map(selected);
-    const owner = await key();
-    if (owner !== scanOwner || current !== scan) throw new Error('The review changed. Scan the source again.');
-    const added = await applySourceScan(current,decisions,owner);
-    if (current === scan) {
-      scanPlan = planSourceScan(current,await all('entries'),owner);
-      scanPage = 0;
-      selected.clear();
-      renderScan();
-    }
-    await onChanged();
-    status(added + ' selected series added or updated with references in the local reading library.');
-  });
-  async function saveSource(origin,rule,track,previous = null) {
+  let refreshVersion = 0;
+  async function saveSource(origin,rule,previous = null) {
     const owner = previous ? previous.owner : await key();
     if (previous?.owner && previous.owner !== await key()) throw new Error('This source belongs to a different account.');
     if (rule && owner) rule.owner = owner;
-    if (track && !await chrome.permissions.request({origins:[readerPattern(origin)]})) {
-      throw new Error('Reading host permission was declined. You can save a URL rule with page tracking unchecked.');
-    }
+    const permission={origins:[readerPattern(origin)],...(origin==='https://mangak.io'&&{permissions:['webRequest']})};
+    const track=await chrome.permissions.contains(permission)||await chrome.permissions.request(permission).catch(()=>false);
+    if (!track&&!rule) throw new Error('Allow access to this site to save progress as you read.');
     await setPreference(config => ({
       ...(rule && {rules:[...(config?.rules ?? []).filter(item => (item.owner ?? null) !== (owner ?? null) ||
         ruleKey(item) !== ruleKey(rule) && (!previous || ruleKey(item) !== ruleKey(previous))),rule]}),
@@ -126,6 +46,7 @@ export function setupSettings(onChanged,openAccount,showDetails) {
         readerOrigins({trackHosts:[previous.host]}).filter(value => !(config?.rules ?? []).some(item => item.origin === value)))),
     }));
     await message('reader-refresh');
+    return track?'Site saved. Chapters sync automatically as you read.':'Site saved. Open chapters sync by URL. Grant site access to read page details.';
   }
   function disableTracking(config,origins) {
     return {trackOrigins:(config?.trackOrigins ?? []).filter(value => !origins.includes(value)),
@@ -140,7 +61,6 @@ export function setupSettings(onChanged,openAccount,showDetails) {
     const allowed = await grantedReaderOrigins(await get('settings','preferences'));
     const legacyOrigin = !rule.origin && readerOrigins({trackHosts:[rule.host]}).find(origin => allowed.includes(origin));
     $('ruleHost').value = legacyOrigin || ruleKey(rule);
-    $('advancedTrack').checked = allowed.includes($('ruleHost').value);
     $('keepOlderMatchField').hidden = !rule.alias;
     $('keepOlderMatch').checked = Boolean(rule.alias);
     $('cancelReadingEdit').hidden = false;
@@ -154,7 +74,6 @@ export function setupSettings(onChanged,openAccount,showDetails) {
     for (const field of Object.keys(ruleFields)) $(field).value = '';
     $('ruleHost').readOnly = false;
     $('trackPosition').checked = false;
-    $('advancedTrack').checked = false;
     $('keepOlderMatchField').hidden = true;
     $('cancelReadingEdit').hidden = true;
   }
@@ -170,9 +89,7 @@ export function setupSettings(onChanged,openAccount,showDetails) {
         .filter(origin => !rules.some(item => item.origin === origin));
       return {rules,...disableTracking(config,origins)};
     });
-    scanVersion++;
     if (editingRule && ruleKey(editingRule) === remove) endSourceEdit();
-    if ((scan?.rules ?? (scan?.rule ? [scan.rule] : [])).some(item=>ruleKey(item)===remove && item.owner===rule.owner)) clearSourceScan();
     await message('reader-refresh');
     await refresh();
     status('Source rule deleted. Saved library entries were kept.');
@@ -217,13 +134,11 @@ export function setupSettings(onChanged,openAccount,showDetails) {
   onClick('saveReadingSource',async () => {
     const rule = selectedRule;
     if (!rule) return;
-    const track = $('readingTrack').checked;
-    await saveSource(rule.origin,rule,track);
-    await scanSource(rule);
+    const note=await saveSource(rule.origin,rule);
     await refresh();
-    status(track ? 'Reading rule saved. Tracking applies on future page loads.' : 'Reader rule saved. Automatic linking can now match open chapters.');
+    status(note);
   });
-  let batchOwner, batchConsentOwner, batchJob, batchTimer;
+  let batchOwner, batchJob, batchTimer;
   let manifest,manifestTimer;
   const reviewRenders=new WeakMap();
   function resetSummary() {
@@ -237,7 +152,9 @@ export function setupSettings(onChanged,openAccount,showDetails) {
     if (!job||manifest?.archiveId!==job.archiveId) resetSummary();
     manifest=job;
     clearTimeout(manifestTimer);
-    $('scanSyncManifest').textContent=job&&!job.done ? (job.paused?'Resume Scan & Sync':'Scan & Sync running') : 'Scan & Sync this window';
+    $('manifestRecovery').hidden=!job||job.done;
+    $('readingBatch').hidden=$('manifestRecovery').hidden&&$('batchRecovery').hidden;
+    $('scanSyncManifest').textContent=job?.paused?'Resume import':'Import running';
     $('scanSyncManifest').disabled=Boolean(job&&!job.done&&!job.paused);
     $('pauseManifest').hidden=!job||job.done||job.paused;
     $('saveManifestReceipt').hidden=!job;
@@ -276,7 +193,7 @@ export function setupSettings(onChanged,openAccount,showDetails) {
     }
     const {id:windowId}=await chrome.windows.getCurrent({populate:false});
     $('manifestStatus').textContent='Preserving the selection locally, then checking Website access…';
-    showManifest(await message('manifest-start',{owner,windowId,allowProviders:$('readingBatchProviders').checked}),owner);
+    showManifest(await message('manifest-start',{owner,windowId,allowProviders:true}),owner);
   });
   onClick('pauseManifest',async()=>{
     const owner=batchOwner;
@@ -396,7 +313,10 @@ export function setupSettings(onChanged,openAccount,showDetails) {
       counts.linked+' linked, '+counts.tentative+(job.savedWorkRevision===1?' saved without a confirmed link, ':' private, ')+
       counts.review+' awaiting a match decision, '+(counts.queued+counts.deferred)+' remaining'+
       (counts.deferred?' ('+counts.deferred+' deferred)':''):'';
-    $('readingBatchStart').textContent=job&&!job.saved&&!job.finished?'Resume reading sync':'Sync reading library';
+    const stopped=job&&!job.saved&&!job.finished;
+    $('readingBatchStart').hidden=!stopped||!!job?.archiveId;
+    $('batchRecovery').hidden=!stopped&&!reviewParts(job).length;
+    $('readingBatch').hidden=$('manifestRecovery').hidden&&$('batchRecovery').hidden;
     $('readingBatchStart').disabled=Boolean(job?.archiveId&&!job.saved&&!job.finished);
     $('readingBatchChoices').hidden=!reviewParts(job).length;
     $('readingBatchStatus').textContent=job?.scan ?
@@ -439,11 +359,11 @@ export function setupSettings(onChanged,openAccount,showDetails) {
   onClick('readingBatchStart',async ()=>{
     clearTimeout(batchTimer);
     const owner=batchOwner;
-    const migrateMangaK=$('readingBatchMigration').checked;
+    const migrateMangaK=true;
     if (migrateMangaK && !await chrome.permissions.request({origins:['https://mangak.io/*'],permissions:['webRequest']})) {
       throw new Error('MangaK access was declined. The original links are still in your local library.');
     }
-    const job=await message('reading-batch-start',{allowProviders:$('readingBatchProviders').checked,migrateMangaK,owner});
+    const job=await message('reading-batch-start',{allowProviders:true,migrateMangaK,owner});
     if (!owner || owner!==batchOwner) return;
     showReadingBatch(job);
     await pumpReadingBatch(owner);
@@ -501,11 +421,11 @@ export function setupSettings(onChanged,openAccount,showDetails) {
   function showLink(pending,account,result) {
     $('connect').hidden = Boolean(account || pending);
     $('disconnect').hidden = !account;
-    $('managePrivateReading').hidden = !account;
+    $('connectedApps').hidden = !account;
     $('sync').disabled = !account;
     $('guestSignIn').hidden = Boolean(account);
     $('guestSignIn').textContent = pending ? 'Finish sign-in on the Website. You can check its status in Settings.' :
-      'Sign in to see your OmniList account library. Find local collections under Import reading tabs → Reader rules and sync options.';
+      'Sign in to see your OmniList account library. Local collections are in Settings under Import and recovery.';
     $('devicePrompt').hidden = !pending;
     $('deviceManual').hidden = !pending?.userCode;
     $('deviceCode').textContent = pending?.userCode ?? '';
@@ -536,7 +456,6 @@ export function setupSettings(onChanged,openAccount,showDetails) {
     const {account,pending,result,support} = await message('linked-status');
     if (version !== refreshVersion) return;
     const owner = account ? accountKey(account) : null;
-    if (scan && scanOwner !== owner) clearSourceScan();
     if (editingRule?.owner && editingRule.owner !== owner) endSourceEdit();
     const queue = owner ? (await all('outbox')).filter(job => job.accountKey === owner) : [];
     const visibleRules = privateRulesForAccount(config,owner);
@@ -545,7 +464,11 @@ export function setupSettings(onChanged,openAccount,showDetails) {
     const feeds=[...(await feedState(owner)).values()].filter(row=>row.enabled);
     if (version !== refreshVersion) return;
     $('releaseCount').textContent=feeds.length?feeds.length+' approved feeds · '+feeds.filter(row=>row.state?.changed).length+' awaiting acknowledgment':'Automatic checks off';
+    $('activeFeeds').hidden=!feeds.length;
     $('stopFeedChecks').hidden=!feeds.length;
+    $('protectExisting').hidden=!config?.keepOpen?.labels?.length&&!config?.keepOpen?.urls?.length;
+    $('connectedApps').hidden=!account;
+    $('sync').hidden=!queue.length;
     $('clickMode').value = config?.clickMode ?? 'single';
     $('reuseTab').checked = config?.reuseTab !== false;
     $('sourceIcons').checked = Boolean(config?.sourceIcons);
@@ -555,19 +478,14 @@ export function setupSettings(onChanged,openAccount,showDetails) {
     if (batchOwner!==owner) {
       clearTimeout(batchTimer);
       batchOwner=owner;
-      batchConsentOwner=null;
       $('readingBatchReview').replaceChildren();
       showReadingBatch(null);
       showManifest(null,owner);
     }
-    $('readingBatch').hidden=!owner;
+    $('readingBatch').hidden=true;
     if (owner) {
       const job=await message('reading-batch-status',{owner});
       if (version!==refreshVersion || batchOwner!==owner) return;
-      if (batchConsentOwner!==owner) {
-        $('readingBatchProviders').checked=job?.allowProviders===true;
-        batchConsentOwner=owner;
-      }
       showReadingBatch(job);
       await refreshManifest(owner);
     }
@@ -576,48 +494,52 @@ export function setupSettings(onChanged,openAccount,showDetails) {
     if (version!==refreshVersion) return;
     const location=PERSONAL_ORIGIN?'This PC':new URL(WEBSITE_ORIGIN).protocol==='https:'?'Hosted':'Local test';
     const destination=location+' · '+WEBSITE_ORIGIN;
-    const identifier=account&&(account.name||'OmniList account')+' · '+account.userId.slice(-6);
+    const identifier=account&&(account.name||'OmniList account');
     const sync=checkpoint?.rebuilding?'Refresh unfinished':checkpoint?.lastCompleteAt?
       'Last sync '+new Date(checkpoint.lastCompleteAt).toLocaleString():'No completed sync yet';
-    $('libraryTarget').textContent=[location,account?identifier:new URL(WEBSITE_ORIGIN).host,
+    $('libraryTarget').textContent=[location==='Hosted'?null:location,account?identifier:new URL(WEBSITE_ORIGIN).host,
       account&&queue.length?queue.length+' queued':'',support?.unavailable?'Offline':support?.missing?.length?'Limited support':''].filter(Boolean).join(' · ');
     $('libraryTarget').title=destination+' · '+(account?sync:'Sign in or check Website support');
     $('websiteTarget').textContent=destination+(PERSONAL_ORIGIN?' · This account is separate from the hosted library.':'');
-    $('accountStatus').textContent = (account ? (support?.unavailable?'Offline · Linked as ':'Connected as ') + identifier+' · '+sync : 'Offline account mode') + ' · ' + queue.length + ' queued or in conflict';
-    if (support) {
-      $('websiteSupport').textContent=support.unavailable||(support.missing.length?'Unavailable features · '+support.missing.join(', ')+'. Keep affected tabs open.':
-        'Website supports device linking, My List, game enrollment and reading recovery.');
-      $('websiteSupport').toggleAttribute('data-error',Boolean(support.unavailable||support.missing.length));
-    }
+    $('accountStatus').textContent = (account ? (support?.unavailable?'Offline · Linked as ':'Connected as ') + identifier+' · '+sync : 'Offline account mode') + (queue.length?' · '+queue.length+' pending edits':'');
     $('backupPrivateReading').hidden = !account;
     $('savedReadingSources').replaceChildren(...visibleRules.map(rule =>
       node('div',{class:'buttons'},node('span',{text:(rule.source || rule.host) + ' · ' + (rule.origin ?? rule.host)}),
-        node('button',{text:'Scan open tabs',click:() => scanSource(rule)}),
+        ...(!enabled.includes(rule.origin)?[node('button',{text:'Grant site access',click:async()=>{
+          const note=await saveSource(rule.origin||'https://'+rule.host,rule,rule);
+          await refresh();
+          status(note);
+        }})]:[]),
         node('button',{text:'Edit source',click:() => editSource(rule)}),
         node('button',{text:'Delete source',click:() => deleteSource(rule)}))));
-    $('scanSavedReaders').hidden = !visibleRules.length;
-    $('enabledRules').replaceChildren(...enabled.map(origin =>
-      node('div', {class: 'buttons'}, node('span', {text: origin}), node('button', {text:'Disable tracking', click: async () => {
+    $('enabledRules').replaceChildren(...enabled.filter(origin=>!visibleRules.some(rule=>rule.origin===origin)).map(origin =>
+      node('div', {class: 'buttons'}, node('span', {text: origin}), node('button', {text:'Remove site', click: async () => {
         await setPreference(current => disableTracking(current,[origin]));
         await message('reader-refresh');
         await refresh();
-        status('Tracking disabled. Manual reading imports are still available.');
+        status('Site removed from page tracking.');
       }}))));
   }
 
   onClick('libraryTarget',openAccount);
-  onClick('checkWebsite',async()=>{
-    $('websiteSupport').textContent='Checking the Website…';
-    try {
-      if (!await chrome.permissions.request({origins:[websitePermissionPattern(WEBSITE_ORIGIN)]})) {
-        throw new Error('Grant access to the selected Website and retry.');
-      }
-      await message('website-check');
-      await refresh();
-    } catch (error) {
-      $('websiteSupport').textContent=error.message;
-      $('websiteSupport').toggleAttribute('data-error',true);
+  onClick('connectedApps',()=>chrome.tabs.create({url:new URL('/link',WEBSITE_ORIGIN).href}));
+  onClick('diagnosticReport',async()=>{
+    const {account,support}=await message('linked-status').catch(()=>({support:{unavailable:true}}));
+    const state=account&&await message('automatic-status',{owner:accountKey(account)}).catch(()=>null);
+    const counts={};
+    for (const field of ['readingTabs','threads','checked','linked','interests','choices']) {
+      if (Number.isSafeInteger(state?.[field])) counts[field]=state[field];
     }
+    for (const field of ['total','sent','entries','received','remaining']) {
+      if (Number.isSafeInteger(state?.batches?.[field])) counts[field]=state.batches[field];
+    }
+    const issues=state?.issues??[];
+    await download({version:chrome.runtime.getManifest().version,at:new Date().toISOString(),
+      recentFailures:recentFailures(),connected:!!account,website:support?.unavailable?'offline':support?.missing?.length?'limited':support?'available':'unchecked',
+      sync:['reading','games','done','blocked'].includes(state?.phase)?state.phase:'idle',
+      retryScheduled:state?.retryAt>Date.now(),counts,
+      readingIssues:issues.filter(i=>i.kind==='reading').length,gameIssues:issues.filter(i=>i.kind==='game').length},
+      'omnilist-diagnostics.json');
   });
   onClick('stopFeedChecks',async()=>{
     await message('release-feed',{owner:batchOwner??null,action:'stop'});
@@ -644,18 +566,15 @@ export function setupSettings(onChanged,openAccount,showDetails) {
     if (old && !pattern) throw new Error('Keep a path pattern for this private source.');
     const rule = pattern ? normalizeRule({host:old?.host ?? host, origin:old ? old.origin : url.origin, path:pattern, source:value('ruleSource'), titleSelector:value('ruleTitle'),
       chapterSelector:value('ruleChapter'), endSelector:value('ruleEnd'), trackPosition:$('trackPosition').checked}) : null;
-    if (!rule && !isOfficialReader(url.origin)) throw new Error('Enter a path pattern for this host, or use the sample URL setup.');
+    if (!rule && url.origin!=='https://mangak.io' && !isOfficialReader(url.origin)) throw new Error('Enter a path pattern for this host, or use the sample URL setup.');
     if (old?.alias && rule && $('keepOlderMatch').checked) {
       if (old.path !== rule.path) throw new Error('Clear the older-URL match when changing the pattern. You can confirm a new match from sample URLs.');
       rule.alias = old.alias;
     }
-    const track = $('advancedTrack').checked;
-    if (!track && !rule) throw new Error('Use the official scan for local review, or enable future tracking.');
-    await saveSource(url.origin,rule,track,old);
+    const note=await saveSource(url.origin,rule,old);
     if (old) endSourceEdit();
-    await scanSource(rule,rule ? undefined : url.origin);
     await refresh();
-    status(track ? 'Tracking enabled on the next page load.' : 'Reader rule saved for URL matching.');
+    status(note);
   });
   onClick('connect', async () => {
     status('');

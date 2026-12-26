@@ -21,12 +21,12 @@
   <main>
     <section id="library" class="scroll view" aria-label="Account reading list">
       <p id="guestSignIn" hidden>Sign in to automatically link recognized reading tabs and add F95 games to Plan to Play. All tabs stay open.</p>
-      <div class="view-heading"><h2>Reading list</h2><button id="readingImport" class="primary" data-view="imports" data-scan="open">Import reading tabs</button></div>
+      <div class="view-heading"><h2>Reading list</h2><button id="reviewOpenTabs" hidden>Review open tabs</button></div>
       <div id="automaticOverview" hidden>
         <p id="automaticProgress" class="scan-hint" role="status"></p>
         <div class="buttons"><button id="automaticRetry" hidden>Check again</button>
           <button id="automaticReview" data-view="conflicts" hidden>Review conflicts</button></div>
-        <details id="importResults" hidden><summary>Latest import results</summary>
+        <details id="importResults" hidden><summary>Last sync details</summary>
           <div id="importOutcomes"></div>
         </details>
       </div>
@@ -62,7 +62,12 @@
       <p role="status" id="linkedStatus"></p>
       <div id="linkedRows"></div>
     </section>
-    <section id="conflicts" class="scroll view" aria-label="Ambiguous editions" hidden>
+    <section id="tabReview" class="scroll view" aria-label="Open reading tabs" hidden>
+      <div class="view-heading"><h2>Open reading tabs</h2><button data-view="library">Back to Library</button></div>
+      <p id="tabSummary" role="status"></p>
+      <div id="tabChoices"></div>
+    </section>
+    <section id="conflicts" class="scroll view" aria-label="Reading conflicts" hidden>
       <div class="view-heading"><h2>Conflicts</h2><button id="conflictRefresh">Refresh</button></div>
       <p id="conflictStatus" role="status"></p>
       <div id="conflictRows"></div>
@@ -70,8 +75,8 @@
       <div id="automaticIssues"></div>
       <div id="pendingEditions"></div>
     </section>
-    <section id="imports" class="scroll view" aria-label="Import reading tabs" hidden>
-      <div class="view-heading"><h2>Import reading tabs</h2><button data-view="library">Back to Library</button></div>
+    <section id="imports" class="scroll view" aria-label="Manual import" hidden>
+      <div class="view-heading"><h2>Manual import</h2><button data-view="library">Back to Library</button></div>
       <p id="reviewCounts" role="status"></p>
       <div id="bulkReading" hidden>
         <div class="scan-options">
@@ -87,16 +92,16 @@
         <h3>Account edits and verification</h3>
         <p id="issueStatus" role="status"></p><div id="issueRows"></div>
       </section>
-      <details id="reviewTools"><summary>Reader rules and sync options</summary>
+      <details id="reviewTools"><summary>Import tools</summary>
       <div class="buttons"><button id="reviewRefresh">Refresh account checks</button></div>
       <div class="buttons"><button id="reviewOpenReaders">Check reader rules</button>
         <button id="manualReader" hidden>Private links</button><button data-view="localReading">Local collections</button>
-        <button data-view="archivesView">Capture or restore tabs</button><button id="openReadingSync">Sync options</button></div>
+        <button data-view="archivesView">Capture or restore tabs</button><button id="openReadingSync">Import recovery</button></div>
       <div id="readingQueue"></div>
       </details>
     </section>
     <section id="localReading" class="library" aria-label="Local reading collections" hidden>
-      <div class="buttons view-links"><button data-view="imports">Import reading tabs</button><button data-view="library">Reading list</button>
+      <div class="buttons view-links"><button data-view="imports">Manual import</button><button data-view="library">Reading list</button>
         <span id="localCount"></span></div>
       <div class="toolbar">
         <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Title, alias, tag or URL" aria-label="Search titles, aliases, tags and original URLs"></label>
@@ -127,7 +132,7 @@
       <h2>Account library</h2>
       <p>Titles already saved to your OmniList website account, including anime, manga and manhwa. Refresh fetches account changes. Open Library to resume a linked title.</p>
       <p id="accountLibrarySummary" role="status"></p>
-      <div class="buttons"><button data-view="library">Reading list</button><button data-view="imports">Import reading tabs</button><button id="refreshAccountLibrary">Refresh from website</button></div>
+      <div class="buttons"><button data-view="library">Reading list</button><button data-view="imports">Manual import</button><button id="refreshAccountLibrary">Refresh from website</button></div>
       <button id="accountEditionQueue" type="button" aria-pressed="false" hidden>Edition review queue</button>
       <div id="accountConflictOverview" hidden></div>
       <label>Search account titles <input id="accountLibrarySearch" type="search"></label>
@@ -137,7 +142,7 @@
       <div class="buttons"><button id="previousAccountTitles">Previous</button><span id="accountTitlesPage"></span><button id="nextAccountTitles">Next</button></div>
     </section>
     <section id="archivesView" class="scroll view" aria-label="Archive and import" hidden>
-      <h2>Session archive</h2>
+      <h2>Tab recovery</h2>
       <p>Capture open tabs without waking hibernated pages. Save the JSON file, then select it below to verify it and review the import.</p>
       <div class="buttons"><button data-view="library">Reading library</button><button id="capture" class="primary">Capture open tabs</button></div>
       <details>
@@ -188,8 +193,8 @@
       <section class="settings-section" aria-labelledby="accountSettingsHeading">
       <h2 id="accountSettingsHeading">OmniList account</h2>
       <div class="form">
-        <div class="buttons"><button id="disconnect" hidden>Disconnect</button><button id="sync" disabled>Sync pending edits</button>
-          <button id="managePrivateReading" hidden>Manage private reading permission</button></div>
+        <div class="buttons"><button id="disconnect" hidden>Sign out</button><button id="connectedApps">Connected apps</button><button id="sync" disabled>Retry pending edits</button>
+          <button id="managePrivateReading" hidden>Reader link access</button></div>
         <div id="devicePrompt" hidden>
           <p id="deviceWaiting" role="status"></p>
           <details id="deviceManual" hidden>
@@ -199,23 +204,33 @@
           <div class="buttons"><button id="deviceVerification">Open website again</button><button id="deviceCheck">Check status</button><button id="deviceCancel">Cancel sign-in</button></div>
         </div>
         <p id="deviceResult" role="status" hidden></p>
-        <p id="websiteTarget"></p>
+        <p id="websiteTarget" hidden></p>
         <p id="accountStatus"></p>
-        <div id="browserAssist" hidden>
-          <strong>F95 searches for Desktop</strong>
+        <details id="browserAssist" hidden><summary>F95 access</summary>
           <p id="browserAssistState" role="status"></p>
-          <button id="stopBrowserAssist" hidden>Stop helping Desktop</button>
-        </div>
+          <button id="stopBrowserAssist" hidden>Disconnect F95 access</button>
+        </details>
         <div id="automaticControls" hidden>
-          <label class="check"><input id="automaticEnabled" type="checkbox"> Automatically link recognized tabs</label>
-          <p>Check open tabs at sign-in, startup and when a reader rule or tab changes. Add new F95 games to Plan to Play. Existing progress stays unchanged. Lists follow profile visibility. Reader sites and resume links stay private. No tabs close. Unrecognized addresses stay on this device.</p>
-          <button id="automaticCheck">Check open tabs now</button>
+          <p>Recognized tabs sync automatically across all windows. Reading progress and resume links stay on your account. Unstarted games go to Plan to Play. Tabs stay open until you choose to close them.</p>
+          <button id="automaticCheck" hidden>Resume automatic sync</button>
         </div>
       </div>
       </section>
+      <section class="settings-section" aria-labelledby="readingSettingsHeading">
+      <h2 id="readingSettingsHeading">Reading library</h2>
+      <div class="form">
+        <label>Resume a title with <select id="clickMode"><option value="single">Single click</option><option value="double">Double click</option></select></label>
+        <label class="check"><input id="reuseTab" type="checkbox"> Reuse a matching open tab</label>
+        <label class="check"><input id="sourceIcons" type="checkbox"> Show source badges beside titles</label>
+        <div id="activeFeeds" hidden><h3>Approved feeds</h3>
+        <p>Only starred reading titles with an approved feed get automatic chapter checks. Checks run when the browser is available and do not prevent sleep.</p>
+        <p id="releaseCount" role="status">Automatic checks off</p>
+        <button id="stopFeedChecks" hidden>Stop feed checks</button></div>
+      </div>
+      </section>
       <section class="settings-section" aria-labelledby="readingSourcesHeading">
-      <h2 id="readingSourcesHeading">Reader rules</h2>
-      <p>Saving a URL rule includes matching open chapters in automatic linking. Page tracking is optional and controls reading activity on future page loads.</p>
+      <h2 id="readingSourcesHeading">Reading sites</h2>
+      <p>Add a site to sync open chapters and save your progress as you read. Your browser will ask for access to the site.</p>
       <div class="form">
         <label>Sample chapter URL <input id="readingSample" type="url" placeholder="https://reader.example/series/title/chapter-12"></label>
         <button id="previewReadingSource">Preview series and chapter</button>
@@ -228,26 +243,11 @@
             <label>Older chapter URL <input id="readingOlderSample" type="url"></label>
           </details>
           <p id="readingSampleResult" role="status"></p>
-          <label class="check"><input id="readingTrack" type="checkbox"> Track future reading on this site</label>
           <button id="saveReadingSource" class="primary" disabled>Confirm extraction and save source</button>
         </div>
       </div>
       <div id="savedReadingSources"></div>
-      <div class="buttons">
-        <button id="scanSavedReaders" hidden>Scan open tabs from saved reading sources</button>
-        <button id="scanOfficialReaders">Scan open tabs from official readers</button>
-      </div>
-      <p>Active WEBTOON and VIZ / Shonen Jump chapters can be observed as you read. Use Scan open tabs to review the rest.</p>
-      <section id="sourceScan" aria-label="Open reading tab review" hidden>
-        <p id="sourceScanSummary" role="status"></p>
-        <p>Review tabs from this source and choose what to add locally. For your account, use Library → Import reading tabs.</p>
-        <div id="sourceScanRows"></div>
-        <div class="buttons">
-          <button id="previousSourceScan">Previous</button><span id="sourceScanPage"></span><button id="nextSourceScan">Next</button>
-          <button id="addSourceScan">Add selected to reading library</button>
-        </div>
-      </section>
-      <details><summary>Advanced: custom URL patterns and reader access</summary>
+      <details><summary>Custom URL patterns and reader access</summary>
       <p>Use a pattern when the sample controls cannot describe the URL. For <code>/read/paper-moon/8</code>, <code>^/read/([^/]+)/([^/]+)$</code> captures the series and chapter.</p>
       <p>Enter a reader URL or host. A bare host uses HTTPS. Use a full HTTP URL for an HTTP site.</p>
       <div class="form">
@@ -261,55 +261,41 @@
           <label class="check"><input id="trackPosition" type="checkbox"> Save vertical reading position</label>
         </details>
         <label id="keepOlderMatchField" class="check" hidden><input id="keepOlderMatch" type="checkbox"> Keep the existing older-URL match</label>
-        <label class="check"><input id="advancedTrack" type="checkbox"> Track future reading on this site</label>
         <div class="buttons"><button id="saveRule">Save source settings</button><button id="cancelReadingEdit" hidden>Cancel edit</button></div>
-        <p>For additional resume tracking, enter the exact official reader URL and leave the pattern blank. Vivaldi asks for access to that site.</p>
+        <p>For a built-in reader, enter the site address and leave the pattern blank.</p>
         <div id="enabledRules"></div>
       </div>
       </details>
       </section>
-      <details id="settingsAdvanced" class="settings-section"><summary>Advanced</summary>
-      <div class="buttons"><button data-view="archivesView">Session archives &amp; JSON</button><button data-view="accountLibrary">All account titles</button></div>
-      <section class="settings-section" aria-labelledby="syncDiagnostics">
-      <h2 id="syncDiagnostics">Sync and diagnostics</h2>
-      <div class="form">
-        <div class="buttons"><button id="checkWebsite">Check Website compatibility</button></div>
-        <p id="websiteSupport" role="status">Check for updated Website support before saving.</p>
-        <div id="readingBatch" hidden>
-          <h3>Scan &amp; Sync open tabs</h3>
-          <p>F95 enrollment can create shared catalog records. Use F95 Tabs for selective cleanup.</p>
-          <p>Process the current window once. Save reading links privately and add eligible F95 threads to My List as Plan to Play. Games follow your profile visibility. Unresolved games may get a public page marked Details under review. Tabs stay open.</p>
-          <div class="buttons"><button id="scanSyncManifest">Scan &amp; Sync this window</button><button id="pauseManifest" hidden>Pause</button><button id="saveManifestReceipt" hidden>Save Scan &amp; Sync receipt</button></div>
+      <section class="settings-section">
+        <h2>Help</h2>
+        <p>Download a diagnostic report to share with support. It contains sync counts and error categories only. No titles, addresses or account identifiers.</p>
+        <button id="diagnosticReport">Download diagnostic report</button>
+      </section>
+      <details id="settingsAdvanced" class="settings-section"><summary>Import and recovery</summary>
+      <p>Restore tabs you closed with OmniList or bring in bookmarks and older local backups.</p>
+      <div class="buttons"><button data-view="archivesView">Restore tabs or import bookmarks</button>
+        <button data-view="localReading">Local collections</button>
+        <button id="readingImport" data-view="imports" data-scan="open">Compare chapters manually</button></div>
+      <section id="readingBatch" hidden>
+        <div id="manifestRecovery" hidden>
+          <h3>Earlier tab import</h3>
+          <div class="buttons"><button id="scanSyncManifest">Resume import</button><button id="pauseManifest" hidden>Pause</button><button id="saveManifestReceipt" hidden>Download receipt</button></div>
           <p id="manifestStatus" role="status"></p>
           <button id="importSummaryButton" hidden>View import summary</button>
           <section id="importSummary" aria-label="Import summary" hidden></section>
-          <h3 id="readingSyncHeading">Sync reading library</h3>
-          <p>Save captured reading titles and resume links to your account.</p>
-          <label class="check"><input id="readingBatchProviders" type="checkbox"> Let the Website search public titles in external catalogs when needed</label>
-          <label class="check"><input id="readingBatchMigration" type="checkbox" checked> Convert saved MangaBuddy links to MangaK before syncing</label>
-          <button id="readingBatchStart">Sync reading library</button>
+        </div>
+        <div id="batchRecovery" hidden>
+          <h3 id="readingSyncHeading">Earlier reading import</h3>
+          <button id="readingBatchStart">Resume import</button>
           <button id="readingBatchChoices" hidden>Review editions</button>
           <p id="readingBatchStatus" role="status"></p>
           <div id="readingBatchReview"></div>
         </div>
-      </div>
-      </section>
-      <section class="settings-section" aria-labelledby="readingSettingsHeading">
-      <h2 id="readingSettingsHeading">Reading library</h2>
-      <div class="form">
-        <label>Resume a title with <select id="clickMode"><option value="single">Single click</option><option value="double">Double click</option></select></label>
-        <label class="check"><input id="reuseTab" type="checkbox"> Reuse a matching open tab</label>
-        <label class="check"><input id="sourceIcons" type="checkbox"> Show source badges beside titles</label>
-        <h3>Release checks on this device</h3>
-        <p>Checks start only after you approve a feed on a followed reading title or game. A new item pauses automatic checks. Feed addresses and approvals stay on this device.</p>
-        <p id="releaseCount" role="status">Automatic checks off</p>
-        <button id="stopFeedChecks" hidden>Stop all automatic checks</button>
-      </div>
       </section>
       <section class="settings-section" aria-labelledby="recoverySettingsHeading">
-      <h2 id="recoverySettingsHeading">Recovery and cleanup</h2>
-      <button data-view="archivesView">Open session archives</button>
-      <details id="advancedGameTools"><summary>Saved game files and diagnostics</summary>
+      <h2 id="recoverySettingsHeading" hidden>Recovery</h2>
+      <details id="advancedGameTools" hidden><summary>Session file comparison</summary>
       <h2>F95 games in My List</h2>
       <p>New games start at Plan to Play. Exact links are visible only to you.</p>
       <div class="buttons"><button id="listInterests" class="primary">Choose open F95 tabs</button><button id="refreshInterests">Refresh account</button></div>
@@ -405,14 +391,14 @@
       <div id="gameRows"></div>
       <div class="buttons"><button id="gamePrevious">Previous</button><span id="gamePage"></span><button id="gameNext">Next</button></div>
       </details>
-      <details><summary>Library backups and exports</summary>
+      <details><summary>Transfer local data</summary>
         <p>Export the local library and session archives before importing. Sync pending edits separately. Device permissions, automatic checks and feed addresses stay on this device. Store this private file securely.</p>
         <div class="buttons"><button id="backup">Export library JSON</button><button id="games">Export F95-only discoveries v1</button><button id="gamesMixed">Export mixed discoveries v1</button><button id="receipts">Export recovery receipts</button></div>
         <button id="backupPrivateReading" hidden>Back up saved private reading</button>
         <p>Keep the private reading backup on this device or move it yourself. It contains your local reader links and source rules. Sign in to the same account before importing it.</p>
         <label class="file">Import library backup <input id="backupFile" type="file" accept=".json,application/json"></label>
       </details>
-      <details><summary>Keep-open rules</summary>
+      <details id="protectExisting" hidden><summary>Existing tab protection rules</summary>
       <p>Keep-open rules protect tabs during cleanup. Latest Games tabs and stacks, plus F95 listings, are protected by default. F95 Tabs shows protected tabs in the preview.</p>
       <div class="form">
         <label>Additional page or stack names, one per line <textarea id="protectLabels" rows="2"></textarea></label>

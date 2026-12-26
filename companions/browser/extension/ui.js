@@ -64,10 +64,25 @@ export function reviewSelection(id, values, selected, update) {
   }};
 }
 
+// Store only bounded error categories in memory. Never copy exception text,
+// page data or request arguments into the downloadable support report.
+const events=[];
+export function recentFailures() {return events.slice();}
 export async function message(type, data = {}) {
-  const result = await chrome.runtime.sendMessage({type, ...data});
-  if (!result?.ok) throw new Error(result?.error ?? 'The extension worker did not respond.');
-  return result.value;
+  try {
+    const result = await chrome.runtime.sendMessage({type, ...data});
+    if (!result?.ok) throw new Error(result?.error ?? 'The extension worker did not respond.');
+    return result.value;
+  } catch (error) {
+    const category=/permission|denied/i.test(error.message)?'permission':
+      /sign in|expired|unauthorized/i.test(error.message)?'sign-in':
+      /network|fetch|timeout|offline/i.test(error.message)?'connection':
+      /rate.limit|429/i.test(error.message)?'rate-limit':'operation';
+    const area=/^(reading|automatic|linked|inbox|device|account|reader|manifest|website|game|release)-/.exec(type)?.[1]??'panel';
+    events.push({at:new Date().toISOString(),area,category});
+    if (events.length>20) events.shift();
+    throw error;
+  }
 }
 
 export async function currentOwnerKey() {

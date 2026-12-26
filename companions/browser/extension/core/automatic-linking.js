@@ -223,6 +223,10 @@ export async function automaticStep(account) {
         job.phase='games';
       } else if (job.phase==='reading'&&!part.complete&&part.retryAt) job.retryAt=part.retryAt;
       if (part.complete) {
+        if (part.readerDelay) {
+          job.again=job.again==='games'?'all':job.again??'reading';
+          job.readerDelay=part.readerDelay;
+        }
         delete job.catalogPending;
         job.issues.push(...part.issues);
         job.phase='games';
@@ -264,8 +268,13 @@ export async function automaticStep(account) {
     }
   }
   if (job.phase==='done'&&job.again) {
-    await put('settings',await scan(owner,job.again,job));
-    return 200;
+    const next=await scan(owner,job.again,job);
+    if (job.readerDelay>200) {
+      next.retryAt=Date.now()+job.readerDelay;
+      next.message='MangaK paused lookups. Remaining titles will retry automatically.';
+    }
+    await put('settings',next);
+    return job.readerDelay||200;
   }
   await put('settings',job);
   if (!['done','blocked'].includes(job.phase)) return Math.max(150,(job.retryAt??0)-Date.now());

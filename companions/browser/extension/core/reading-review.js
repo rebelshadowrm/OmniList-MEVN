@@ -5,7 +5,7 @@ import {digest,webUrl} from './archive.js';
 import {cleanupPreview,closePreview,inspectBrowser} from './browser.js';
 import {get,put,transaction} from './db.js';
 import {readReadingShelf,sourceId} from './linked-reading.js';
-import {captureMangaKRoot,describeMangaKCapture,mangaK,legacyReader,mangaKLocator,mangaKPage,mangaKResume} from './mangak-migration.js';
+import {resolveMangaKSeries,describeMangaKCapture,mangaK,legacyReader,mangaKLocator,mangaKPage,mangaKResume} from './mangak-migration.js';
 import {readerEntry} from './reader-library.js';
 import {readerPosition} from './reader-position.js';
 import {furthestObservation,publicMetadata} from './reading-batch.js';
@@ -40,8 +40,9 @@ const cleanMetadata=group=>{
   // metadata from a previous capture when available, or the reader's slug.
   const {metadata,entry,prior,parsed}=group;
   const title=metadata?.metadata?.title??prior?.row.title??entry?.title??parsed.title;
-  const aliases=[...entry?.aliases??[],parsed.title].filter(alias=>readingLookupKey(alias)!==readingLookupKey(title));
-  const fields=publicMetadata({title,aliases},metadata,true)??publicMetadata({title:parsed.title},null,true);
+  const aliases=[...entry?.aliases??[],...group.previousTitles??[],parsed.title].filter(alias=>readingLookupKey(alias)!==readingLookupKey(title));
+  const evidence=metadata&&{...metadata,aliases:[...metadata.aliases??[],...aliases]};
+  const fields=publicMetadata({title,aliases},evidence,true)??publicMetadata({title:parsed.title},null,true);
   if (fields) {
     fields.aliases=fields.aliases.slice(0,16);
     fields.creators=fields.creators.slice(0,16);
@@ -100,7 +101,7 @@ export function parseSeriesPage(raw) {
   return {value,parsed,root:page.root,recipe:{origin:mangaK,series},key:mangaK+'|'+parsed.key};
 }
 
-function hostedSourceIndex(shelf) {
+export function hostedSourceIndex(shelf) {
   const lookup=new Map();
   for (const row of shelf) for (const source of row.sources) {
     if (!sourceId(source.sourceKey)) continue;
@@ -114,47 +115,40 @@ function hostedSourceIndex(shelf) {
   return lookup;
 }
 
-// Only the exact MangaK series root can be used for metadata. Never follow
-// redirects to a different series or synthesize a chapter for a tagged URL.
-async function convertedMetadata(group,scan,owner) {
-  // Existing account records may already have been redirected by another
-  // extension. Explicit metadata review should also handle those short URLs.
-  const page=group.root&&mangaKPage(webUrl(group.root));
-  const tagged=page?.root.startsWith(mangaK+'/titles/');
-  const requested=scan.lookupMangaK&&page&&(tagged||page.root===mangaK+'/'+page.slug);
-  if (requested) group.converted=true;
-  if (!group.converted||group.metadata?.metadata?.title||!group.root||!globalThis.chrome?.webRequest?.onHeadersReceived) return;
-  const key='mangak-metadata|'+owner+'|'+group.root;
-  const cached=requested?await get('settings',key):null;
-  if (cached?.until>Date.now()) {
-    if (cached.evidence) group.metadata=cached.evidence;
-    return;
-  }
+async function lookupSeries(root,scan,owner) {
+  const key='mangak-metadata|'+owner+'|'+root;
+  const cached=await get('settings',key);
+  if (cached?.until>Date.now()&&cached.status) return cached;
+  if (scan.denied) return {status:'permission-needed'};
   if ((scan.requests??0)>=20||scan.throttled) {
     scan.deferred=(scan.deferred??0)+1;
-    return;
+    return {status:'deferred'};
   }
   scan.requests=(scan.requests??0)+1;
-  const visited=new Set();
-  let root=group.root;
-  while (visited.size<4&&!visited.has(root)) {
-    visited.add(root);
-    const result=await captureMangaKRoot(root).catch(()=>null);
-    if (result?.status==='permission-needed') return;
-    if (result?.http===429||result?.status==='blocked') scan.throttled=true;
-    if (result?.status==='resolved'&&result.root===mangaK+'/'+page.slug) {
-      group.metadata=result.evidence;
-      scan.recovered=(scan.recovered??0)+1;
-    }
-    if (result?.status!=='redirect') break;
-    const next=mangaKPage(webUrl(result.root));
-    if (next?.slug!==page.slug||tagged&&next.series!==page.series) break;
-    root=result.root;
+  const result=await resolveMangaKSeries(root).catch(()=>({status:'network-error'}));
+  if (result.status==='permission-needed') {scan.denied=true;scan.requests--;return result;}
+  if (result.status==='blocked'&&[401,403].includes(result.http)) scan.denied=true;
+  if (result.status==='blocked'&&[429,503].includes(result.http)) {
+    const delay=Number(result.retryAfter)*1000||Date.parse(result.retryAfter)-Date.now();
+    scan.throttled=Number.isFinite(delay)&&delay>0?Math.min(delay,86400000):900000;
+    scan.deferred=(scan.deferred??0)+1;
+    return {status:'deferred'};
   }
-  if (requested) await put('settings',{id:key,until:Date.now()+(group.metadata?86400000:900000),evidence:group.metadata});
+  if (result.evidence) scan.recovered=(scan.recovered??0)+1;
+  await put('settings',{id:key,until:Date.now()+(result.evidence?86400000:900000),...result});
+  return result;
 }
 
-export async function readingCandidates(owner,archive,shelf,{entries,rules,sources,edits,scan={},automatic=false}) {
+async function convertedMetadata(group,scan,owner) {
+  if (!scan.lookupMangaK||group.converted||group.metadata?.metadata?.title||!group.root||
+      !globalThis.chrome?.webRequest?.onHeadersReceived) return;
+  const page=mangaKPage(webUrl(group.root));
+  if (!page||!page.root.startsWith(mangaK+'/titles/')&&page.root!==mangaK+'/'+page.slug) return;
+  const result=await lookupSeries(group.root,scan,owner);
+  if (result.evidence) {group.converted=true;group.metadata=result.evidence;}
+}
+
+export async function readingCandidates(owner,archive,shelf,{entries,rules,sources,edits,scan={},automatic=false,resolveSeries=globalThis.chrome?.webRequest?.onHeadersReceived&&lookupSeries}) {
   const lookup=hostedSourceIndex(shelf);
   const local=new Map(sources.map(item=>[item.id,item]));
   const pending=new Set(edits.map(item=>item.sourceKey));
@@ -166,16 +160,38 @@ export async function readingCandidates(owner,archive,shelf,{entries,rules,sourc
     return url&&(url.origin===mangaK||legacyReader(url.origin)||isOfficialReader(url.origin)||
       rules.some(rule=>rule.origin===url.origin||!rule.origin&&rule.host===url.hostname));
   };
-  function add(raw,entry,ref,tab) {
-    const found=parseReadingPosition(raw,rules);
+  const conversions=new Map();
+  async function add(raw,entry,ref,tab) {
+    const original=parseReadingPosition(raw,rules)??parseSeriesPage(raw);
+    const legacy=original&&legacyReader(webUrl(raw)?.origin);
+    let resolved;
+    if (legacy&&resolveSeries) {
+      if (!conversions.has(original.root)) conversions.set(original.root,await resolveSeries(original.root,scan,owner));
+      resolved=conversions.get(original.root);
+      if (automatic&&resolved.status==='deferred') return;
+    }
+    // Keep previously bound source keys stable. New aliases share one group
+    // with the current series, including its exact chapter observations.
+    const target=resolved?.evidence&&!lookup.has(original.value)&&!lookup.has(raw)&&
+      !lookup.has(await digest([original.recipe.origin,original.parsed.key]))&&mangaKResume(raw,resolved.root);
+    const valueToRead=target||raw;
+    function attach(group) {
+      if (!legacy) return;
+      group.converted=true;
+      if (resolved?.evidence) {
+        group.metadata=resolved.evidence;
+        (group.previousTitles??=new Set()).add(original.parsed.title);
+      }
+    }
+    const found=original?.chapter&&(target?parseReadingPosition(target,rules):original);
     if (!found) {
-      const page=parseSeriesPage(raw);
+      const page=parseSeriesPage(valueToRead);
       if (!page) {
         if (tab&&reader(raw)) scan.unsupported++;
         return;
       }
       const group=landingPages.get(page.key)??{...page,tabIds:[],entries:new Set(),originals:new Set()};
-      if (legacyReader(webUrl(raw)?.origin)) group.converted=true;
+      attach(group);
       if (entry) {group.entry??=entry;group.entries.add(entry.id);}
       if (tab) {group.tabIds.push(tab.tabId);group.originals.add(raw);scan.series++;}
       landingPages.set(page.key,group);
@@ -186,7 +202,7 @@ export async function readingCandidates(owner,archive,shelf,{entries,rules,sourc
     const group=groups.get(key)??{...found,positions:new Map(),originals:new Map(),entries:new Set(),
       tabIds:[],priorKeys:new Set(),active:new Set(),captured:false};
     groups.set(key,group);
-    if (legacyReader(webUrl(raw)?.origin)) group.converted=true;
+    attach(group);
     const stored=lookup.has(value)?lookup.get(value):lookup.get(raw);
     if (raw!==value&&lookup.has(raw)&&lookup.has(value)&&lookup.get(raw)?.source.sourceKey!==stored?.source.sourceKey) group.disputed=true;
     if (stored) group.priorKeys.add(stored.source.sourceKey);
@@ -216,10 +232,10 @@ export async function readingCandidates(owner,archive,shelf,{entries,rules,sourc
     const entry=readerEntry(row);
     if (!entry) continue;
     const refs=new Map(entry.references.map(ref=>[ref.url,ref]));
-    for (const raw of new Set([entry.progress?.resumeUrl,entry.resumeCandidate?.url,...refs.keys()])) if (raw) add(raw,entry,refs.get(raw));
+    for (const raw of new Set([entry.progress?.resumeUrl,entry.resumeCandidate?.url,...refs.keys()])) if (raw) await add(raw,entry,refs.get(raw));
   }
   for (const tab of archive.tabs) {
-    if (normal.has(tab.windowId)&&!tab.pendingUrl&&tab.url) add(tab.url,null,null,tab);
+    if (normal.has(tab.windowId)&&!tab.pendingUrl&&tab.url) await add(tab.url,null,null,tab);
   }
   const rows=[];
   for (const [key,group] of landingPages) {

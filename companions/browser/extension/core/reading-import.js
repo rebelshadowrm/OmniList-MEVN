@@ -47,12 +47,13 @@ async function prepare(account,owner,archive) {
       store('settings').prefixed('saved-reading-progress|'+owner+'|')
     ]))
   ]);
-  const rows=await readingCandidates(owner,archive,shelf,{entries:[],rules:privateRulesForAccount(settings,owner),
+  const scan={};
+  const rows=await readingCandidates(owner,archive,shelf,{scan,entries:[],rules:privateRulesForAccount(settings,owner),
     sources,edits,automatic:true});
   for (const row of rows) if (existing.has(row.sourceKey)) row.state='decision';
   const importId=archive.id;
   const parts=groupReadingBatches(rows,importId);
-  const plan={id:journal(owner),owner,importId,archive:{id:archive.id},sent:0,total:parts.length,
+  const plan={id:journal(owner),owner,importId,readerDelay:scan.deferred?(scan.throttled||200):0,archive:{id:archive.id},sent:0,total:parts.length,
     entries:parts.reduce((n,chunk)=>n+chunk.length,0),accepted:0,parts:[],results:{},submit:{},listen:{},
     issues:rows.filter(r=>r.state==='held').map(({title,reason,url})=>({title,reason,url,kind:'reading'})),
     decisions:rows.filter(r=>r.state==='decision').map(row=>row.sourceKey)};
@@ -198,7 +199,7 @@ export async function automaticReadingStep(account,archive) {
   if (plan.accepted>results.length) launch(account,plan,'listen',receive);
   const blocked=[plan.submit,plan.listen].find(lane=>lane.blocked);
   if (blocked) throw Object.assign(Error(blocked.message),{status:409,importBlocked:true});
-  const result={complete,decisions,issues:plan.issues,
+  const result={complete,decisions,issues:plan.issues,readerDelay:plan.readerDelay,
     batches:{importId:plan.importId,sent:plan.sent,total:plan.total,remaining,entries:plan.entries,
       received:results.length,accepted:plan.accepted},
     message:plan.submit.message||plan.listen.message,

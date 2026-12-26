@@ -7,6 +7,14 @@ import {acknowledgeFeed,caughtUp,checkFeed,configureFeed,feedState,fetchRelease,
 import {backupLibrary} from '../extension/core/transfer.js';
 
 const hour=3600000;
+async function saveFeedTitle(item) {
+  if (item.kind==='reading') {
+    const owner=item.account.key;
+    item.account.trackingId='1'.repeat(24);
+    await put('settings',{id:'linked-reading|'+owner,owner,works:[{trackingId:item.account.trackingId,favorite:true}]});
+  }
+  await put('entries',item);
+}
 const reading={id:'book',kind:'reading',monitoring:'priority',following:true,progress:{completed:'chapter-9'}};
 const game={id:'install',kind:'game',gameReview:'followed',identities:['game:f95:99101']};
 const at=Date.UTC(2026,11,20,1);
@@ -15,7 +23,7 @@ for (const example of [reading,game]) test(example.kind+' background feeds need 
   const {id,kind}=example,owner='http://127.0.0.1:5423|'+kind,other=owner+'-other';
   const url='https://'+kind+'.example/feed';
   const item={title:'Fixture title',references:[],identities:[],tags:[],aliases:[],progress:{},...structuredClone(example),feedUrl:url,account:{key:owner}};
-  await put('entries',item);
+  await saveFeedTitle(item);
   let now=at,calls=0,permitted=true,failure=false;
   let latest={identity:'baseline',title:kind==='game'?'0.9':'Chapter 9'};
   const options={grant:async()=>permitted,currentOwner:async()=>owner,clock:()=>now,request:async()=>{
@@ -73,7 +81,7 @@ for (const example of [reading,game]) test(example.kind+' background feeds need 
   assert.equal(await nextFeed(owner,now),undefined);
   await reboot.checkFeed(owner,id,options);
   assert.equal(calls,5);
-  await put('entries',item);
+  await saveFeedTitle(item);
   await configureFeed(owner,id,{enabled:true,url});
   permitted=false;
   await checkFeed(owner,id,options);
@@ -87,14 +95,14 @@ for (const example of [reading,game]) test(example.kind+' background feeds need 
   assert.ok(!backup.includes(url)&&!backup.includes('release-check|')&&!backup.includes('release-host|'));
 });
 
-test('unfollowing between scheduling and request suppresses the request',async()=>{
+test('removing a reading star between scheduling and request suppresses the request',async()=>{
   const owner='http://127.0.0.1:5423|unfollow',id='stop-between',url='https://unfollow.example/releases';
   const item={...reading,id,account:{key:owner},feedUrl:url};
-  await put('entries',item);
+  await saveFeedTitle(item);
   await configureFeed(owner,id,{enabled:true,url});
   let checks=0;
   await checkFeed(owner,id,{grant:async()=>true,clock:()=>at,currentOwner:async()=>{
-    if (++checks===2) await put('entries',{...item,following:false});
+    if (++checks===2) await put('settings',{id:'linked-reading|'+owner,owner,works:[{trackingId:item.account.trackingId,favorite:false}]});
     return owner;
   },request:async()=>assert.fail('A disabled subscription fetched a release.')});
   assert.equal(await nextFeed(owner,at+hour),undefined);
@@ -105,7 +113,7 @@ test('unfollowing between scheduling and request suppresses the request',async()
 test('a canceled or changed feed cannot publish a stale update',async()=>{
   const owner='http://127.0.0.1:5423|race',id='changed-title',url='https://cancel.example/releases';
   const item={...reading,id,account:{key:owner},feedUrl:url};
-  await put('entries',item);
+  await saveFeedTitle(item);
   await configureFeed(owner,id,{enabled:true,url});
   await checkFeed(owner,id,{grant:async()=>true,currentOwner:async()=>owner,clock:()=>at,
     request:async()=>{await put('entries',{...item,following:false});return {identity:'stale'};}});

@@ -425,7 +425,11 @@ async function gameRecovery(account,id) {
   return readInboxRecovery(account,id,await get('archives',id));
 }
 
+import {reviewOpenReaders,closeSavedChapters} from './core/reading-tabs.js';
+
 const uiHandlers = {
+  'reading-tabs-review': ({owner})=>accountOperation(async()=>reviewOpenReaders(await readingBatchAccount(owner))),
+  'reading-tabs-close': ({owner,selection})=>accountOperation(async()=>closeSavedChapters(await readingBatchAccount(owner),selection)),
   'f95-assist-status': assistanceStatus,
   'f95-assist-stop': disableAssistance,
   'reading-match-preview': ({owner,includeEarlier,lookupMangaK})=>accountOperation(async()=>

@@ -185,7 +185,7 @@ export function setupImports(onChanged) {
     const owner=await ownerKey();
     if (!owner) throw new Error('Sign in to OmniList to save the selected tabs.');
     status('Preserving the selected tabs locally, then checking Website access…');
-    const job=await message('manifest-start',{owner,selection,allowProviders:$('readingBatchProviders').checked});
+    const job=await message('manifest-start',{owner,selection,allowProviders:true});
     await archives();
     status(job.error??'Selected tabs frozen. Scan & Sync continues in Settings.',Boolean(job.error));
   });

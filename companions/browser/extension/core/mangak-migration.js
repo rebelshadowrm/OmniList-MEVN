@@ -15,7 +15,7 @@ function metadataRoute(url) {
   const tagged=titlePage.exec(url.pathname);
   if (tagged) return {id:tagged[1],slug:tagged[2]};
   const plain=landing.exec(url.pathname);
-  return plain ? {slug:plain[1]} : null;
+  return plain&&!reservedPages.test(plain[1]) ? {slug:plain[1]} : null;
 }
 const capture = new RegExp('^/('+slug+')(?:/((?:vol-[0-9]+-)?(?:chapter-|ch-|extra-)[a-z0-9._-]+))?/?$', 'i');
 const redirectStatuses = [301,302,303,307,308];
@@ -76,6 +76,24 @@ export function mangaKResume(original, root) {
   url.hostname = destination.hostname;
   url.pathname = destination.pathname.replace(/\/$/u,'')+url.pathname.replace(/^\/[^/]+/u,'');
   return url.href;
+}
+
+// Only a redirect from the reader itself can move a legacy handle to another
+// series. Require the final page's own metadata before using the new handle.
+export async function resolveMangaKSeries(root,read=captureMangaKRoot) {
+  const seen=new Set();
+  while (seen.size<4&&!seen.has(root)) {
+    const route=metadataRoute(webUrl(root));
+    if (!route) return {status:'unsafe-redirect'};
+    seen.add(root);
+    const result=await read(root,{});
+    if (result.status==='redirect') {root=result.root;continue;}
+    if (result.status!=='resolved') return result;
+    if (result.root!==mangaK+'/'+route.slug||!result.evidence?.metadata?.title||
+        !metadataRoute(webUrl(result.root))) return {status:'metadata-unavailable'};
+    return result;
+  }
+  return {status:'redirect-loop'};
 }
 
 // Chromium hides Location on manual redirects. Observe only this worker's exact

@@ -21,6 +21,14 @@ export function followsFeed(entry) {
   return entry.kind==='game'?gameState(entry)==='followed':
     entry.kind==='reading'&&entry.following===true&&['priority','season'].includes(entry.monitoring);
 }
+async function subscribed(entry,owner,settings) {
+  if (!followsFeed(entry)) return false;
+  if (entry.kind!=='reading') return true;
+  const trackingId=entry.account?.trackingId;
+  if (!trackingId||entry.account.key!==owner) return false;
+  const shelf=await settings.get('linked-reading|'+owner);
+  return shelf?.owner===owner&&shelf.works.some(work=>work.trackingId===trackingId&&work.favorite===true);
+}
 function allowed(entry,owner) {
   return entry&&visibleToAccount(entry,owner)&&!entry.account?.deleted&&
     (entry.kind==='game'||entry.kind==='reading'&&entry.monitoring&&entry.monitoring!=='disabled');
@@ -86,8 +94,8 @@ export async function configureFeed(owner,id,{enabled,url,saveGameUrl=false}) {
       entry.feedUrl=url;
       await entries.put(entry);
     }
-    if (enabled&&(!allowed(entry,owner)||!followsFeed(entry)||entry.feedUrl!==url||!publicFeed(url))) {
-      throw Error('Follow this title and save an HTTPS release feed first.');
+    if (enabled&&(!allowed(entry,owner)||!await subscribed(entry,owner,settings)||entry.feedUrl!==url||!publicFeed(url))) {
+      throw Error(entry?.kind==='reading'?'Star this title in your reading list and save an HTTPS chapter feed first.':'Follow this game and save an HTTPS release feed first.');
     }
     const kind=key(owner,id),previous=await settings.get(kind);
     if (entry.feedUrl!==previous?.url&&previous) await settings.delete(kind);
@@ -127,7 +135,7 @@ export async function nextFeed(owner,now=Date.now()) {
     for (const row of rows) {
       if (!row.enabled) continue;
       const entry=await store('entries').get(row.entryId),url=publicFeed(row.url);
-      if (!url||!allowed(entry,owner)||!followsFeed(entry)||entry.feedUrl!==row.url) {
+      if (!url||!allowed(entry,owner)||!await subscribed(entry,owner,settings)||entry.feedUrl!==row.url) {
         await settings.put({...row,enabled:false});
         continue;
       }
@@ -168,7 +176,7 @@ export async function checkFeed(owner,id,{manual=false,request,grant,currentOwne
         await settings.put({...row,enabled:false,state:{...row.state,error:'Allow feed access again.'}});
         return;
       }
-      if (!manual&&(!row.enabled||!followsFeed(entry)||row.state?.changed||row.state?.nextAt>now)) return;
+      if (!manual&&(!row.enabled||!await subscribed(entry,owner,settings)||row.state?.changed||row.state?.nextAt>now)) return;
       if (row.leaseUntil>now||host?.until>now||row.state?.failures&&row.state.nextAt>now||
           manual&&row.state?.checkedAt+30*minute>now) return;
       await settings.put({...row,operation,leaseUntil:now+lease});
@@ -179,7 +187,7 @@ export async function checkFeed(owner,id,{manual=false,request,grant,currentOwne
     const stillApproved=await transaction(['settings','entries'],'readonly',async store=>{
       const entry=await store('entries').get(id),row=await store('settings').get(recordId);
       return row?.operation===operation&&allowed(entry,owner)&&entry.feedUrl===row.url&&
-        (manual||row.enabled&&followsFeed(entry)&&!row.state?.changed);
+        (manual||row.enabled&&await subscribed(entry,owner,store('settings'))&&!row.state?.changed);
     });
     if (!stillApproved||controller.signal.aborted) return;
     let state;
@@ -195,7 +203,7 @@ export async function checkFeed(owner,id,{manual=false,request,grant,currentOwne
       const settings=store('settings'),row=await settings.get(recordId);
       const entry=await store('entries').get(id);
       if (row?.operation!==operation||!allowed(entry,owner)||entry.feedUrl!==row.url||
-          !manual&&(!row.enabled||!followsFeed(entry))) return;
+          !manual&&(!row.enabled||!await subscribed(entry,owner,settings))) return;
       if (state?.error) await settings.put({id:throttle(url.hostname),until:state.nextAt});
       await settings.put({...row,state:state??row.state,operation:undefined,leaseUntil:undefined});
       return state;

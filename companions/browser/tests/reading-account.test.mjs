@@ -6,6 +6,8 @@ import {join} from 'node:path';
 import {accountKey} from '../extension/core/account-scope.js';
 import {aniListUrl,browserArchive,importedArchive} from '../extension/core/archive.js';
 import {describe,normalizeRule} from '../extension/core/adapters.js';
+import {compareTabs} from '../extension/core/reading-tabs.js';
+import {resolveMangaKSeries} from '../extension/core/mangak-migration.js';
 import {get,put} from '../extension/core/db.js';
 import {readerReviewRows,planReview} from '../extension/core/library.js';
 import {plannedEntry,readerEntry} from '../extension/core/reader-library.js';
@@ -55,8 +57,55 @@ test('MangaBuddy metadata comes from the converted MangaK series, retaining the 
     assert.equal(direct.capture.title,'The Lost Moon');
     assert.equal(direct.capture.source.resumeUrl,chapter);
   }
-  assert.equal(calls.length,2);
-  assert.equal(scan.recovered,1);
+  assert.equal(calls.length,1); // Manual preview reuses the automatic check.
+  assert.equal(scan.requests,undefined);
+});
+
+test('a MangaK rate limit defers legacy tabs, while other readers continue',async t=>{
+  const before=globalThis.chrome;
+  t.after(()=>{globalThis.chrome=before;});
+  globalThis.chrome={permissions:{contains:async()=>true},runtime:{getURL:()=> 'chrome-extension://test/'},
+    webRequest:{onHeadersReceived:{addListener(){},removeListener(){}}}};
+  const request=t.mock.method(globalThis,'fetch',async()=>new Response(null,{status:429,headers:{'Retry-After':'120'}}));
+  const scan={};
+  const rows=await readingCandidates('retry',frame(['https://mangabuddy.com/first/chapter-10',
+    'https://mangabuddy.com/second/chapter-1',chapter]),[],{entries:[],sources:[],edits:[],rules:[],scan,automatic:true});
+  assert.equal(request.mock.callCount(),1);
+  assert.equal(scan.deferred,2);
+  assert.equal(scan.throttled,120000);
+  assert.deepEqual(rows.map(row=>row.url),[chapter]);
+});
+
+test('only the exact saved chapter without an outstanding edit is selectable',()=>{
+  const tabs=frame([chapter,root,root+'/chapter-13',chapter.replace('mangak.io','mangabuddy.com'),catalog]).tabs;
+  const check=(shelf=[row],pending=new Set())=>compareTabs(tabs,shelf,[],pending).rows.filter(r=>r.proof).map(r=>r.url);
+  assert.deepEqual(check(),[chapter]);
+  const verified=compareTabs(tabs,[row],[],new Set(),new Map([[root,root]]));
+  assert.equal(verified.rows.filter(r=>r.proof).length,2);
+  assert.equal(verified.rows.at(-1).proof.target,chapter);
+  assert.deepEqual(compareTabs([{...tabs[0],pinned:true}],[row],[],new Set()).rows.map(r=>r.reason),['Pinned or active tab']);
+  assert.deepEqual(check(undefined,new Set([source(1)])),[]);
+  assert.deepEqual(check([{...row,identified:false}]),[]);
+  assert.deepEqual(check([row,{...row,sources:[{...row.sources[0],sourceKey:source(2)}]}]),[]);
+});
+
+test('two names redirected to the same MangaK page share progress and keep the old URLs',async()=>{
+  const old='https://mangabuddy.com/old-name/chapter-10';
+  const other='https://mangabuddy.com/alternate/chapter-11';
+  const resolveSeries=url=>resolveMangaKSeries(url,async current=>current===root?
+    {status:'resolved',root,evidence:{metadata:{title:'Hidden Moon'},aliases:[],creators:[]}}:{status:'redirect',root});
+  const rows=await readingCandidates('fixture',frame([old,other,chapter,root]),[],{
+    entries:[],sources:[],edits:[],rules:[],automatic:true,resolveSeries});
+  assert.equal(rows.length,1);
+  const [item]=rows;
+  assert.equal(item.capture.source.resumeUrl,chapter);
+  assert.deepEqual(item.capture.source.observations.map(p=>p.resumeChapter),['10','11','12']);
+  assert.deepEqual(item.originals.map(o=>o.url),[old,other,chapter]);
+  assert.ok(item.capture.aliases.includes('Old Name'));
+  for (const target of [root,'https://mangak.io/login','https://other.example/title',chapter]) {
+    const result=await resolveMangaKSeries(root,async()=>({status:'redirect',root:target}));
+    assert.equal(result.status,target===root?'redirect-loop':'unsafe-redirect');
+  }
 });
 
 test('AniList is metadata only, including stale imports, caches, mixed references and old reader rules',async t=>{

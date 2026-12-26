@@ -1,4 +1,4 @@
-import {$,currentOwnerKey,message,node,onClick,status} from './ui.js';
+import {$,currentOwnerKey,message,node,onClick,status,reviewSelection} from './ui.js';
 
 import {setupReadingLibrary} from './reading-library-panel.js';
 import {setupReviewMatches} from './reading-review-panel.js';
@@ -116,6 +116,70 @@ export function setupReadingPanel({openDetails,syncOptions}) {
     for (const id of ['conflictRows','readingQueue','conflictStatus','reviewCounts','issueRows','issueStatus',
       'readingPlan','readingPlanStatus','pendingEditions','automaticIssues']) $(id).replaceChildren();
     $('editReview').hidden=true;
+    $('tabChoices').replaceChildren();
+    $('tabSummary').textContent='';
+  }
+  async function reviewTabs() {
+    const ticket=++version;
+    const panel=$('tabChoices');
+    panel.replaceChildren();
+    statusLine('tabSummary','Comparing open tabs with your saved chapters…');
+    try {
+      const owner=await currentOwnerKey();
+      if (!owner) throw Error('Sign in to check saved chapters.');
+      const {rows,counts}=await message('reading-tabs-review',{owner});
+      if (ticket!==version) return;
+      const confirmed=rows.filter(row=>row.proof);
+      statusLine('tabSummary',counts.chapter+' chapter tabs · '+counts.series+' series pages · '+counts.other+' other reader pages');
+      panel.append(node('p',{text:confirmed.length+' chapter tabs have an exact saved position. Checking tabs does not change your list or progress.'}));
+      if (counts.legacy) {
+        const permission={origins:['https://mangak.io/*'],permissions:['webRequest']};
+        const granted=await chrome.permissions.contains(permission);
+        if (ticket!==version) return;
+        if (!granted) panel.append(node('p',{text:'Allow MangaK access to verify renamed series from older MangaBuddy tabs.'}),
+          node('button',{text:'Allow MangaK access',click:async()=>{
+            if (await chrome.permissions.request(permission)) {
+              await message('reader-refresh');
+              status('Checking MangaK redirects. Reopen this review after sync finishes.');
+            }
+          }}));
+      }
+      const selected=new Set();
+      if (confirmed.length) {
+        const close=node('button',{id:'closeSavedTabs',class:'primary',click:async()=>{
+          const selection=confirmed.filter(row=>selected.has(row.tabId));
+          if (!selection.length||ticket!==version) return;
+          panel.inert=true;
+          try {
+            statusLine('tabSummary','Rechecking your selection…');
+            const result=await message('reading-tabs-close',{owner,selection});
+            if (ticket!==version) return;
+            panel.replaceChildren(node('button',{'data-view':'archivesView',text:'Restore closed tabs'}));
+            statusLine('tabSummary',result.closed+' closed · '+result.kept+' kept open because they changed or are protected.');
+          } finally {panel.inert=false;}
+        }});
+        const selection=reviewSelection('selectSavedTabs',confirmed.map(row=>row.tabId),selected,()=>{
+          close.textContent='Close selected tabs · '+selected.size;
+          close.disabled=!selected.size;
+        });
+        const list=node('div');
+        panel.append(node('div',{class:'buttons'},selection.toggle,close),list);
+        paged(list,confirmed,row=>{
+          const box=node('input',{type:'checkbox'});
+          selection.bind(box,row.tabId);
+          return node('label',{class:'check review-row'},box,row.title+' · '+chapter(row.chapter)+(row.proof.target!==row.url?' · Saved on MangaK':''));
+        });
+      }
+      const kept=rows.filter(row=>row.reason);
+      if (kept.length) {
+        const list=node('div');
+        panel.append(node('details',{},node('summary',{text:'Staying open · '+kept.length}),list));
+        paged(list,kept,row=>node('p',{},link(row.url,row.title),' · '+row.reason));
+      }
+      if (counts.other) panel.append(node('button',{'data-view':'settings',text:'Add a reading site'}));
+    } catch(error) {
+      if (ticket===version) statusLine('tabSummary',error.message,true);
+    }
   }
   async function conflicts() {
     if (processing) return;
@@ -131,6 +195,8 @@ export function setupReadingPanel({openDetails,syncOptions}) {
       const owner=await currentOwnerKey();
       if (!owner) throw new Error('Sign in to OmniList to check conflicts.');
       const {cards,errors}=await message('reading-decisions',{owner});
+      const edits=await message('reading-issues',{owner}).catch(error=>({cards:[],errors:[error.message]}));
+      errors.push(...edits.errors);
       const auto=await message('automatic-status',{owner});
       const issues=auto.enabled?auto.issues:[];
       const plan=await message('reading-match-current',{owner}).catch(failure=>{errors.push(failure.message);return null;});
@@ -142,7 +208,7 @@ export function setupReadingPanel({openDetails,syncOptions}) {
         ...(row.url?[link(row.url,'Original link ↗')]:[]),
         row.kind==='game'?node('button',{'data-view':'gameInbox',text:'Review F95 Tabs'}):
           node('button',{'data-view':'imports','data-scan':'open',text:'Review reading tabs'})));
-      const summary=[issues.length&&label('uncertain link',issues.length),cards.length&&label('unresolved decision',cards.length),
+      const summary=[issues.length&&label('uncertain link',issues.length),cards.length&&label('edition choice',cards.length),edits.cards.length&&label('sync issue',edits.cards.length),
         staged.length&&label('unsaved edition choice',staged.length)].filter(Boolean).join(' · ');
       if (errors.length) {
         $('conflictRefresh').textContent='Retry';
@@ -197,7 +263,7 @@ export function setupReadingPanel({openDetails,syncOptions}) {
           return article;
         });
       }
-      paged(root,cards,card=>conflictCard(card,choose,owner.split('|')[0]));
+      paged(root,[...cards,...edits.cards],card=>conflictCard(card,choose,owner.split('|')[0]));
     } catch (error) {
       if (v!==version) return;
       $('conflictRefresh').textContent='Retry';
@@ -279,5 +345,5 @@ export function setupReadingPanel({openDetails,syncOptions}) {
   onClick('conflictRefresh',conflicts);
   onClick('reviewRefresh',()=>review());
   onClick('openReadingSync',syncOptions);
-  return {reset,loadLibrary:library.loadLibrary,focusLibrary:library.focus,conflicts,review,leave:()=>{version++;library.leave();bulk.reset();}};
+  return {reset,reviewTabs,loadLibrary:library.loadLibrary,focusLibrary:library.focus,conflicts,review,leave:()=>{version++;library.leave();bulk.reset();}};
 }

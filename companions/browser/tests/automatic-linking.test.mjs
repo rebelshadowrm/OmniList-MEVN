@@ -86,6 +86,11 @@ test('Vivaldi startup, rule save, decisions, navigation and restart use the sign
         await click('nav [data-view=library]');
         await until(async()=>/Paper Kite/.test(await text('#linkedRows')),'new reader pages visible');
         await d.screenshot('automatic-library.png',{height:1110});
+        await click('#reviewOpenTabs');
+        await until(async()=>/3 chapter tabs/.test(await text('#tabSummary')),'chapter counts');
+        assert.equal(await ev(()=>document.querySelector('#closeSavedTabs').disabled),true);
+        assert.equal(await ev(()=>document.querySelectorAll('#tabChoices input:checked').length),0);
+        await click('nav [data-view=library]');
         await click('#importResults summary');
         await until(async()=>/Silver Grove .*Choose in Conflicts/.test(await text('#importOutcomes')),'import outcomes');
         await click('#importResults summary');
@@ -99,9 +104,23 @@ test('Vivaldi startup, rule save, decisions, navigation and restart use the sign
         assert.deepEqual(await titles(),['Distant Cloud','Paper Kite','Quiet Meadow','Silver Grove']);
         assert.equal((await library()).find(row=>row.title==='Silver Grove').resumeChapter,'3');
         await click('nav [data-view=settings]');
+        await ev(()=>{
+          chrome.downloads.download=async ({url})=>{
+            globalThis.report=await (await fetch(url)).json();
+            return 1;
+          };
+        });
+        await click('#diagnosticReport');
+        const report=await until(()=>ev(()=>globalThis.report),'anonymous support report');
+        assert.equal(report.counts.readingTabs,4);
+        assert.doesNotMatch(JSON.stringify(report),/https?:|mangak|reader\.example|Silver Grove|Disposable reader|[a-f0-9]{24}/i);
+        assert.equal(await ev(()=>document.querySelectorAll('#automaticEnabled,#readingBatchProviders,#checkWebsite').length),0);
         await ev(url=>{document.querySelector('#readingSample').value=url;},custom);
         await click('#previewReadingSource');
-        assert.equal(await ev(()=>document.querySelector('#readingTrack').checked),false);
+        assert.equal(await ev(()=>document.querySelector('#readingTrack')),null);
+        // The isolated browser has no interactive permission prompt. Check the
+        // URL-only path when access to page contents is declined.
+        await ev(()=>{chrome.permissions.request=async()=>false;});
         await click('#saveReadingSource');
         state=await done(state.finishedAt);
         assert.equal(state.readingTabs,5);
@@ -139,6 +158,15 @@ test('Vivaldi startup, rule save, decisions, navigation and restart use the sign
         assert.ok(calls.some(call=>call.title==='Paper Kite'));
         assert.ok(!calls.some(call=>['Quiet Meadow','Silver Grove'].includes(call.title)));
         await present([...initial,next,more,second]);
+        await click('nav [data-view=library]');
+        await click('#reviewOpenTabs');
+        await until(async()=>await ev(()=>!!document.querySelector('#tabChoices input')),'saved chapter comparison');
+        await click('#tabChoices input');
+        assert.match(await text('#closeSavedTabs'),/1$/);
+        await click('#closeSavedTabs');
+        await until(async()=>/^1 closed/.test(await text('#tabSummary')),'close one selected chapter');
+        assert.equal((await d.db('archives')).filter(row=>row.readingRecovery).length,1);
+        assert.equal(await snapshot(),saved);
       } catch (error) {
         console.error('Synthetic test stage',last,await message('automatic-status').catch(()=>null),
           await text('#status').catch(()=>null),await text('#conflictStatus').catch(()=>null));

@@ -90,7 +90,9 @@ test('isolated Vivaldi panel uses saved reading decisions, preserves positions a
         await click('#linkedRows summary');
         await press('#linkedRows','Chapter 8');
         await until(async()=>(await tabs()).some(tab=>tab.url===alternate),'alternate exact chapter');
-        await click('#library [data-view=imports]');
+        await click('nav [data-view=settings]');
+        await click('#settingsAdvanced > summary');
+        await click('#readingImport');
         await match('#readingScope',/2 chapter tabs/);
         assert.equal(await text('#readingQueue'),'');
         assert.doesNotMatch(await text('#imports'),/A local-only reader|Local capture only/);
@@ -98,7 +100,7 @@ test('isolated Vivaldi panel uses saved reading decisions, preserves positions a
         assert.equal(ambiguous.state,'review');
         assert.deepEqual(new Set(ambiguous.choices.map(c=>c.mediaId)),new Set([first,second]));
         await view('conflicts');
-        await match('#conflictStatus',/^1 unresolved decision$/);
+        await match('#conflictStatus',/^1 edition choice$/);
         assert.match(await text('#conflictRows'),/North Studio/);
         assert.match(await text('#conflictRows'),/South Studio/);
         await press('#conflictRows','Defer');

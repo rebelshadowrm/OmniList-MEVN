@@ -46,12 +46,14 @@ test('Vivaldi can create a chosen missing page, plan a series, and open the exac
         await has('#linkedVisible',/^0 of 0 titles$/);
         const ids=await d.createTabs([chapter,second,landing,ambiguous,catalog]);
         const hits=d.readerHits().length;
+        await click('nav [data-view=settings]');
+        await click('#settingsAdvanced > summary');
         await click('#readingImport');
         await ready('[data-match=unmatched] input');
         assert.match(await text('#readingScope'),/3 chapter tabs · 1 series tab · Open tabs only/);
         assert.match(await text('#readingPlan'),/1 ambiguous · 2 unmatched · 1 series/);
         assert.equal(await ev(()=>document.querySelectorAll('[data-match] input:checked').length),0);
-        assert.equal(await ev(()=>document.querySelector('#readingAllowProviders').checked),true);
+        assert.equal(await ev(()=>document.querySelector('#readingAllowProviders')),null);
         assert.equal(await ev(()=>document.querySelector('#readingCreate').disabled),true);
         assert.equal(await ev(()=>document.querySelector('#readingPlanSeries').disabled),true);
         assert.doesNotMatch(await text('#imports'),/anilist\.co|Local capture only/i);

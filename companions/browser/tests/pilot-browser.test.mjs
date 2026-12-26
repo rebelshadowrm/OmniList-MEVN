@@ -24,7 +24,7 @@ const instant=Date.UTC(2026,11,20,1);
 const origin='http://127.0.0.1:5223';
 const account=userId=>({origin,userId,token:'fixture-device-token'});
 const capabilities={available:true,savedWork:{revision:1,readingBatch:true,readingProgress:{revision:1,vizActionRead:true},
-  readingReadback:{revision:1,limit:50},gameInterests:{revision:1,privateDetails:true}}};
+  readingReadback:{revision:1,limit:50},gameInterests:{revision:1,privateDetails:true,archiveById:true,planToPlay:true}}};
 const api='/api/companion/v1';
 const oid=n=>String(n).padStart(24,'0');
 const source=n=>String(n).padStart(64,'0');

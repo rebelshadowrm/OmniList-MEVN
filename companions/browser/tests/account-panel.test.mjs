@@ -65,6 +65,8 @@ test('disposable Vivaldi reads 195 account titles, saves exact chapters, resolve
         !document.querySelector(s).closest('[inert]'),selector),selector);
       const count=number=>match('#linkedVisible',new RegExp('^'+number+' of 195 titles$'));
       const examine=async()=>{
+        await click('nav [data-view=settings]');
+        await click('#settingsAdvanced > summary');
         await click('#readingImport');
         await visible('#readingSave');
       };
@@ -170,7 +172,7 @@ test('disposable Vivaldi reads 195 account titles, saves exact chapters, resolve
         await ev(id=>chrome.tabs.update(id,{pinned:true}),ids[1]);
         const before=d.readerHits().length;
         await examine();
-        assert.match(await text('#readingPlan'),/4 ready · 1 ambiguous · 1 unmatched/);
+        assert.match(await text('#readingPlan'),/4 already on your list · 1 ambiguous · 1 unmatched/);
         assert.doesNotMatch(await text('#imports'),/Earlier capture\b|Local capture only/);
         assert.match(await text('#readingScope'),/Open tabs only/);
         assert.equal(await ev(()=>document.querySelector('#readingCreate').disabled),true);
@@ -183,24 +185,24 @@ test('disposable Vivaldi reads 195 account titles, saves exact chapters, resolve
         await view('library');
         await examine();
         await click('#readingEarlier');
-        await match('#readingPlan',/5 ready · 1 ambiguous · 1 unmatched/);
+        await match('#readingPlan',/5 already on your list · 1 ambiguous · 1 unmatched/);
         await visible('#readingSave');
         assert.match(await text('#readingPlan'),/Earlier capture/);
         assert.doesNotMatch(await text('#readingPlan'),/AniList|Catalog URL only/);
         assert.equal(d.readerHits().length,before);
         assert.equal((await send(batches+'/library',me.browser)).rows.length,0);
         await click('#readingPlan [data-match=ready] input');
-        assert.equal(await text('#readingSave'),'Save selected matches · 4');
+        assert.equal(await text('#readingSave'),'Save selected positions · 4');
         await click('#readingPlan [data-match=ready] input');
-        assert.equal(await text('#readingSave'),'Save all confident matches · 5');
+        assert.equal(await text('#readingSave'),'Save selected positions · 5');
         await click('#readingSaveSelection');
         assert.equal(await ev(()=>document.querySelector('#readingSave').disabled),true);
         assert.equal(await ev(()=>document.querySelectorAll('[data-match=ready] input:checked').length),0);
         await click('#readingPlan [data-match=ready] input');
-        assert.equal(await text('#readingSave'),'Save selected matches · 1');
+        assert.equal(await text('#readingSave'),'Save selected positions · 1');
         await click('#readingSaveSelection');
         await click('#readingSaveSelection');
-        assert.equal(await text('#readingSave'),'Save all confident matches · 5');
+        assert.equal(await text('#readingSave'),'Save selected positions · 5');
         assert.equal((await send(batches+'/library',me.browser)).rows.length,0);
         await screenshot('review.png',{height:1020});
         await click('#readingSave');
@@ -237,7 +239,7 @@ test('disposable Vivaldi reads 195 account titles, saves exact chapters, resolve
         await click('#readingSendDecisions');
         await match('#readingPlan',/Choose an edition/);
         await view('conflicts');
-        await match('#conflictStatus',/^1 unresolved decision$/);
+        await match('#conflictStatus',/^1 edition choice$/);
         assert.equal(await ev(()=>document.querySelectorAll('#conflictRows .edition').length),2);
         assert.match(await text('#conflictRows'),/Akari Mori/);
         assert.match(await text('#conflictRows'),/Jun Sato/);
