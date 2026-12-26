@@ -244,7 +244,7 @@ test('disposable Vivaldi reads 195 account titles, saves exact chapters, resolve
         assert.match(await text('#conflictRows'),/Already in your list/);
         assert.deepEqual(await ev(()=>[...document.querySelectorAll('.source-links a')].map(a=>a.href)),[ambiguous.split('/chapter-')[0],ambiguous]);
         assert.deepEqual(new Set(await ev(()=>[...document.querySelectorAll('#conflictRows .edition a')].map(a=>a.href))),
-          new Set([origin+'/works/'+bindings[5].mediaId,origin+'/works/'+otherEdition]));
+          new Set([origin+'/manga/'+bindings[5].mediaId,origin+'/manga/'+otherEdition]));
         await screenshot('conflicts.png');
         await ev(()=>[...document.querySelectorAll('#conflictRows .edition')].find(el=>el.textContent.includes('Akari Mori')).querySelector('button').click());
         await match('#conflictStatus',/^No conflicts\.$/);

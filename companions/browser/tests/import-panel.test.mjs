@@ -64,7 +64,7 @@ test('Vivaldi can create a chosen missing page, plan a series, and open the exac
         const one=await library();
         assert.deepEqual(one.rows.map(row=>row.title),['Paper Kite']);
         assert.equal(one.rows[0].sources[0].url,chapter);
-        assert.equal(await ev(()=>document.querySelector('[data-match=saved] .work-link').href),origin+'/works/'+one.rows[0].mediaId);
+        assert.equal(await ev(()=>document.querySelector('[data-match=saved] .work-link').href),origin+'/manga/'+one.rows[0].mediaId);
         assert.equal(await ev(()=>Boolean(document.querySelector('#readingCheckClose'))),false);
         assert.equal(await ev(()=>document.querySelector('[data-match=unmatched] input').checked),false);
         await click('[data-match=series] input');

@@ -7,7 +7,7 @@ const titleCount=count=>count+(count===1?' title':' titles');
 export const pathFor=work=>{
   if (/^[a-f0-9]{24}$/u.test(work.trackingId)&&work.path==='/library#tracking-'+work.trackingId) return work.path;
   if (/^\/manga\/[1-9]\d{0,12}$/u.test(work.path)) return work.path;
-  if (/^[a-f0-9]{24}$/u.test(work.mediaId)) return '/works/'+work.mediaId;
+  if (/^[a-f0-9]{24}$/u.test(work.mediaId)) return '/manga/'+work.mediaId;
 };
 const shortDate=value=>new Date(value).toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'});
 const sortName=(a,b)=>a.localeCompare(b);

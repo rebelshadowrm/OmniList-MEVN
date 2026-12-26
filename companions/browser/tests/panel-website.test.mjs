@@ -74,7 +74,7 @@ test('isolated Vivaldi panel uses saved reading decisions, preserves positions a
         assert.equal(await text('#accountLibraryRows'),'');
         await view('library');
         await match('#recordCount',/^1 title$/);
-        assert.equal(await ev(()=>document.querySelector('#linkedRows a').href),origin+'/works/'+direct);
+        assert.equal(await ev(()=>document.querySelector('#linkedRows a').href),origin+'/manga/'+direct);
         assert.equal(await ev(()=>document.querySelector('#linkedRows article').dataset.trackingId),saved.trackingId);
         assert.match(await text('#linkedRows'),/chapter-8/);
         assert.doesNotMatch(await text('#linkedRows'),/Unassociated|local-only/);

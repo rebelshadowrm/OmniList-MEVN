@@ -55,7 +55,7 @@ function conflictCard(card,choose,origin) {
     function display(index) {
       options.replaceChildren();
       for (const row of pages[index]) {
-        const page=row.mediaId?origin+'/works/'+row.mediaId:row.urls[0];
+        const page=row.mediaId?origin+'/manga/'+row.mediaId:row.urls[0];
         const details=[row.existingTrackingId?'Already in your list':null,formatLabel(row.format??row.kind),...row.publisher,...row.refs];
         const rendered=node('section',{class:'edition'},node('strong',{},page?link(page,row.title+' ↗'):row.title),
           node('div',{class:'author',text:row.creator.length?row.creator.join(', '):'Author unavailable'}),

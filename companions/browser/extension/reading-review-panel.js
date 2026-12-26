@@ -28,7 +28,7 @@ function planRow(row,selection,origin) {
   return node('article',{class:'review-row match-row','data-match':row.state},
     node('div',{class:'match-title'},...(selection?[input]:[]),node('h3',{},title),node('span',{text:chapter??''})),
     node('small',{text:[row.site,source,row.positions>1?quantity(row.positions,'position'):null,identity].filter(Boolean).join(' · ')}),
-    ...(work?[node('a',{class:'work-link',href:origin+'/works/'+row.mediaId,target:'_blank',rel:'noopener noreferrer',text:'Open OmniList page ↗'})]:[]),
+    ...(work?[node('a',{class:'work-link',href:origin+'/manga/'+row.mediaId,target:'_blank',rel:'noopener noreferrer',text:'Open OmniList page ↗'})]:[]),
     ...(row.reason&&row.state!=='series'&&row.state!=='ambiguous'?[node('p',{text:row.reason})]:[]),
     ...(row.converted?[node('p',{text:'Converted to MangaK. The original MangaBuddy tab stays open.'})]:[]));
 }
