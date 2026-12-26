@@ -15,11 +15,21 @@ function safe(value,field,max) {
     if(typeof value!=='string')return
     try{return input.text(value.replace(/\s+/g,' ').trim().slice(0,max),field,max)}catch{return undefined}
 }
+// Public provider credits and genre lists often use "A/B/C". Preserve the
+// catalog text and adapt only the compact card, which rejects path-like text.
+function cardText(value,field,max) {
+    const exact=safe(value,field,max)
+    if (exact||typeof value!=='string') return exact
+    const prose=value.split(/\b(?:secret|token|password|cookie|authorization|signature|session|api[_-]?key)\s*[:=]|\bBearer\s+/i,1)[0]
+        .replace(/(^|\s)([\p{L}\d_-]+(?:\/[\p{L}\d_-]+){2,})\/?(?=[.,;:!?]|\s|$)/gu,
+            (_,space,list)=>space+list.split('/').join(', '))
+    return safe(prose,field,max)
+}
 function providerDetails(source) {
     if(!source?.metadata?.title||!source.lastSuccessAt&&source.error?.code!=='not_found')return {}
     const m=source.metadata
     return Object.fromEntries(Object.entries({title:safe(m.title,'title',240),version:safe(m.currentVersion,'version',80),
-        description:safe(m.description,'description',3000),developer:safe(m.developer,'developer',160),
+        description:cardText(m.description,'description',3000),developer:cardText(m.developer,'developer',160),
         tags:dedupe((Array.isArray(m.tags)?m.tags:[]).map(v=>safe(v,'tag',64)),32),
         aliases:dedupe([...(source.previousTitles??[]),...(Array.isArray(m.aliases)?m.aliases:[])].map(v=>safe(v,'alias',240)),40),
         capturedAt:iso(source.lastSuccessAt)}).filter(([,v])=>v!=null&&(!Array.isArray(v)||v.length)))

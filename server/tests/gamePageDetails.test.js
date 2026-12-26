@@ -24,6 +24,19 @@ const thread = { ...f95,_id:'thread',lastSuccessAt:stamp,error:{code:'unavailabl
         developer:'Blue Studio',currentVersion:'1.0'} }
 const work = {...vn,_id:'work',lastSuccessAt:stamp,metadata:{title:'Rain Garden',aliases:['Raingarden']}}
 
+test('removed thread artwork and compact credits survive without verifying a live release',()=>{
+    const catalog={_id:'111111111111111111111111',kind:'GAME',title:'Rain House',adult:'non-adult'}
+    const archived={...thread,entityId:catalog._id,lastSuccessAt:null,error:{code:'not_found'},
+        metadata:{...thread.metadata,description:'A 3D/Sandbox/Strategy game.',developer:'A/B/C',historical:true,image:stored}}
+    assert.equal(verifiedGameSource(archived),false)
+    assert.equal(summarize(catalog,[archived]).coverImage.large,stored)
+    const details=require('../services/privateGameCards').providerDetails(archived)
+    assert.equal(details.description,'A 3D, Sandbox, Strategy game.')
+    assert.equal(details.developer,'A, B, C')
+    archived.metadata.description='Overview. secret: abc'
+    assert.equal(require('../services/privateGameCards').providerDetails(archived).description,'Overview.')
+})
+
 test('identity, page requirements and releases have distinct evidence, including legacy and failed refreshes',()=>{
     const game = {_id:'111111111111111111111111',kind:'GAME',title:'RG',workState:'identified',classifications:['AVN'],
         aliases:[{title:'Rain',language:'en'}],titleKeys:['rg','historic lookup']}
