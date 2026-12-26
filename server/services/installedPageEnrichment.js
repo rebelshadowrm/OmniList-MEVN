@@ -220,7 +220,7 @@ function corroborated(page,metadata,proof,intake,provider) {
         && /\p{Script=Latin}/u.test(metadata.title) && primary.length>=6
 }
 
-async function enrich(context,row,previous,preview,intake) {
+async function enrich(context,row,previous,preview,intake,fromPlanning=false) {
     const {owner,session} = context
     const {trackingId,installedMatch} = row
     const old = previous.value.media
@@ -253,9 +253,13 @@ async function enrich(context,row,previous,preview,intake) {
     } else {
         // Pre-review clients sent only a provider ID. Keep these pages intact
         // until a current Desktop can supply installation or selection proof.
-        if (!installedMatch || !row.completeGamePage || old.workState !== 'details-under-review' ||
-            old.externalRefs?.length || previousSources.length || page.metadataSnapshot?.attribution ||
-            !(installedMatch?.ownerChoice
+        if (!row.completeGamePage || old.workState !== 'details-under-review' ||
+            old.externalRefs?.length || previousSources.length || page.metadataSnapshot?.attribution) review()
+        if (fromPlanning) {
+            // Only the server's unique, owner-scoped intake lookup can enter here.
+            if (ref.provider!=='F95' || !key(page.developer) || key(page.developer)!==key(probed.metadata.developer) ||
+                key(page.title)!==key(probed.metadata.title)) review()
+        } else if (!installedMatch || !(installedMatch.ownerChoice
               ? await selectedVndb(page,ref,probed.metadata,installedMatch,intake,session,trackingId,owner)
               : corroborated(page,probed.metadata,installedMatch,intake,ref.provider))) review()
         removeDefault = await defaultTitle(owner,page,trackingId,session)
@@ -296,7 +300,7 @@ async function enrich(context,row,previous,preview,intake) {
     return {entity,resolution:'identified',recovery}
 }
 
-async function reconcile(context,row,previous,tracking,{gameIntakeKey,selected,editTracking,redirectCollections}) {
+async function reconcile(context,row,previous,tracking,{gameIntakeKey,selected,editTracking,redirectCollections,verifiedIntake}) {
     const {owner,session} = context
     const {trackingId,installedMatch,canonicalPage} = row
     const old = previous.value.media
@@ -315,7 +319,7 @@ async function reconcile(context,row,previous,tracking,{gameIntakeKey,selected,e
         old.id === canonicalPage.mediaId || old.kind !== 'GAME' || old.provisional ||
         old.workState !== 'details-under-review' || old.externalRefs?.length ||
         previous.value.visibility !== 'public' || installedMatch.pageId !== old.id) review()
-    const intake = gameIntakeKey(owner,installedMatch.localKey)
+    const intake = verifiedIntake ?? gameIntakeKey(owner,installedMatch.localKey)
     const oldFilter = {_id:old.id,kind:'GAME',workIntakeKey:intake,provisionalOwner:null,
         mergedInto:null,identityRevision:old.revision,workState:'details-under-review'}
     const page = await Entity.findOne(oldFilter).select(selectPrivate).session(session).lean()

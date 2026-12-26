@@ -16,6 +16,7 @@ function publicImage(value) {
     let url
     try { url = new URL(value) } catch { return }
     if (url.protocol !== 'https:' || url.username || url.password || url.port || url.hash ||
+        !(url.hostname==='media.giphy.com' && /^\/media\/[a-zA-Z0-9]+\/giphy\.gif$/.test(url.pathname)) &&
         !approved.has(url.hostname) && !/^(?:attachments\d*|static|img)\.f95zone\.(?:to|com|ninja)$/.test(url.hostname)) return
     // Never persist a signed query, tracking information or a redirect target.
     return url.origin + url.pathname

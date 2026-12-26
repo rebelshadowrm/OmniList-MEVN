@@ -1,5 +1,5 @@
 // Companion interests reuse private discovery records. This endpoint does not
-// enroll a game, publish a title, follow a source, or fetch provider metadata.
+// enroll a game or publish captured titles. Only the public ID may enter the lookup queue.
 const {Observation} = require('../models/discovery')
 const {readCards,mergeDetails,providerDetails,project,storeCard}=require('./privateGameCards')
 const Source = require('../models/entitySource')
@@ -38,10 +38,10 @@ async function listInterests(owner,after,thread,limit) {
     return thread===undefined ? page : {...page,thread}
 }
 
-async function saveInterests(owner,device,key,content,details) {
+async function saveInterests(owner,device,key,content,details,archiveById=false) {
     const parsed = parseInterest(content)
     const extra=requestedDetails(details,new Set(parsed.map(p=>p.identity.externalId)))
-    const digest = hash({mode:'save-game-interests',parsed,...(extra.size&&{details:[...extra]})})
+    const digest = hash({mode:'save-game-interests',parsed,...(archiveById&&{archiveById}),...(extra.size&&{details:[...extra]})})
     return transaction(owner,async ({session}) => {
         await fenceReadingDevice(owner,device,session)
         const prior = await Receipt.findOne({owner,key}).session(session).lean()
@@ -58,6 +58,7 @@ async function saveInterests(owner,device,key,content,details) {
             const entityId = known.get(threadId)?.entityId
             const filter = {user:owner,key:row.key}
             const initial = {origin:'browser',provider:'F95',providerId:threadId,threadId,title:row.title,
+                ...(archiveById&&!entityId&&{archiveAt:new Date()}),
                 kind:'discovered',state:'watchlist',decision:entityId ? 'source' : 'unresolved',
                 ...(entityId && {entityId}),personal:row.evidence.record}
             await Observation.updateOne(filter,{$setOnInsert:initial},{upsert:true,session,runValidators:true})

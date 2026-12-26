@@ -6,6 +6,10 @@
     <h2>Profile list unavailable.</h2>
   </div>
   <div v-else class="loaded">
+    <label>Search this list
+      <input v-model.trim="query" type="search" placeholder="Title or genre">
+    </label>
+    <span role="status"> {{ filtered.length }} of {{ rows.length }} entries</span>
     <section v-if="readingRows.length" aria-labelledby="continue-reading">
       <h2 id="continue-reading">Continue Reading</h2>
       <label>Reading list
@@ -13,10 +17,10 @@
           <option v-for="[key,label] in readingViews" :key="key" :value="key">{{ label }}</option>
         </select>
       </label>
-      <span role="status"> {{ continuations.length }} shown</span>
+      <span role="status"> {{ Math.min(readingLimit, continuations.length) }} of {{ continuations.length }} shown</span>
       <p v-if="['fifty','hundred'].includes(readingView)">Includes known series lengths and chapters you have reached.</p>
       <ul class="continue-list">
-        <li v-for="row in continuations" :key="row._id">
+        <li v-for="row in continuations.slice(0, readingLimit)" :key="row._id">
           <a v-if="row.reading.url" :href="row.reading.url" rel="noreferrer noopener" target="_blank">
             {{ row.title }} · {{ row.reading.chapter ? 'Resume ' + row.reading.chapter : 'Open saved page' }}
           </a>
@@ -27,6 +31,8 @@
           </router-link>
         </li>
       </ul>
+      <button v-if="readingLimit < continuations.length" type="button" @click="readingLimit += 20">Show more saved places</button>
+      <button v-if="readingLimit > 6" type="button" @click="readingLimit = 6">Show fewer</button>
     </section>
     <ProfileNav label="List media types" :sections="mediaTabs" :active="medium" :wrap="compact"
                 @active="setFilter('medium', $event)"/>
@@ -145,11 +151,11 @@ export default {
     failed: Boolean,
     compact: Boolean,
   },
-  data: () => ({genres: [], readingViews, readingView:'all', limit:100, linkOptions, sourceOptions}),
+  data: () => ({query:'', readingLimit:6, genres: [], readingViews, readingView:'all', limit:100, linkOptions, sourceOptions}),
   computed: {
     readingRows() {
       if (!this.ownerId) return []
-      return this.rows.filter(row => {
+      return this.filtered.filter(row => {
         if (!row.reading) return false
         if (!row.reading.url) return true
         try {
@@ -189,7 +195,10 @@ export default {
         this.rows.some(row => matchesMedium(row, id)))
     },
     scopedRows() {
-      return this.rows.filter(row => matchesMedium(row, this.medium))
+      const normalize = text => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+      const search = normalize(this.query)
+      return this.rows.filter(row => matchesMedium(row, this.medium) && (!search ||
+        [row.title, ...(row.genres ?? [])].some(text => typeof text === 'string' && normalize(text).includes(search))))
     },
     genreOptions() {
       return this.medium === 'all' ? [] : [...new Set(this.scopedRows.flatMap(row => row.genres ?? []))]
@@ -236,6 +245,8 @@ export default {
     },
   },
   watch: {
+    query() { this.limit = 100 },
+    continuations() { this.readingLimit = 6 },
     sort() { this.limit = 100 },
     status() { this.limit = 100 },
     rating() { this.limit = 100 },

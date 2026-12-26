@@ -113,6 +113,16 @@ test('uses verified detail routes without making private imports editable', asyn
   expect(page).toMatch(/<select[^>]*disabled[^>]*aria-label="Rating for Native"/)
 })
 
+test('long reading queues stay bounded and respect the active medium', async () => {
+  const rows = Array.from({length:10}, (_,i) => ({_id:String(i+1).padStart(24,'0'),title:'Series '+i,
+    mediaType:'MANGA',status:'reading',reading:{url,order:i}}))
+  const page=await listPage({rows,ownerId:'owner'})
+  expect(page).toContain('6 of 10 shown')
+  expect(page).toContain('Show more saved places')
+  expect(await listPage({rows,ownerId:'owner'},{medium:'game'})).not.toContain('Continue Reading')
+  expect(ProfileMediaList.computed.scopedRows.call({rows,medium:'all',query:'series-4'})).toEqual([rows[4]])
+})
+
 test('column toggles preserve list filters and a medium change clears the previous status', () => {
   let query
   const list = {...ProfileMediaList.methods, $router:{replace:location => { query = location.query }},

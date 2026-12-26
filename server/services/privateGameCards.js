@@ -21,7 +21,7 @@ function providerDetails(source) {
     return Object.fromEntries(Object.entries({title:safe(m.title,'title',240),version:safe(m.currentVersion,'version',80),
         description:safe(m.description,'description',3000),developer:safe(m.developer,'developer',160),
         tags:dedupe((Array.isArray(m.tags)?m.tags:[]).map(v=>safe(v,'tag',64)),32),
-        aliases:dedupe((Array.isArray(m.aliases)?m.aliases:[]).map(v=>safe(v,'alias',240)),40),
+        aliases:dedupe([...(source.previousTitles??[]),...(Array.isArray(m.aliases)?m.aliases:[])].map(v=>safe(v,'alias',240)),40),
         capturedAt:iso(source.lastSuccessAt)}).filter(([,v])=>v!=null&&(!Array.isArray(v)||v.length)))
 }
 // Captures only add evidence. Never let an empty refresh erase good fields, or
@@ -132,7 +132,7 @@ async function project(owner,records,session){
     if(!records.length)return []
     const threads=records.map(row=>row.threadId)
     const sources=await Source.find({source:'F95',externalId:{$in:threads}})
-        .select('externalId entityId lastSuccessAt freshUntil error.code metadata.title metadata.currentVersion '+
+        .select('externalId entityId previousTitles lastSuccessAt freshUntil error.code metadata.title metadata.currentVersion '+
             'metadata.description metadata.developer metadata.tags metadata.aliases').session(session).lean()
     const byThread=new Map(sources.map(row=>[row.externalId,row]))
     const claims=await GameSourceClaim.find({owner,provider:'F95',externalId:{$in:threads}})
@@ -169,8 +169,11 @@ async function project(owner,records,session){
         const item=verified?linked:privateItem
         const provider=verified?providerDetails(source):{}
         const captured=mergeDetails(record.card?.capture,provider)
-        const aliases=(record.personal?.aliases??[]).map(v=>safe(v,'alias',240))
-        const details={links:[],...captured,aliases:dedupe([...(captured.aliases??[]),...aliases],40),
+        // A later browser visit often only has a URL slug. Prefer the catalog
+        // name and retain the saved spelling for search. Owner edits still win.
+        const aliases=[...(record.personal?.aliases??[]),record.card?.capture?.title,record.title]
+            .filter(v=>v&&v!==(provider.title??captured.title)).map(v=>safe(v,'alias',240))
+        const details={links:[],...captured,...(provider.title&&{title:provider.title}),aliases:dedupe([...(captured.aliases??[]),...aliases],40),
             tags:dedupe([...(captured.tags??[]),...(item?.personalTags??[]).map(v=>safe(v,'tag',64))],32),
             ...record.card?.edits}
         details.title=details.title||safe(record.title,'title',240)||'F95 '+externalId

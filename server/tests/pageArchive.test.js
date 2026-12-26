@@ -11,6 +11,9 @@ const mongoose = require('mongoose')
 const {setTimeout:delay} = require('node:timers/promises')
 
 test('artwork boundaries and partial game refresh retain prior facts and protected artwork',()=>{
+    const gif='https://media.giphy.com/media/Test123/giphy.gif'
+    assert.equal(publicImage(gif),gif)
+    assert.equal(publicImage(gif.replace('giphy.gif','other')),undefined)
     for (const url of ['https://127.0.0.1/a','https://s4.anilist.co.evil.test/a','file:///a',
         'https://u:p@s4.anilist.co/a','https://s4.anilist.co:81/a','https://unknown.test/art']) assert.equal(publicImage(url),undefined)
     assert.equal(publicImage('https://s4.anilist.co/cover.png?token=secret'),'https://s4.anilist.co/cover.png')
@@ -82,7 +85,16 @@ test('normal catalog pages, filters, artwork and shared game survive restart wit
         const evidence=await send(api+'/game-cleanup-evidence',owner.browser,{threads:['99102']})
         assert.equal(evidence.rows[0].pageReady,true)
         assert.equal(evidence.rows[0].verification,'verified')
-        assert.equal((await send(api+'/game-cleanup-evidence',visitor.browser,{threads:['99102']})).rows[0].trackingId,undefined)
+        const proof=async()=> (await send(api+'/game-cleanup-evidence',visitor.browser,{threads:['99102']})).rows[0]
+        assert.equal((await proof()).watchlist,undefined)
+        const interest=await require('../models/discovery').Observation.create({user:visitor.owner,key:'browser-99102',
+            kind:'discovered',provider:'F95',state:'watchlist',threadId:'99102',archiveAt:new Date()})
+        assert.equal(await require('../services/gameRefresh').archiveInterest(),true)
+        const available=await proof()
+        assert.equal(available.trackingId,undefined)
+        assert.deepEqual(available.watchlist,{id:String(interest._id),revision:0})
+        await interest.updateOne({decision:'rejected'})
+        assert.equal((await proof()).watchlist,undefined)
         assert.equal(await Page.countDocuments({savedAt:{$ne:null}}),5)
         assert.equal(await Artwork.countDocuments(),1)
         await site('blocked')

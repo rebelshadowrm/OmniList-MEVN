@@ -5,6 +5,7 @@ const {externalId} = require('./desktopInventory')
 const Source = require('../models/entitySource')
 const Entity = require('../models/catalogEntity')
 const Item = require('../models/mediaListItem')
+const {Observation} = require('../models/discovery')
 const {Artwork} = require('../models/pageArchive')
 const {own} = require('./pageArtwork')
 
@@ -15,10 +16,12 @@ async function read(ownerId,body,{desktop=false}={}) {
     const requested = array(threads,100,externalId,'F95 threads')
     if (!requested.length || new Set(requested).size !== requested.length) invalid('distinct F95 threads')
     const filter = {domain:'GAME',provider:'F95',externalId:{$in:requested}}
-    const [sources,claims,refs] = await Promise.all([
+    const [sources,claims,refs,interests] = await Promise.all([
         Source.find({source:'F95',externalId:filter.externalId}).select('entityId source externalId url lastSuccessAt metadata').lean(),
         GameSourceClaim.find({owner:ownerId,...filter}).select('trackingId externalId').lean(),
         Reference.find({owner:{$in:[null,ownerId]},...filter}).select('mediaId externalId').lean(),
+        desktop ? [] : Observation.find({user:ownerId,provider:'F95',kind:'discovered',state:'watchlist',
+            decision:{$ne:'rejected'},threadId:filter.externalId}).select('threadId entityId rejectedEntities revision').lean(),
     ])
     const ids = [...sources.map(source => source.entityId),...refs.map(ref => ref.mediaId)]
     const [works,items] = await Promise.all([
@@ -63,7 +66,17 @@ async function read(ownerId,body,{desktop=false}={}) {
             ...(meta.developer && {creator:meta.developer}),
             title:work.overrides?.title || meta.title,archivedAt:source.lastSuccessAt,
             ...(desktop && {providerTitle:meta.title})}
-        if (!item) return {...page,state:'available'}
+        if (!item) {
+            // Ready for private review without adding a public planning row.
+            // A public page alone is not proof that this account saved it.
+            const saved=interests.filter(r=>r.threadId===thread)
+            const [row]=saved
+            if (page.pageReady && saved.length===1 && (!row.entityId || String(row.entityId)===mediaId)
+                && !row.rejectedEntities?.includes(mediaId)) {
+                page.watchlist={id:String(row._id),revision:row.revision}
+            }
+            return {...page,state:'available'}
+        }
         const trackingId = String(item._id)
         const change = changes.find(row => String(row.resourceId) === trackingId)
         if (!change || change.value?.media?.id !== mediaId) return {thread,state:'unverified'}
