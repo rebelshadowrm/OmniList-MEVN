@@ -488,8 +488,8 @@ export async function accountGameHistory(connection,trackingId) {
   return {trackingId,events};
 }
 
-export function saveGameInterests(connection,content,key,details,archiveById=false) {
-  return api(connection,'/game-interests',{method:'POST',key,timeout:25000,payload:{confirmed:true,content,details,...(archiveById&&{archiveById})}});
+export function saveGameInterests(connection,content,key,details,archiveById=true) {
+  return api(connection,'/game-interests',{method:'POST',key,timeout:60000,payload:{confirmed:true,content,details,...(archiveById&&{archiveById})}});
 }
 
 export function readingLinksRequest(connection,{after,payload,key}={}) {
@@ -497,11 +497,14 @@ export function readingLinksRequest(connection,{after,payload,key}={}) {
     payload?{method:'POST',payload,key,timeout:25000}:undefined);
 }
 
-export async function readGameInterests(connection) {
+export async function readGameInterests(connection,limit) {
   const bySource=new Map(), cursors=new Set();
   let after;
   do {
-    const page=await api(connection,'/game-interests'+(after?'?after='+encodeURIComponent(after):''));
+    const params=new URLSearchParams();
+    if (limit===250) params.set('limit','250');
+    if (after) params.set('after',after);
+    const page=await api(connection,'/game-interests'+(params.size?'?'+params:''));
     if (page?.ownerId!==connection.userId||!Array.isArray(page.rows)||
         page.next!=null&&(typeof page.next!=='string'||!page.next||cursors.has(page.next))) {
       throw new Error('The Website did not confirm this account’s interests.');

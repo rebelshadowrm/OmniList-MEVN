@@ -586,7 +586,7 @@ export function setupSettings(onChanged,openAccount,showDetails) {
     $('accountStatus').textContent = (account ? (support?.unavailable?'Offline · Linked as ':'Connected as ') + identifier+' · '+sync : 'Offline account mode') + ' · ' + queue.length + ' queued or in conflict';
     if (support) {
       $('websiteSupport').textContent=support.unavailable||(support.missing.length?'Unavailable features · '+support.missing.join(', ')+'. Keep affected tabs open.':
-        'Website supports device linking, private interests, game enrollment and reading recovery.');
+        'Website supports device linking, My List, game enrollment and reading recovery.');
       $('websiteSupport').toggleAttribute('data-error',Boolean(support.unavailable||support.missing.length));
     }
     $('backupPrivateReading').hidden = !account;

@@ -34,7 +34,7 @@ test('open thread counts stay separate from account and Desktop evidence across 
     tabs:{query:async()=>structuredClone(tabs),remove:async()=>assert.fail('A scan cannot close any tabs')},
     windows:{getAll:async()=>[{id:1,type:'normal'},{id:2,type:'normal'}]},tabGroups:{query:async()=>[]}};
   const observed=[];
-  let failOne=false,offline=false,complete=false,archived=false;
+  let failOne=false,offline=false,complete=false;
   t.mock.method(globalThis,'fetch',async(url,options)=>{
     const path=new URL(url).pathname;
     assert.equal(new URL(url).origin,WEBSITE_ORIGIN);
@@ -48,9 +48,7 @@ test('open thread counts stay separate from account and Desktop evidence across 
     assert.ok(threads.length<=100);
     observed.push(...threads);
     if (failOne&&threads.includes('10100')) return Response.json({},{status:503});
-    return Response.json({...base,rows:threads.map(thread=>archived&&thread==='10999'?
-      {thread,state:'available',pageReady:true,verification:'verified',version:'1.0',mediaId:'d'.repeat(24),
-        watchlist:{id:'c'.repeat(24),revision:2}}:{thread,state:'missing'})});
+    return Response.json({...base,rows:threads.map(thread=>({thread,state:'missing'}))});
   });
   const scan=await scanInbox(me);
   assert.equal(scan.tabs,1636);
@@ -65,13 +63,6 @@ test('open thread counts stay separate from account and Desktop evidence across 
   assert.match(scan.rows[0].occurrences[0].protected,/Active tab/);
   assert.equal(scan.rows[0].occurrences[1].duplicateOf,10);
   assert.match(scan.rows[1].reason,/Desktop/);
-  archived=true;
-  const stored=await scanInbox(me);
-  assert.equal(stored.counts.archived,1);
-  const preview=await planInbox(me,{},['archived'],['10999']);
-  assert.equal(preview.save.length,0);
-  assert.deepEqual(preview.eligible.map(row=>row.thread),['10999']);
-  archived=false;
   complete=true;
   failOne=true;
   const partial=await scanInbox(me);
@@ -138,7 +129,7 @@ test('real Website and disposable Browser keep unverified, moved and protected t
       currentVersion:'1.0',description:'Archived description'},fetchedVia:'fixture',schemaVersion:1}));
     await rememberGameEvidence('F95',media);
     const planned=await enroll('8801');
-    assert.equal(planned.results[0].outcome.saved.tracking.visibility,'private');
+    assert.equal(planned.results[0].outcome.saved.tracking.visibility,'public');
     await enroll('8806');
     assert.equal((await enroll('8804')).results[0].outcome.state,'tentative');
     await inventory(false);
@@ -180,7 +171,7 @@ test('real Website and disposable Browser keep unverified, moved and protected t
     assert.equal(installed.value.visibility,'public');
     assert.equal((await accountGameHistory(me,installed.id)).events.length,1);
     assert.equal((await readGameProof(second,['8801'])).get('8801').state,'available');
-    assert.equal((await readGameProof(second,['8804'])).get('8804').state,'missing');
+    assert.equal((await readGameProof(second,['8804'])).get('8804').state,'unverified');
     assert.equal((await readFreshGameTracking(second)).length,0);
     session.account=second;
     await assert.rejects(closeInbox(me,plan.token,[10]));
@@ -209,7 +200,8 @@ test('real Website and disposable Browser keep unverified, moved and protected t
     assert.equal((await getRows()).length,tracked.length);
     assert.equal(attempts.length,2);
     assert.ok(tabs.some(t=>t.id===12)&&tabs.some(t=>t.id===15)&&tabs.some(t=>t.id===17));
-    const fresh=await planInbox(me,{},['tracked'],['8802']);
+    assert.equal((await planInbox(me,{},['tracked'],['8802'])).eligible.length,0);
+    const fresh=await planInbox(me,{},['progress'],['8802']);
     assert.equal(fresh.eligible.length,1);
     tabs.find(t=>t.id===13).url+='page-2';
     assert.deepEqual((await closeInbox(me,fresh.token,[13])).closed,[]);
@@ -355,5 +347,24 @@ test('real Website and disposable Browser keep unverified, moved and protected t
     const after=await scanInbox(me);
     assert.equal(after.rows.find(row=>row.thread==='8824').actions.includes('planning'),false);
     assert.equal((await getRows()).length,tracked.length+3);
+    const {automaticStep,automaticStatus,startAutomatic}=await import('../extension/core/automatic-linking.js');
+    const owner=accountKey(me);
+    tabs=[occurrence(40,'8821'),occurrence(41,'8821',{url:'https://f95zone.to/threads/new-slug.8821/page-3'}),
+      occurrence(42,'8825')];
+    for (let run=0;run<2;run++) {
+      await startAutomatic(owner,true,'games');
+      for (let tick=0;tick<10;tick++) if (await automaticStep(me)===undefined) break;
+      const state=await automaticStatus(owner);
+      assert.equal(state.phase,'done',state.message);
+      assert.deepEqual(state.issues,[]);
+      const games=(await send(api+'/game-interests',a.browser)).rows;
+      const saved=games.filter(r=>r.externalId==='8821');
+      assert.equal(saved.length,1);
+      assert.equal(saved[0].trackingId,played.id);
+      assert.equal(saved[0].tracking.status,'completed');
+      assert.deepEqual(saved[0].details.links,tabs.slice(0,2).map(t=>t.url));
+      assert.equal(games.find(r=>r.externalId==='8825').tracking.status,'planning');
+      assert.equal(tabs.length,3);
+    }
   });
 });

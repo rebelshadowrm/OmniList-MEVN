@@ -428,8 +428,8 @@ async function gameRecovery(account,id) {
 const uiHandlers = {
   'f95-assist-status': assistanceStatus,
   'f95-assist-stop': disableAssistance,
-  'reading-match-preview': ({owner,includeEarlier})=>accountOperation(async()=>
-    previewReadingMatches(await readingBatchAccount(owner),{includeEarlier:includeEarlier===true})),
+  'reading-match-preview': ({owner,includeEarlier,lookupMangaK})=>accountOperation(async()=>
+    previewReadingMatches(await readingBatchAccount(owner),{includeEarlier:includeEarlier===true,lookupMangaK:lookupMangaK===true})),
   'reading-match-current': ({owner})=>accountOperation(async()=>{
     await localAccount(owner);
     return currentReadingPlan(owner);

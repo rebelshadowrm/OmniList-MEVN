@@ -20,7 +20,7 @@
   <p id="status" role="status" hidden></p>
   <main>
     <section id="library" class="scroll view" aria-label="Account reading list">
-      <p id="guestSignIn" hidden>Sign in to automatically link recognized reading tabs and save private F95 interests. All tabs stay open.</p>
+      <p id="guestSignIn" hidden>Sign in to automatically link recognized reading tabs and add F95 games to Plan to Play. All tabs stay open.</p>
       <div class="view-heading"><h2>Reading list</h2><button id="readingImport" class="primary" data-view="imports" data-scan="open">Import reading tabs</button></div>
       <div id="automaticOverview" hidden>
         <p id="automaticProgress" class="scan-hint" role="status"></p>
@@ -73,7 +73,7 @@
       <div id="bulkReading" hidden>
         <div class="scan-options">
           <label class="check"><input id="readingEarlier" type="checkbox"> Include earlier captures</label>
-          <button id="readingMetadata" type="button">Allow MangaK metadata for MangaBuddy links</button>
+          <button id="readingMetadata" type="button">Check MangaK metadata</button>
           <button id="readingPreview" class="primary">Scan open tabs</button>
         </div>
         <p id="readingScope" class="scan-hint"></p>
@@ -205,7 +205,7 @@
         </div>
         <div id="automaticControls" hidden>
           <label class="check"><input id="automaticEnabled" type="checkbox"> Automatically link recognized tabs</label>
-          <p>Check open tabs at sign-in, startup and when a reader rule or tab changes. Save recognized reading links to My List and F95 threads as private interests. OmniList looks up new F95 IDs to archive public game details. Your links stay private. No tabs close. Unrecognized addresses stay on this device.</p>
+          <p>Check open tabs at sign-in, startup and when a reader rule or tab changes. Add new F95 games to Plan to Play. Existing progress stays unchanged. Lists follow profile visibility. Reader sites and resume links stay private. No tabs close. Unrecognized addresses stay on this device.</p>
           <button id="automaticCheck">Check open tabs now</button>
         </div>
       </div>
@@ -306,11 +306,11 @@
       <section class="settings-section" aria-labelledby="recoverySettingsHeading">
       <h2 id="recoverySettingsHeading">Recovery and cleanup</h2>
       <button data-view="archivesView">Open session archives</button>
-      <details id="advancedGameTools"><summary>Saved game files, private interests and diagnostics</summary>
-      <h2>Private F95 interests</h2>
-      <p>Save names, details and exact links privately. No public enrollment, installation or play is recorded.</p>
+      <details id="advancedGameTools"><summary>Saved game files and diagnostics</summary>
+      <h2>F95 games in My List</h2>
+      <p>New games start at Plan to Play. Exact links are visible only to you.</p>
       <div class="buttons"><button id="listInterests" class="primary">Choose open F95 tabs</button><button id="refreshInterests">Refresh account</button></div>
-      <details><summary>Import privately from a saved session</summary>
+      <details><summary>Import from a saved session</summary>
         <label class="file">OmniList session JSON <input id="interestFile" type="file" accept=".json,application/json"></label>
         <p>Select a window, stack or individual links before saving. Files never authorize tab closure.</p>
       </details>
@@ -321,26 +321,16 @@
         <label>Threads <select id="interestTabs" multiple size="6"></select></label>
         <strong id="interestCounts"></strong>
         <div id="interestPlan" aria-label="Proposed action per selected tab"></div>
-        <details id="interestNotes" hidden>
-          <summary>Add private details for this thread</summary>
-          <div class="form">
-            <label>Title <input id="interestTitle" maxlength="240" placeholder="Use the tab title"></label>
-            <label>Developer <input id="interestDeveloper" maxlength="160"></label>
-            <label>Version <input id="interestVersion" maxlength="80" placeholder="Use the tab version"></label>
-            <label>Tags <input id="interestTags" placeholder="Separate with commas"></label>
-            <label>Description <textarea id="interestDescription" maxlength="3000" rows="3"></textarea></label>
-          </div>
-        </details>
-        <button id="saveInterests" class="primary">Save interest</button>
+        <button id="saveInterests" class="primary">Add to My List</button>
       </div>
       <p id="interestStatus" role="status"></p>
-      <div class="buttons"><button id="resumeInterests" hidden>Resume interest save</button><button id="interestRecovery" data-view="archivesView" hidden>Verify archive and preview closure</button></div>
+      <div class="buttons"><button id="resumeInterests" hidden>Resume adding games</button><button id="interestRecovery" data-view="archivesView" hidden>Verify archive and preview closure</button></div>
       <details id="holdInterests" hidden>
         <summary>Review a stopped save</summary>
         <p>Keep the archive and discoveries. Changes already accepted by the Website stay there. Unconfirmed threads stay open until you select and verify them again.</p>
         <button id="stopInterests">Stop retries and keep for review</button>
       </details>
-      <h2>Private account pages</h2>
+      <h2>Games on My List</h2>
       <div class="form">
         <label>Search games <input id="privateGameSearch" type="search" placeholder="Title, thread ID, developer or tag"></label>
         <label>Show <select id="privateGameFilter">
@@ -366,7 +356,7 @@
         <p>Updates only the IDs and evidence types in the file. Other known installations are retained.</p>
       </details>
       <section id="backlogResult" hidden>
-        <button id="privateFromCapture" class="primary">Review F95 links privately</button>
+        <button id="privateFromCapture" class="primary">Review F95 links</button>
         <button id="compareBacklogAccount">Compare with account</button>
         <p>Compare sends up to 25 provider IDs at a time to the connected website.</p>
         <p id="backlogAccountStatus" role="status"></p>

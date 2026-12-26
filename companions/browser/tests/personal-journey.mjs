@@ -233,7 +233,7 @@ async function run({origin,email,password,evidence}) {
     assert.equal(proposal(0).action,'Already tracked');
     assert.match(proposal(0).reason,/Possible update/);
     assert.equal(proposal(4).action,'Installed but missing account link');
-    assert.equal(proposal(5).action,'Save new interest');
+    assert.equal(proposal(5).action,'Add to Plan to Play');
     assert.equal(proposal(6).action,'Review or keep open');
     assert.equal(decisions.filter(row=>row.action==='Close extra copies').length,1);
     assert.match(proposal(3).reason,/distinct/);

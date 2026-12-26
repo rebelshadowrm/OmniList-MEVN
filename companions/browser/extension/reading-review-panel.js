@@ -141,9 +141,13 @@ export function setupReviewMatches({paged,statusLine,refresh}) {
     $('readingPreview').className=plan?'':'primary';
     $('readingEarlier').disabled=Boolean(plan?.task);
     const scan=plan?.scan;
+    $('readingMetadata').disabled=Boolean(plan?.task);
+    $('readingMetadata').textContent=scan?.deferred?'Check next MangaK titles':'Check MangaK metadata';
     $('readingEarlier').checked=Boolean(scan?.includeEarlier);
     $('readingScope').textContent=scan?[
       quantity(scan.chapters,'chapter tab'),quantity(scan.series,'series tab'),
+      scan.requests?((scan.recovered??0)+' of '+scan.requests+' MangaK lookups returned metadata'):null,
+      scan.deferred?quantity(scan.deferred,'lookup remaining'):null,
       scan.unsupported?quantity(scan.unsupported,'unrecognized reader tab'):null,
       scan.includeEarlier?'Earlier captures included':'Open tabs only',
     ].filter(Boolean).join(' · '):'';
@@ -198,15 +202,14 @@ export function setupReviewMatches({paged,statusLine,refresh}) {
       paged(list,items,row=>planRow(row,selection,owner.split('|')[0]));
     }
   }
-  const preview=includeEarlier=>run(async same=>{
+  const preview=(includeEarlier,lookupMangaK=false)=>run(async same=>{
     info(includeEarlier?'Comparing open tabs and earlier captures with My List…':'Comparing open reading tabs with My List…');
-    const result=await message('reading-match-preview',{owner,includeEarlier});
+    const result=await message('reading-match-preview',{owner,includeEarlier,lookupMangaK});
     if (same()) display(result);
   });
   onClick('readingMetadata',async()=>{
     if (await chrome.permissions.request({origins:['https://mangak.io/*'],permissions:['webRequest']})) {
-      $('readingMetadata').hidden=true;
-      await preview($('readingEarlier').checked);
+      await preview($('readingEarlier').checked,true);
     } else info('MangaK access declined. Your saved links are unchanged.');
   });
   onClick('readingPreview',()=>preview($('readingEarlier').checked));

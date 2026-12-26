@@ -49,6 +49,14 @@ test('MangaBuddy metadata comes from the converted MangaK series, retaining the 
   assert.ok(entry.capture.aliases.includes('Lunar Sky'));
   assert.equal(entry.capture.source.resumeUrl,chapter);
   assert.equal(entry.originals[0].url,old);
+  const scan={lookupMangaK:true};
+  for (let i=0;i<2;i++) {
+    const [direct]=await readingCandidates('fixture',frame([chapter]),[],{entries:[],sources:[],edits:[],rules:[],scan});
+    assert.equal(direct.capture.title,'The Lost Moon');
+    assert.equal(direct.capture.source.resumeUrl,chapter);
+  }
+  assert.equal(calls.length,2);
+  assert.equal(scan.recovered,1);
 });
 
 test('AniList is metadata only, including stale imports, caches, mixed references and old reader rules',async t=>{

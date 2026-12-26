@@ -17,22 +17,12 @@ const pageSize = 45;
 export function setupGames() {
   const refreshBacklogEvidence=setupBacklog(loadFile);
   const showPages=setupInterestPages();
-  let page=0,selection=new Map(),interestOwner,timer,context={},checking,notesFor,pendingArchive;
+  let page=0,selection=new Map(),interestOwner,timer,context={},checking,pendingArchive;
   const selectedTabs=()=>[...$('interestTabs').selectedOptions].map(item=>selection.get(item.value)).filter(Boolean);
-  function clearNotes() {
-    for (const input of $('interestNotes').querySelectorAll('input,textarea')) input.value='';
-    $('interestNotes').open=false;
-    notesFor=undefined;
-  }
   function compareSelected() {
     const plan=interestPlan(selectedTabs(),context);
     $('interestCounts').textContent=[plan.occurrences+' tabs',plan.threads+' threads',plan.installed+' known installed',
       plan.copies+' available Desktop copies'].join(' · ');
-    const ids=new Set(plan.rows.filter(row=>!row.hold).map(row=>row.id));
-    const thread=ids.size===1?[...ids][0]:null;
-    if (thread!==notesFor) clearNotes();
-    notesFor=thread;
-    $('interestNotes').hidden=!thread;
     $('interestPlan').replaceChildren(...plan.rows.map(({tab,id,stack,action,reason,version,hold})=>{
       const label=['Tab '+(tab.tabId??tab.id),'Window '+tab.windowId,stack?'Stack '+stack:'',id&&'F95 '+id,version&&'v'+version]
         .filter(Boolean).join(' · ');
@@ -52,10 +42,10 @@ export function setupGames() {
   }
   async function refreshPages() {
     const owner=await currentOwnerKey();
-    if (!owner||owner!==interestOwner) throw new Error('Sign in to compare your private account.');
+    if (!owner||owner!==interestOwner) throw new Error('Sign in to compare My List.');
     const before=context;
     before.current=false;
-    $('interestCheck').textContent='Checking private account pages…';
+    $('interestCheck').textContent='Checking My List…';
     try {
       const pages=await message('interest-refresh',{owner});
       if (owner!==interestOwner||before!==context) return;
@@ -91,7 +81,6 @@ export function setupGames() {
       ...archive.groups.filter(g=>tabs.some(t=>t.windowId===g.windowId&&t.groupId===g.id))
         .map(g=>option(g.windowId+':'+g.id,'Stack · '+(g.title||g.id))));
     $('interestTabs').replaceChildren(...tabs.map(tab=>option(tab.id,'Tab '+(tab.tabId??tab.id)+' · '+tab.url)));
-    clearNotes();
     compareSelected();
     if (owner) await (checking=refreshPages());
   }
@@ -109,7 +98,7 @@ export function setupGames() {
     clearTimeout(timer);
     $('interestStatus').textContent=job?[
       job.stopped?'Stopped for review':job.done?'Account check finished':job.paused?'Paused':'Saved locally. Waiting for Website verification',
-      job.occurrences+' archived tabs',job.saved+' private interests',job.tracked+' already tracked',job.held+' need review or were skipped',
+      job.occurrences+' archived tabs',job.saved+' awaiting verification',job.tracked+' on My List',job.held+' need review or were skipped',
       job.error,job.retryAt>Date.now()?'Retry after '+new Date(job.retryAt).toLocaleTimeString():null,
     ].filter(Boolean).join(' · '):'';
     $('resumeInterests').hidden=!job?.paused;
@@ -128,15 +117,11 @@ export function setupGames() {
     const tabs=resume?undefined:selectedTabs();
     if (!resume&&!tabs.length) throw new Error('Select a window, stack or individual F95 tabs.');
     const held=resume?[]:compareSelected().rows.filter(row=>row.hold).map(row=>row.tab.id);
-    const notes=!resume&&notesFor?{title:$('interestTitle').value.trim(),developer:$('interestDeveloper').value.trim(),
-      version:$('interestVersion').value.trim(),description:$('interestDescription').value.trim(),
-      tags:$('interestTags').value.split(',').map(text=>text.trim()).filter(Boolean)}:undefined;
     $('interestStatus').textContent='Preserving your selection locally…';
     const file=!resume&&context.imported?{...context.imported,tabs:[]}:undefined;
-    const job=await message('interest-start',{owner,selection:tabs,held,notes,file});
+    const job=await message('interest-start',{owner,selection:tabs,held,file});
     showInterest(job,owner);
     $('interestSelection').hidden=true;
-    clearNotes();
     $('gameFilter').value='';
     await render();
   }
@@ -156,7 +141,6 @@ export function setupGames() {
     if (interestOwner!==owner) {
       selection.clear();
       context={};
-      clearNotes();
       $('interestSelection').hidden=true;
       $('interestTabs').replaceChildren();
       $('interestPlan').replaceChildren();
@@ -202,7 +186,7 @@ export function setupGames() {
       const details=node('details',{},node('summary',{text:links.length+' original links'}),
         ...links.map(ref=>node('p',{},node('a',{href:ref.url,text:ref.url,target:'_blank',rel:'noopener noreferrer'}))));
       return node('article', {class:'review-row'}, node('h3', {text:entry.title}),
-        node('small', {text:[reference?.source,interest?.state==='interested'?'Private interest':interest?.state,
+        node('small', {text:[reference?.source,interest?.state==='interested'?'Saved link':interest?.state,
           conflict?'Conflicting account associations. Check the provider IDs.':tracking?.status,
           tracking?.rating!=null?'Rating '+tracking.rating+'/10'+(grade?' ('+grade+')':''):null,
           tracking?.lastPlayedVersion?.value&&'Last played '+tracking.lastPlayedVersion.value,

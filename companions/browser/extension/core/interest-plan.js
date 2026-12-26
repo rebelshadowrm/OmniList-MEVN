@@ -72,15 +72,15 @@ export function interestPlan(tabs,{groups=[],keepOpen,pages,observations={},curr
     } else if (evidence?.desktop?.installed||evidence?.desktop?.copies?.some(copy=>copy.available)||
         account?.installation==='installed'||account?.installedVersion) {
       row.action='Installed but missing account link';
-      row.reason='Save the private record and link this exact ID in Desktop. Keep the installation open for review.';
+      row.reason='Add this game to My List and check the installation in Desktop. Keep the installation open for review.';
     } else if (saved&&account?.state==='watchlist') {
       row.action='Review or keep open';
-      row.reason=imported?'Private interest already saved. This file cannot close tabs.':
-        'Private interest already saved. Verify the archive for the separate saved-interest preview.';
+      row.reason=imported?'Return link already saved. This file cannot close tabs.':
+        'Return link already saved. Verify its list entry before closing.';
     } else {
-      row.action='Save new interest';
-      row.reason=(extra&&imported?'Retain both occurrences on one private page. Files cannot close tabs.':
-        account?'Add a return link to the existing private page.':'Save a private return link. No install or play is inferred.')+
+      row.action='Add to Plan to Play';
+      row.reason=(extra&&imported?'Save both links on one list entry. Files cannot close tabs.':
+        account?'Add a return link to the existing list entry.':'Save the game and its return link. No play is inferred.')+
         (visit.deep?' Keep this distinct page or post.':'');
     }
   }

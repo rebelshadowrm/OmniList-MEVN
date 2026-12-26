@@ -238,7 +238,7 @@ async function eligibleDuplicates(saved,scope,ownedEvidence) {
       reason:representative.reason||'Kept as the unchanged representative for this game.'});
     for (const item of group) {
       if (item===representative) continue;
-      const reason=item.reason||(!evidence.has(key)&&'Save this exact source as a private interest or verify its account tracking first.');
+      const reason=item.reason||(!evidence.has(key)&&'Verify this F95 thread on My List first.');
       if (reason) keptOpen.push({tabId:item.tab.tabId,title:item.tab.title,reason});
       else {
         tabs.push(item.tab);

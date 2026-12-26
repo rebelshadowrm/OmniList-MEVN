@@ -2,8 +2,8 @@ import {$,action,currentOwnerKey,dateLabel,message,node,option,reviewSelection} 
 
 const actions = {
   duplicates:'Close extra open tabs',
-  archived:'Close saved games without adding to My List',
-  tracked:'Close tabs for games in My List',
+  progress:'Close tabs for games with progress',
+  tracked:'Close other games already on My List',
   installed:'Link installed or played games',
   planning:'Add to My List · Plan to Play',
 };
@@ -51,12 +51,12 @@ function pickGames(data,preview,scan) {
   const active=row=>row.actions.some(name=>checked.has(name));
   const included=row=>active(row)&&!excluded.has(row.thread);
   const selected=()=>rows.filter(included);
-  const countTabs=row=>row.occurrences.filter(tab=>checked.has(tabAction(row,tab))||tabAction(row,tab)==='archived'&&checked.has('planning')).length;
+  const countTabs=row=>row.occurrences.filter(tab=>checked.has(tabAction(row,tab))).length;
   const unavailable=check.checked<data.games;
   const noInventory=!check.complete&&check.coverage!=='partial';
   const noMatches={
     duplicates:'No removable copies in these windows.',
-    archived:'No untracked games with a complete saved page.',
+    progress:'No verified games with progress in these tabs.',
     tracked:unavailable?'Some My List checks failed. Scan again to retry.':check.accountMatches?
       'Account matches are protected or still need page verification.':'No tracked F95 threads matched these tabs.',
     installed:noInventory?'No current Desktop inventory is available.':unavailable?'Some My List checks failed.':
@@ -66,8 +66,8 @@ function pickGames(data,preview,scan) {
   };
   const descriptions={
     duplicates:'Extra copies of the same open thread. Keeps one unless it qualifies for another action.',
-    archived:'Keep the private game and its full page. Plan to Play takes priority if both are selected.',
-    tracked:'Already verified on your account, including unstarted games.',
+    progress:'Matching F95 ID and saved progress, play history or playing or completed status. Progress stays unchanged.',
+    tracked:'Verified list entries without play progress, including Plan to Play.',
     installed:'Add confirmed Desktop matches to your account first.',
     planning:'No match in My List or known Desktop games. Selected entries follow your profile visibility.',
   };

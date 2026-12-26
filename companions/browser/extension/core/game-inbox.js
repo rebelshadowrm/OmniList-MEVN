@@ -10,7 +10,7 @@ import {saveArchive} from './library.js';
 import {linkedStatus} from './linked-account.js';
 import {f95Visit} from './private-links.js';
 
-const modes=['duplicates','tracked','installed','planning','archived'];
+const modes=['duplicates','progress','tracked','installed','planning'];
 const planId=account=>'gameInbox|'+accountKey(account);
 const backupKey=id=>'gameRecovery|'+id;
 const receiptKey=id=>'game-inbox|'+id;
@@ -198,14 +198,13 @@ export async function planInbox(account,scope={},actions,selection) {
       continue;
     }
     const evidence=info.get(thread);
-    const action=actions.includes('planning')&&row.actions.includes('planning')?'planning':
-      evidence.actions.find(action=>row.actions.includes(action)&&actions.includes(action));
-    if (action&&action!=='archived'&&row.state!=='tracked') {
+    const action=evidence.actions.find(name=>row.actions.includes(name)&&actions.includes(name));
+    if (action&&row.state!=='tracked') {
       const task=await makeSave(thread,action,evidence.local);
       if (action==='planning'&&!view.comparison.complete) task.keepOpen=true;
       plan.tasks.push(task);
     }
-    if (action==='archived'||action&&row.state==='tracked') plan.proofs[thread]=evidence.proof;
+    if (action&&row.state==='tracked') plan.proofs[thread]=evidence.proof;
     if (action==='installed') plan.local[thread]=evidence.local;
     for (const {tabId,url,deep,windowId,groupId,stack} of row.occurrences) {
       const survivor=actions.includes('duplicates')&&copies.get(tabId);
@@ -341,17 +340,12 @@ async function proofReason(account,plan,candidate,tracking,batch) {
     await batch.inventory;
     return;
   }
-  if (action==='archived') {
-    if (!batch.pages) batch.pages=readGameProof(account,batch.threads);
-    const page=(await batch.pages).get(thread);
-    if (page?.state!=='available'||!page.watchlist?.id||!page.pageReady||
-        await digest(page)!==await digest(plan.proofs[thread])) return 'Saved game changed. Preview again.';
-    return;
-  }
-  const pc=await readDesktopInventory(account);
+  if (!batch.inventory) batch.inventory=readDesktopInventory(account);
+  const pc=await batch.inventory;
   const reason=await localReason(plan,thread,action,pc);
   if (reason) return reason;
-  const proof=(await readGameProof(account,[thread])).get(thread),expected=plan.proofs[thread];
+  if (!batch.pages) batch.pages=readGameProof(account,batch.threads);
+  const proof=(await batch.pages).get(thread),expected=plan.proofs[thread];
   if (!expected||await digest(proof)!==await digest(expected)) return 'The saved page or tracking changed. Preview again.';
   return verifyGame(account,proof,plan.tasks.find(t=>t.thread===thread),tracking);
 }
@@ -390,7 +384,7 @@ export async function closeInbox(account,token,selectedTabIds) {
   const rows=plan.candidates.filter(row=>selectedTabIds.includes(row.tabId));
   const archive=await checkCopies(plan.archiveId,plan.owner,plan.checksum);
   if (archive.source.session!==plan.session) throw Error(stale);
-  const tracking=new Map(rows.some(c=>!['duplicates','archived'].includes(c.action))?
+  const tracking=new Map(rows.some(c=>c.action!=='duplicates')?
     (await readFreshGameTracking(account)).map(row=>[row.id,row]):[]);
   const receipt={id:receiptKey(plan.archiveId),kind:'game-inbox',archiveId:plan.archiveId,account:{key:plan.owner},
     startedAt:now(),tabs:rows.map(({tabId})=>({tabId,state:'selected'}))};
@@ -409,7 +403,7 @@ export async function closeInbox(account,token,selectedTabIds) {
   for (const [index,candidate] of rows.entries()) {
     if (!batch||index>=batch.end||Date.now()-batch.started>5000) {
       const end=index+32;
-      batch={started:Date.now(),end,threads:[...new Set(rows.slice(index,end).filter(r=>r.action==='archived').map(r=>r.thread))]};
+      batch={started:Date.now(),end,threads:[...new Set(rows.slice(index,end).filter(r=>r.action!=='duplicates').map(r=>r.thread))]};
     }
     const result=receipt.tabs.find(t=>t.tabId===candidate.tabId);
     try {

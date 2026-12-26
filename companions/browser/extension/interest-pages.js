@@ -33,7 +33,7 @@ export function setupInterestPages() {
     const total=Math.max(1,Math.ceil(matches.length/perPage));
     page=Math.min(Math.max(page,0),total-1);
     $('privateGameCount').textContent=pages?matches.length+' shown · '+pages.rows.length+' account games · Last checked '+
-      dateLabel(pages.checkedAt):owner?'Refresh account to load saved games.':'Sign in to see private games.';
+      dateLabel(pages.checkedAt):owner?'Refresh account to load saved games.':'Sign in to see My List.';
     $('privateGamePager').hidden=total<=1;
     $('privateGamePage').textContent=(page+1)+' / '+total;
     $('privateGameBack').disabled=page===0;
@@ -53,9 +53,9 @@ export function setupInterestPages() {
         installed&&'Installed '+installed,played&&'Last played '+played,version&&'Release '+version,
         row.hasUpdate===true?'Has update':row.hasUpdate===false?'Up to date':'Update unknown',
         details.tags?.join(', ')].filter(Boolean).join(' · ');
-      const record=WEBSITE_ORIGIN+'/discovery/games/'+row.externalId;
+      const record=WEBSITE_ORIGIN+(row.mediaId?'/games/'+row.mediaId:'/discovery/games/'+row.externalId);
       const canonical='https://f95zone.to/threads/'+row.externalId+'/';
-      const actions=node('div',{class:'buttons'},node('button',{text:'Open private record',click:()=>open(record,expected)}),
+      const actions=node('div',{class:'buttons'},node('button',{text:row.mediaId?'Open OmniList page':'Review source',click:()=>open(record,expected)}),
         node('button',{text:'Open thread',click:()=>open(canonical,expected)}));
       const originals=node('details',{},node('summary',{text:links.length+' saved return '+(links.length===1?'link':'links')}),
         ...links.map(url=>node('button',{text:url,click:()=>open(url,expected)})));

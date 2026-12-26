@@ -77,7 +77,7 @@ export async function advanceGameJob(account) {
   try {
     if (!chunk.receipts) {
       const rows=chunk.rows.map(({thread,title})=>({baseRevision:0,media:{kind:'GAME',title,allowPublicPlaceholder:true,
-        externalRefs:[{provider:'F95',domain:'GAME',externalId:thread}]},patch:{status:'planning',visibility:job.visibility??'private'}}));
+        externalRefs:[{provider:'F95',domain:'GAME',externalId:thread}]},patch:{status:'planning',visibility:job.visibility??'public'}}));
       const {results}=await enrollAccountGames(account,rows,chunk.key);
       if (!Array.isArray(results)||results.length!==rows.length||new Set(results.map(result=>result.row)).size!==rows.length) {
         throw new Error('The Website did not return the complete F95 enrollment receipt.');

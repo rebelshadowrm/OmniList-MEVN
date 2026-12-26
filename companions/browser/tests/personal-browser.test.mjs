@@ -21,7 +21,7 @@ import {approveReadingGroup,readingReviewSource} from '../extension/core/reading
 const origin='http://127.0.0.1:5236';
 const account=id=>({origin,token:'synthetic',userId:id});
 const capability={available:true,libraryMode:'personal',deviceLink:true,linkHandoff:true,savedWork:{revision:1,
-  readingBatch:true,readingReadback:{revision:1},privateReading:{revision:1},gameEnrollment:true,gameInterests:{revision:1,privateDetails:true}}};
+  readingBatch:true,readingReadback:{revision:1},privateReading:{revision:1},gameEnrollment:true,gameInterests:{revision:1,privateDetails:true,planToPlay:true}}};
 const oid=n=>String(n).padStart(24,'0');
 const root='https://f95zone.to/threads/game-name.99102/';
 const counterpart='https://www.f95zone.com/threads/different-slug-v0-10.99102/?ref=fixture';
@@ -91,8 +91,8 @@ test('one decision per tab distinguishes a known install, duplicate, special lin
     tab(6,root,{title:'Latest Games'}),tab(7,root+'?thread=99101')];
   const plan=interestPlan(tabs,{current:true,observations:{'game:f95:99103':{desktop:{installed:true,copies:[{available:true}]}}}});
   assert.deepEqual([plan.occurrences,plan.threads,plan.installed,plan.copies],[7,3,1,1]);
-  assert.deepEqual(plan.rows.map(row=>row.action),['Save new interest','Close extra copies','Save new interest',
-    'Installed but missing account link','Save new interest','Review or keep open','Review or keep open']);
+  assert.deepEqual(plan.rows.map(row=>row.action),['Add to Plan to Play','Close extra copies','Add to Plan to Play',
+    'Installed but missing account link','Add to Plan to Play','Review or keep open','Review or keep open']);
   assert.ok(plan.rows.every(row=>row.reason));
   const conflict=interestPlan(tabs.slice(0,2),{current:true,pages:{rows:[{...makePage(),conflict:true}]}});
   assert.ok(conflict.rows.every(row=>row.hold));
@@ -231,7 +231,7 @@ test('an archived stack stays protected, replay is inert and imported sessions c
   const disputed=interestPlan(archive.tabs,{groups:[...groups,{windowId:10,id:1,title:'Other'}],current:true});
   assert.ok(disputed.rows.every(row=>row.hold));
   const requests=[];
-  const page=makePage();
+  const page={...makePage(),state:'discovered',trackingId:oid(81),mediaId:oid(82),verified:true};
   page.details.links=[counterpart,deep];
   mock(t,async(route,options)=>{
     assert.equal(route,'/game-interests');
@@ -241,7 +241,7 @@ test('an archived stack stays protected, replay is inert and imported sessions c
   const intake=async()=>{
     const job=await beginInterests(owner,archive.tabs,null,[],archive);
     const saved=await advanceInterests(a);
-    assert.ok(saved.done&&saved.saved===1&&saved.held===1);
+    assert.ok(saved.done&&saved.tracked===1&&saved.held===1);
     return job.archiveId;
   };
   const id=await intake();

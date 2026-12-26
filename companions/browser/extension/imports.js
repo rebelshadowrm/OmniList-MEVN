@@ -380,7 +380,7 @@ export function setupImports(onChanged) {
     };
     titles.onchange = invalidate;
     const name={duplicates:'Duplicate tabs', 'existing-progress':'Tracked with saved progress',
-      'tracked-games':'Already tracked', 'saved-interests':'Saved private interests', 'saved-reading':'Saved reading'}[action];
+      'tracked-games':'Already tracked', 'saved-interests':'Saved game links', 'saved-reading':'Saved reading'}[action];
     $('cleanupScopes').replaceChildren(node('strong',{text:name}),scope,titles,node('div',{id:'survivors'}));
     $('cleanup').showModal();
   }

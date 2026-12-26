@@ -64,10 +64,9 @@ const issue=(item,reason)=>({kind:'game',title:describe(item.links[0]).title,url
 async function prepareGames(account,job) {
   const owner=accountKey(account);
   const [capabilities,interests,entries]=await Promise.all([readSavedWorkCapabilities(account),
-    readGameInterests(account),all('entries')]);
-  if (capabilities?.gameInterests?.revision!==1||!capabilities.gameInterests.privateDetails)
-    throw Error('This Website cannot save private F95 interests.');
-  job.archiveById=capabilities.gameInterests.archiveById===true;
+    readGameInterests(account,250),all('entries')]);
+  if (capabilities?.gameInterests?.revision!==1||!capabilities.gameInterests.planToPlay)
+    throw Error('Update the Website to add games to Plan to Play.');
   const ignored=new Set(),seen=new Set(),disputed=new Set();
   for (const entry of entries.filter(row=>visibleToAccount(row,owner))) {
     for (const key of entry.identities??[]) {
@@ -79,13 +78,16 @@ async function prepareGames(account,job) {
   job.games=job.games.filter(item=>{
     const key=sourceKey('F95',item.thread),known=interests.get(key);
     if (ignored.has(key)||known?.state==='ignored') return false;
-    if (known?.conflict||known?.trackingId&&!known.verified||disputed.has(key)) {
+    if (known?.conflict||disputed.has(key)) {
       job.issues.push(issue(item,'Check the conflicting F95 links before adding this thread.'));
       return false;
     }
-    if (known?.verified&&known.trackingId) {job.linked++;return false;}
     const saved=new Set(known?.details?.links??[]);
-    if (known&&item.links.every(link=>saved.has(link))) {job.interests++;return false;}
+    if (known?.trackingId&&item.links.every(link=>saved.has(link))) {
+      if (known.verified) job.linked++;
+      else job.interests++;
+      return false;
+    }
     if (new Set([...saved,...item.links]).size>50) {
       job.issues.push(issue(item,'Choose up to 50 links for this thread in F95 Tabs.'));
       return false;
@@ -97,16 +99,16 @@ async function prepareGames(account,job) {
 }
 
 async function compareGames(account,job) {
-  const rows=job.games.slice(0,job.limit??50);
+  const rows=job.games.slice(0,job.limit??25);
   const proof=await readGameProof(account,rows.map(item=>item.thread));
   const records=[],details=[];
-  let bytes=0,consumed=0;
+  let bytes=0,consumed=0,missing=0;
   for (const game of rows) {
     const evidence=proof.get(game.thread);
-    if (['ambiguous','unverified'].includes(evidence.state)) {
+    if (evidence.state==='missing'&&++missing>3) break;
+    if (evidence.state==='ambiguous') {
       job.issues.push(issue(game,'The account has competing or unverified F95 references. Check F95 Tabs.'));
-    } else if (evidence.state==='tracked') job.linked++;
-    else {
+    } else {
       const title=describe(game.links[0]).title.slice(0,240);
       const entry={id:crypto.randomUUID(),title,identities:[sourceKey('F95',game.thread)],createdAt:job.reading.capturedAt};
       const detail=gameDetails({title,sources:[{externalId:game.thread}]},game.links.map(url=>({url})),entry.createdAt);
@@ -125,9 +127,9 @@ async function compareGames(account,job) {
 
 async function writeGames(account,job) {
   const {content,key,details}=job.pending;
-  const result=await saveGameInterests(account,content,key,details,job.archiveById);
+  const result=await saveGameInterests(account,content,key,details,true);
   if (result?.ownerId!==account.userId||!Array.isArray(result.rows)||result.rows.length!==details.length)
-    throw Error('Waiting for an account receipt for the F95 interests.');
+    throw Error('Waiting for an account receipt for My List.');
   for (const {externalId,links} of details) {
     const matches=result.rows.filter(row=>row.provider==='F95'&&row.externalId===externalId);
     if (matches.length!==1||!matches[0].id||!Number.isSafeInteger(matches[0].revision))
@@ -145,9 +147,11 @@ async function verifyGames(account,job) {
     const row=current.get(receipt.externalId);
     if (!row||row.id!==receipt.id||row.revision<receipt.revision) throw Error('Waiting for the saved F95 pages.');
     if (row.state==='ignored') continue;
-    if (row.conflict!==false||row.trackingId&&!row.verified||!confirmedDetails(row,{links:receipt.links,fields:{}})) {
+    if (row.conflict!==false||!confirmedDetails(row,{links:receipt.links,fields:{}})) {
       job.issues.push(issue(receipt,'Check the saved return links in F95 Tabs.'));
-    } else job.interests++;
+    } else if (row.trackingId&&row.mediaId&&row.verified) job.linked++;
+    else if (row.trackingId&&row.mediaId) job.interests++;
+    else job.issues.push(issue(receipt,'Check the game on My List.'));
   }
 }
 
@@ -216,7 +220,7 @@ export async function automaticStep(account) {
   } catch (error) {
     // One invalid thread must not block the rest of the account. The
     // Website rejects the entire invalid request before starting writes.
-    if (job.pending&&[400,413,422].includes(error.status)) {
+    if (job.pending&&[400,409,413,422].includes(error.status)) {
       const retry=job.pending.details.map(({externalId,links})=>({thread:externalId,links}));
       if (retry.length===1) job.issues.push(issue(retry[0],'The Website could not accept this F95 link.'));
       else {

@@ -114,19 +114,44 @@ function hostedSourceIndex(shelf) {
   return lookup;
 }
 
-// Only the converted series root can be used for metadata. Never follow
+// Only the exact MangaK series root can be used for metadata. Never follow
 // redirects to a different series or synthesize a chapter for a tagged URL.
-async function convertedMetadata(group) {
+async function convertedMetadata(group,scan,owner) {
+  // Existing account records may already have been redirected by another
+  // extension. Explicit metadata review should also handle those short URLs.
+  const page=group.root&&mangaKPage(webUrl(group.root));
+  const tagged=page?.root.startsWith(mangaK+'/titles/');
+  const requested=scan.lookupMangaK&&page&&(tagged||page.root===mangaK+'/'+page.slug);
+  if (requested) group.converted=true;
   if (!group.converted||group.metadata?.metadata?.title||!group.root||!globalThis.chrome?.webRequest?.onHeadersReceived) return;
+  const key='mangak-metadata|'+owner+'|'+group.root;
+  const cached=requested?await get('settings',key):null;
+  if (cached?.until>Date.now()) {
+    if (cached.evidence) group.metadata=cached.evidence;
+    return;
+  }
+  if ((scan.requests??0)>=20||scan.throttled) {
+    scan.deferred=(scan.deferred??0)+1;
+    return;
+  }
+  scan.requests=(scan.requests??0)+1;
   const visited=new Set();
   let root=group.root;
   while (visited.size<4&&!visited.has(root)) {
     visited.add(root);
     const result=await captureMangaKRoot(root).catch(()=>null);
-    if (result?.status==='resolved'&&result.root===group.root) group.metadata=result.evidence;
-    if (result?.status!=='redirect'||mangaKPage(webUrl(result.root))?.slug!==group.recipe.series) break;
+    if (result?.status==='permission-needed') return;
+    if (result?.http===429||result?.status==='blocked') scan.throttled=true;
+    if (result?.status==='resolved'&&result.root===mangaK+'/'+page.slug) {
+      group.metadata=result.evidence;
+      scan.recovered=(scan.recovered??0)+1;
+    }
+    if (result?.status!=='redirect') break;
+    const next=mangaKPage(webUrl(result.root));
+    if (next?.slug!==page.slug||tagged&&next.series!==page.series) break;
     root=result.root;
   }
+  if (requested) await put('settings',{id:key,until:Date.now()+(group.metadata?86400000:900000),evidence:group.metadata});
 }
 
 export async function readingCandidates(owner,archive,shelf,{entries,rules,sources,edits,scan={},automatic=false}) {
@@ -202,7 +227,7 @@ export async function readingCandidates(owner,archive,shelf,{entries,rules,sourc
     const {value,recipe,parsed,tabIds,entries,originals}=group;
     const sourceKey=await digest([recipe.origin,parsed.key]);
     if (lookup.has(value)||lookup.has(sourceKey)||pending.has(sourceKey)) continue;
-    await convertedMetadata(group);
+    await convertedMetadata(group,scan,owner);
     const fields=cleanMetadata(group);
     if (!fields) continue;
     rows.push({sourceKey,title:fields.title,site:new URL(value).hostname,root:group.root,
@@ -242,7 +267,7 @@ export async function readingCandidates(owner,archive,shelf,{entries,rules,sourc
       row.reason=prior.source.batchId?explain('ambiguous'):'The available editions need to be refreshed.';
       continue;
     }
-    await convertedMetadata(group);
+    await convertedMetadata(group,scan,owner);
     const fields=cleanMetadata(group);
     row.title=fields?.title??parsed.title;
     if (prior&&(!group.converted||!group.metadata?.metadata?.title||saved?.sourceEvidence)&&['not-searched','no-match','incomplete','authentication-required','retryable'].includes(prior.source.resolution)&&
@@ -382,7 +407,7 @@ export async function currentReadingPlan(owner,shelf,editionBatches) {
   return view;
 }
 
-export async function previewReadingMatches(account,{includeEarlier=true}={},recognized) {
+export async function previewReadingMatches(account,{includeEarlier=true,lookupMangaK=false}={},recognized) {
   const owner=accountKey(account);
   const automatic=Boolean(recognized);
   const existing=await get('settings',planId(owner,automatic));
@@ -394,7 +419,7 @@ export async function previewReadingMatches(account,{includeEarlier=true}={},rec
       store('settings').prefixed('saved-reading-progress|'+owner+'|'),
     ]))]);
   const rules=privateRulesForAccount(settings,owner);
-  const scan={includeEarlier};
+  const scan={includeEarlier,lookupMangaK:!automatic&&lookupMangaK};
   const rows=await readingCandidates(owner,archive,shelf,{entries,rules,sources,edits,scan,automatic});
   const pending=rows.filter(row=>row.state==='preview');
   while (pending.length) {

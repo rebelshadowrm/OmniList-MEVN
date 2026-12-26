@@ -75,7 +75,8 @@ test('Vivaldi startup, rule save, decisions, navigation and restart use the sign
         assert.equal(fresh.find(row=>row.title==='Paper Kite').sources[0].url,chapter);
         const games=await interests();
         assert.equal(games.length,1);
-        assert.equal(games[0].state,'watchlist');
+        assert.ok(games[0].trackingId && games[0].mediaId);
+        assert.equal(games[0].tracking.status,'planning');
         assert.doesNotMatch(JSON.stringify([games,fresh]),/Do not send|never-send|night-train/);
         assert.equal((await d.db('archives')).length,0);
         await click('nav [data-view=library]');
@@ -116,7 +117,7 @@ test('Vivaldi startup, rule save, decisions, navigation and restart use the sign
         const saved=await snapshot();
         await message('automatic-start');
         state=await done(state.finishedAt);
-        assert.equal(state.interests,0);
+        assert.equal(state.interests,2);
         assert.equal(await snapshot(),saved);
         await d.stop();
         // The real profile restores its own tabs. Do not manufacture a
@@ -177,7 +178,7 @@ test('automatic intake spans F95 pages and chapter batches without replaying old
         await message('automatic-start');
         const repeated=await done(initial.finishedAt);
         assert.deepEqual(repeated.issues,[]);
-        assert.equal(repeated.interests,0);
+        assert.equal(repeated.interests,games.length);
         const latest=await snapshot();
         assert.equal(latest.observations,first.observations);
         assert.deepEqual(latest,first);

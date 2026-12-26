@@ -32,8 +32,10 @@ function classify(proof,pc,tracked) {
     proof.mediaId&&row.value.media.id===proof.mediaId);
   if (proof.state==='tracked') {
     if (rows.length!==1||!matches(proof,rows[0])) return review('Tracking or its exact F95 reference changed. Sync and retry.');
+    const {progress,lastPlayedVersion,status}=rows[0].value;
+    const started=progress>0||lastPlayedVersion?.value||['playing','completed','caught-up'].includes(status);
     return {state:'tracked',reason:'In My List · '+proof.status+' · '+proof.version,
-      actions:['tracked']};
+      actions:[started?'progress':'tracked']};
   }
   if (rows.length) return review('The account and saved page disagree.');
   if (confirmedLocal(local)) {
@@ -44,10 +46,6 @@ function classify(proof,pc,tracked) {
   }
   if (local?.played) return review('Desktop has no confirmed played version or play status.');
   if (local && !local.installed) return review('Desktop has a mapping with no confirmed installation.');
-  if (proof.state==='available'&&proof.pageReady&&proof.watchlist?.id&&Number.isSafeInteger(proof.watchlist.revision)) {
-    return {state:'archived',reason:'Saved privately with a full OmniList page. No play status required.',
-      actions:['archived','planning']};
-  }
   return {state:pc?.complete?'new':'untracked',reason:pc?.complete?'No matching F95 ID in My List or Desktop.':
     'No matching F95 ID in My List. Desktop coverage is incomplete. You can add this game and keep its tab open.',
     actions:['planning']};
@@ -74,17 +72,12 @@ export async function inspectGames(account,threads) {
   ]);
   const coverage=!pc?'unavailable':pc.reason??(pc.complete?'complete':'partial');
   if (!pc?.complete) warnings.push('Desktop coverage is incomplete. You can add games missing from My List. Their tabs stay open until the installation check is complete.');
-  // A slow full-list sync must not mask independently verified private
-  // pages. Never infer an absent tracking row from a failed sync.
-  const privatePage=p=>p?.state==='available'&&p.pageReady&&p.watchlist?.id&&Number.isSafeInteger(p.watchlist.revision);
-  const unchecked=threads.length-(tracked?proofs.size:[...proofs.values()].filter(privatePage).length);
+  const unchecked=tracked?threads.length-proofs.size:threads.length;
   if (unchecked) warnings.push('Account check unavailable for '+unchecked+' of '+threads.length+' threads. Scan again to retry.');
   const info=new Map();
   for (const thread of threads) {
     const proof=proofs?.get(thread);
-    const decision=classify(tracked||privatePage(proof)?proof:null,pc,tracked??[]);
-    if (!tracked) decision.actions=decision.actions.filter(name=>name==='archived');
-    info.set(thread,{...decision,proof,local:pc?.records.get(thread)});
+    info.set(thread,{...classify(tracked&&proof,pc,tracked),proof,local:pc?.records.get(thread)});
   }
   return {info,warnings,comparison:{
     coverage,complete:pc?.complete===true,checked:threads.length-unchecked,

@@ -28,9 +28,9 @@ async function cachePages(owner,rows) {
 export async function refreshInterestPages(account) {
   const capability=(await readSavedWorkCapabilities(account))?.gameInterests;
   if (capability?.revision!==1||!capability.privateDetails) {
-    throw new Error('This Website lacks private F95 pages. Existing local discoveries remain available.');
+    throw new Error('This Website cannot read F95 games. Existing local discoveries remain available.');
   }
-  return cachePages(accountKey(account),await readGameInterests(account));
+  return cachePages(accountKey(account),await readGameInterests(account,capability.pageSize));
 }
 
 // File imports retain selected occurrences and stack metadata. A file cannot
@@ -94,7 +94,7 @@ export async function beginInterests(owner,selection,notes,heldIds=[],file) {
   for (const record of content.records) {
     const details={...gameDetails(record,byThread.get(record.sources[0].externalId),archive.capturedAt),...fields};
     const bytes=new TextEncoder().encode(JSON.stringify([record,details])).byteLength;
-    if (!chunks.length||size+bytes>384000||chunks.at(-1).content.records.length>=100) {
+    if (!chunks.length||size+bytes>384000||chunks.at(-1).content.records.length>=3) {
       chunks.push({key:crypto.randomUUID(),content:{...content,records:[]},details:[],fields});
       size=0;
     }
@@ -158,8 +158,8 @@ export async function advanceInterests(account) {
     }
     if (!job.negotiated) {
       const support=(await readSavedWorkCapabilities(account))?.gameInterests;
-      if (support?.revision!==1) {
-        throw Object.assign(new Error('Private interests are unavailable. The discoveries remain local.'),{status:404});
+      if (support?.revision!==1||!support.planToPlay) {
+        throw Object.assign(new Error('My List is unavailable. The discoveries remain local.'),{status:404});
       }
       job.legacy=!support.privateDetails;
       if (job.legacy&&chunk.details) {
@@ -168,9 +168,9 @@ export async function advanceInterests(account) {
       job.negotiated=true;
     }
     if (!chunk.result) {
-      const response=await saveGameInterests(account,chunk.content,chunk.key,chunk.details);
+      const response=await saveGameInterests(account,chunk.content,chunk.key,chunk.details,true);
       if (response?.ownerId!==account.userId||!Array.isArray(response.rows)||response.rows.length!==chunk.content.records.length) {
-        throw new Error('No complete interest receipt for this owner.');
+        throw new Error('Waiting for the My List receipt.');
       }
       chunk.result=response.rows;
       await put('settings',job);
@@ -181,7 +181,7 @@ export async function advanceInterests(account) {
       const sent=chunk.result.filter(row=>row.provider==='F95'&&row.externalId===source.externalId);
       const current=fresh.get(key);
       if (sent.length!==1||!current||current.id!==sent[0].id||!Number.isSafeInteger(sent[0].revision)||
-          current.revision<sent[0].revision) throw new Error('Waiting for matching private account readback.');
+          current.revision<sent[0].revision) throw new Error('Waiting for confirmation from My List.');
       const detail=chunk.details?.find(item=>item.externalId===source.externalId);
       const request=detail&&{links:detail.links,fields:chunk.fields};
       const persisted=!detail||confirmedDetails(current,request);
@@ -233,7 +233,7 @@ export async function freshInterestEvidence(account,keys,{includeTracked=false}=
     }
     evidence.set(key,{interestId:fresh.id,sourceKey:key,revision:fresh.revision,links:exactReturnLinks(fresh),
       installed:fresh.installation==='installed'||Boolean(fresh.installedVersion)||fresh.copies?.some?.(copy=>copy.available)===true,
-      trackingId:fresh.trackingId,mediaId:fresh.mediaId,catalog:tracked?'Verified tracking':'Private interest'});
+      trackingId:fresh.trackingId,mediaId:fresh.mediaId,catalog:tracked?'Verified tracking':'Saved link'});
   }
   return evidence;
 }
