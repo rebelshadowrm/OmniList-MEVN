@@ -181,7 +181,7 @@ test('ordinary adds and file imports keep shared work pages and personal trackin
         assert.equal(game.tracking.lastPlayedVersion.value,'0.9')
         const publicGame = await request('/catalog/games/' + game.mediaId)
         assert.equal(publicGame.description,'Synthetic public F95 synopsis.')
-        assert.deepEqual(publicGame.sources[0].metadata.tags,['Synthetic tag'])
+        assert.deepEqual(publicGame.sources[0].metadata.tags,['cheating','dystopian setting','Synthetic tag'])
         assert.deepEqual(publicGame.sources[0].metadata.tagIds,[42,50])
         assert.equal(publicGame.sources[0].metadata.currentVersion,'1.1')
         assert.equal((await request('/catalog/games/import',owner,{source:'F95',externalId:'99021'},201)).binding.trackingId,game.trackingId)

@@ -10,6 +10,18 @@ const {Reference} = require('../models/companion')
 const mongoose = require('mongoose')
 const {setTimeout:delay} = require('node:timers/promises')
 
+test('large game banners keep a bounded offline rendition with source and stored sizes',async()=>{
+    const sharp=require('sharp')
+    const source=await sharp({create:{width:1920,height:1080,channels:3,noise:{type:'gaussian',mean:128,sigma:42}}})
+        .avif({quality:63,effort:0}).toBuffer()
+    const result=await require('../services/pageArtwork').gameRendition(source,'image/avif')
+    assert.equal(result.originalSize,source.length)
+    assert.equal(result.mime,'image/webp')
+    assert.match(result.storedHash,/^[a-f0-9]{64}$/)
+    const {width,height}=await sharp(result.bytes).metadata()
+    assert.deepEqual([width,height],[1440,810])
+})
+
 test('artwork boundaries and partial game refresh retain prior facts and protected artwork',()=>{
     const gif='https://media.giphy.com/media/Test123/giphy.gif'
     assert.equal(publicImage(gif),gif)

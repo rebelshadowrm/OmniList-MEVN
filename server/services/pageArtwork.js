@@ -58,6 +58,19 @@ async function download(source,signal,game) {
     return {bytes,mime:expected}
 }
 
+// Large, still provider banners are often 4K captures. Preserve aspect
+// ratio and transparency, and keep the original when conversion would grow it.
+async function gameRendition(bytes,mime) {
+    if (bytes.length<=130000||mime!=='image/avif') return {bytes,mime}
+    const input=require('sharp')(bytes,{limitInputPixels:24000000}).timeout({seconds:4})
+    const meta=await input.metadata()
+    if (meta.pages>1) return {bytes,mime}
+    const small=await input.rotate().resize({width:1440,height:1440,fit:'inside',withoutEnlargement:true})
+        .webp({quality:84,effort:3}).toBuffer()
+    if (small.length>bytes.length*0.88) return {bytes,mime}
+    return {bytes:small,mime:'image/webp',originalSize:bytes.length,storedHash:createHash('sha256').update(small).digest('hex')}
+}
+
 async function storeImage(source,{game=false,refresh=false,signal=AbortSignal.timeout(4500),checked=false}={}) {
     const old = checked ? null : await Artwork.findOne({source}).sort({storedAt:-1}).select('_id general').lean()
     if (!refresh && old) {
@@ -67,7 +80,8 @@ async function storeImage(source,{game=false,refresh=false,signal=AbortSignal.ti
     try {
         const {bytes,mime} = await download(source,signal,game)
         const hash = createHash('sha256').update(bytes).digest('hex')
-        const insert = {bytes,mime,source,storedAt:new Date()}
+        const display = game ? await gameRendition(bytes,mime).catch(()=>({bytes,mime})) : {bytes,mime}
+        const insert = {...display,source,storedAt:new Date()}
         // Build a companion-sized image at the same time as the provider
         // page. A decoder failure must not discard the archived original.
         if (game) {
@@ -220,4 +234,4 @@ async function archiveGamePreviews(previews,{signal,timeoutMs=4500}={}) {
     }
     return results
 }
-module.exports = {archiveArtwork,retainedArtwork,gameArtwork,archiveGamePreviews,serve,publicImage,own,prefix,imageType}
+module.exports = {gameRendition,archiveArtwork,retainedArtwork,gameArtwork,archiveGamePreviews,serve,publicImage,own,prefix,imageType}

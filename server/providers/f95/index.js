@@ -1,3 +1,4 @@
+const tagNames = require('./tags')
 const {requestJson} = require('../http')
 const {GameError, sourceIdentity, numberOrNull, safeImage} = require('../../utils/gameInput')
 const {publicText} = require('../../utils/readingTitle')
@@ -23,6 +24,7 @@ function normalizeThread(raw, threadId, fetchedVia) {
     const indexed = tagArray(raw.tags)
     const tagIds = [...new Set(indexed.filter(value => Number.isSafeInteger(value) && value > 0))]
     const tags = [...new Set([...indexed,...tagArray(raw.unknown_tags)].flatMap(value => {
+        if (Number.isSafeInteger(value)) return tagNames[value] && tagNames[value]!=='unknown' ? [tagNames[value]] : []
         try { return [publicText(value,80)] } catch { return [] }
     }))]
     return {
