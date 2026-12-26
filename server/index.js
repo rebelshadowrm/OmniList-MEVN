@@ -106,6 +106,8 @@ async function start() {
         await companion.initialize(connection)
         const stopArchive = companion.available() && process.env.OMNILIST_SAVED_WORK_V1_ENABLED === '1'
             ? require('./services/pageArchive').startRepair() : null
+        const stopReading = companion.available() && require('./services/savedWorkCapabilities').describe(true)
+            ? require('./services/readingLookupQueue').start() : null
         const stopRefresh = companion.available() && process.env.OMNILIST_COMPANION_GAME_REFRESH_ENABLED === '1'
             ? require('./services/gameRefresh').startRefreshWorker() : null
 
@@ -113,7 +115,7 @@ async function start() {
 
         async function shutdown(signal) {
             console.log(`${signal} received. Closing server...`)
-            const draining = Promise.all([stopRefresh?.(),stopArchive?.()])
+            const draining = Promise.all([stopRefresh?.(),stopArchive?.(),stopReading?.()])
             server.close(async () => {
                 await draining
                 await database.disconnect()

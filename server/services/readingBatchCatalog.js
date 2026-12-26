@@ -371,7 +371,7 @@ async function persist({owner, device, batchId, capture, decision, previous, sav
                 deferredBinding?.mediaId === media.id && deferredBinding.trackingId === String(current.resourceId) &&
                 deferredBinding.sourceKey === capture.sourceKey && deferredBinding.mediaRevision === 1
             const prior = stored?.capture
-            const recheck = current && ['incomplete','no-match'].includes(stored.resolution) &&
+            const recheck = current && ['not-searched','incomplete','no-match'].includes(stored.resolution) &&
                 prior?.title === capture.title && media.title === capture.title && prior.origin === capture.source.origin &&
                 (prior.resumeUrl === capture.source.resumeUrl || prior.series && prior.series === capture.source.series)
             const eligible = savedWorkRevision && (retry || recheck) && media.revision === 1 &&

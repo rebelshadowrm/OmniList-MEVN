@@ -602,10 +602,11 @@ async function matchCatalogGame({owner,session},row,ref,result) {
     const keys=[metadata?.title||slugTitle(row.returnLinks,ref.externalId)]
         .filter(v=>typeof v==='string'&&v.trim()).map(norm)
     if (!keys.length) return
+    // Other F95 threads with the same slug cannot compete for this ID.
+    // Counting them before filtering blocked every import after the 21st.
     const pages=await Entity.find({kind:{$in:gameKinds},mergedInto:null,provisionalOwner:null,titleKeys:{$in:keys}})
-        .select('+workIntakeKey').limit(21).session(session).lean()
+        .select('title aliases developer +workIntakeKey').session(session).lean()
     if (!pages.length) return
-    if (pages.length>20) reviewGameIdentity()
     const sources=await Source.find({entityId:{$in:pages.map(p=>p._id)}})
         .select('entityId source externalId url metadata.title metadata.developer lastSuccessAt').session(session).lean()
     const creator=norm(metadata?.developer)
@@ -936,8 +937,12 @@ async function fenceReadingDevice(owner, device, session) {
 }
 
 async function runReadingCapture(owner, device, apply, revised) {
+    return runSavedReading(owner, apply, revised, session => fenceReadingDevice(owner, device, session))
+}
+
+async function runSavedReading(owner, apply, revised, verify) {
     return transaction(owner, async context => {
-        await fenceReadingDevice(owner, device, context.session)
+        await verify(context.session)
         // Resolve legacy list entries before searching for collisions. In an upgraded
         // library the only relevant personal rows are the source's existing tracking
         // and every entry for the resolved destination, under the same account fence.
@@ -1442,4 +1447,4 @@ function undoInstalledPage(owner,device,key,body) {
 }
 
 module.exports = {undoInstalledPage,recentInstalledPages:InstalledPages.recent,combineInstalledGames,readInventory,readInventoryObservations,readReadingBinding,readReadingPage,writeReadingProgress,saveInventory,readInventoryEnrichment,changeInventoryEnrichment,listInventoryEnrichment,readExactResume,saveExactResume,saveReviewedReading,importRows,importCanonicalGames,readGameHistory,readGameSourceClaims,changeResource,sync,exportAccount,runReadingCapture,runMaintainerReadingReview,saveWebsiteTracking,saveTrackingBinding,workTracking,redirectCollections,
-    transaction,fenceReadingDevice,accountSnapshot,listShape,editCollection,trackingValue,selected}
+    transaction,fenceReadingDevice,accountSnapshot,listShape,editCollection,trackingValue,selected,runSavedReading}
