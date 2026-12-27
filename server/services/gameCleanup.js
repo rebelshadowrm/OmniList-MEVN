@@ -1,4 +1,5 @@
 const {array,invalid,shape} = require('../utils/companionInput')
+const {canonicalEntityRef} = require('../utils/entityRef')
 const {verifiedGameSource,gamePageDetails} = require('./gamePageDetails')
 const {Change,GameSourceClaim,Reference} = require('../models/companion')
 const {externalId} = require('./desktopInventory')
@@ -17,7 +18,7 @@ async function read(ownerId,body,{desktop=false}={}) {
     const filter = {domain:'GAME',provider:'F95',externalId:{$in:requested}}
     const [sources,claims,refs] = await Promise.all([
         Source.find({source:'F95',externalId:filter.externalId}).select('entityId source externalId url lastSuccessAt metadata').lean(),
-        GameSourceClaim.find({owner:ownerId,...filter}).select('trackingId externalId').lean(),
+        GameSourceClaim.find({owner:ownerId,...filter}).select('trackingId externalId key').lean(),
         Reference.find({owner:{$in:[null,ownerId]},...filter}).select('mediaId externalId').lean(),
     ])
     const ids = [...sources.map(source => source.entityId),...refs.map(ref => ref.mediaId)]
@@ -26,7 +27,7 @@ async function read(ownerId,body,{desktop=false}={}) {
             .select('title overrides workState').lean(),
         Item.find({user:ownerId,mediaType:'GAME',$or:[{catalogEntityId:{$in:ids}},{mediaIdentityId:{$in:ids}},
             {_id:{$in:claims.map(row => row.trackingId)}}]})
-            .select('catalogEntityId +mediaIdentityId +companionPrivate status').lean(),
+            .select('catalogEntityId +mediaIdentityId +companionPrivate status progress installedVersion.value playedVersion.value').lean(),
     ])
     const hashes=sources.flatMap(row=>own.test(row.metadata?.image)?[row.metadata.image.split('/').at(-1)]:[])
     const images = new Set(hashes.length ? await Artwork.distinct('_id',{_id:{$in:hashes}}) : [])
@@ -67,8 +68,17 @@ async function read(ownerId,body,{desktop=false}={}) {
         const trackingId = String(item._id)
         const change = changes.find(row => String(row.resourceId) === trackingId)
         if (!change || change.value?.media?.id !== mediaId) return {thread,state:'unverified'}
+        // Return only the current list fields needed for this exact thread.
+        // A full account sync would reconcile every medium on every cursor page.
+        const claimedHere = claimed.filter(row => String(row.trackingId) === trackingId)
+        if (!desktop && (claimedHere.length > 1 || claimedHere.some(row =>
+            row.key !== canonicalEntityRef({provider:'F95',domain:'GAME',externalId:thread}).key))) {
+            return {thread,state:'unverified'}
+        }
         return {...page,state:'tracked',trackingId,trackingRevision:change.sequence,
-            claimed:claimed.some(row => String(row.trackingId) === trackingId),
+            claimed:claimedHere.length>0,
+            ...(!desktop && {tracking:{progress:item.progress>=0 ? item.progress : null,
+                installedVersion:item.installedVersion?.value || null,lastPlayedVersion:item.playedVersion?.value || null}}),
             status:item.status ?? 'planning',visibility:item.companionPrivate ? 'private' : 'public'}
     })
     if (desktop) {
