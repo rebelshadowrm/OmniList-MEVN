@@ -139,7 +139,11 @@ test('claims, cleanup, both covers and sync require the same archived provider i
         assert.deepEqual(claims,[{...externalRefs[0],verification:valid?'verified':'unverified'}])
         const state=await cleanup()
         assert.equal(state.state,valid?'tracked':'unverified')
-        if (valid) assert.equal(state.pageReady,true)
+        if (valid) {
+            assert.equal(state.pageReady,true)
+            assert.deepEqual(Object.keys(state.tracking).sort(),['installedVersion','lastPlayedVersion','progress'])
+            assert.equal(state.tracking.lastPlayedVersion,null)
+        }
         const [row]=(await send(thumb,who.desktop,{rows:[{mediaId,trackingId}]})).rows
         assert.equal(row.state,valid?'ready':'missing')
         assert.equal(row.source,valid?'F95':undefined)
