@@ -927,7 +927,8 @@ async function displayAutomatic() {
       'Checking recognized tabs…';
   $('automaticProgress').textContent=state.phase==='games'&&batches?.remaining?progress:state.enabled&&['games','done'].includes(state.phase)
     ?'Last scan · '+count(state.readingTabs,'recognized reading tab')+' · '+(state.choices?count(state.choices,'choice')+' to review':'Automatic sync on'):summary;
-  $('automaticGames').textContent=summary+'. Tabs stay open. Cleanup and Plan to Play use your selection below.';
+  $('automaticGames').hidden=!state.enabled||!(state.phase==='blocked'||state.retryAt&&state.message);
+  $('automaticGames').textContent='Background sync · '+summary;
 }
 const checkAutomatic=async enabled=>{
   if (!automaticOwner) return;

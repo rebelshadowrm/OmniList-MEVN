@@ -1,4 +1,4 @@
-import {accountKey,readDesktopInventory,readFreshGameTracking,readGameProof} from './account.js';
+import {accountKey,readDesktopInventory,readGameProof} from './account.js';
 import {digest,now,validateArchive} from './archive.js';
 import {CLEANUP_QUALIFIED,currentCleanupState,currentWatch,ineligible,inspectBrowser,protectionReason,
   removeAndCheck,sessionId,survivingDuplicate,watchInbox} from './browser.js';
@@ -58,7 +58,7 @@ function visits(tabs,groups,current) {
   return {copies,reasons};
 }
 
-async function inspect(account,scope) {
+async function inspect(account,scope,progress) {
   validScope(scope);
   await requireOwner(account);
   const archive=await inspectBrowser();
@@ -81,7 +81,7 @@ async function inspect(account,scope) {
     if (!byThread.has(visit.id)) byThread.set(visit.id,[]);
     byThread.get(visit.id).push(tab);
   }
-  const {info,warnings,comparison}=await inspectGames(account,[...byThread.keys()]);
+  const {info,warnings,comparison}=await inspectGames(account,[...byThread.keys()],progress);
   const current=await currentCleanupState();
   const {copies,reasons}=visits(tabs,groups,current);
   const counts={duplicates:copies.size,tracked:0,installed:0,planning:0,review:0,preserved:0};
@@ -106,8 +106,8 @@ async function inspect(account,scope) {
     rows,counts,warnings,comparison},archive,info,copies,reasons};
 }
 
-export async function scanInbox(account,scope={}) {
-  return (await inspect(account,scope)).view;
+export async function scanInbox(account,scope={},progress) {
+  return (await inspect(account,scope,progress)).view;
 }
 
 async function protectArchive(archive,owner) {
@@ -287,11 +287,10 @@ async function advance(account,plan) {
   const saved=plan.tasks.filter(task=>task.binding&&!task.error);
   if (saved.length) {
     try {
-      const [proofs,rows]=await Promise.all([readGameProof(account,saved.map(t=>t.thread)),readFreshGameTracking(account)]);
-      const tracking=new Map(rows.map(row=>[row.id,row]));
+      const proofs=await readGameProof(account,saved.map(t=>t.thread));
       for (const task of saved) {
         const proof=proofs.get(task.thread);
-        task.error=await verifyGame(account,proof,task,tracking).catch(()=>'Could not verify the source or history.');
+        task.error=await verifyGame(account,proof,task).catch(()=>'Could not verify the source or history.');
         if (!task.error) {
           task.verified=true;
           plan.proofs[task.thread]=proof;
@@ -331,7 +330,7 @@ export async function resumeInbox(account) {
   return result;
 }
 
-async function proofReason(account,plan,candidate,tracking,batch) {
+async function proofReason(account,plan,candidate,batch) {
   const {thread,action}=candidate;
   if (action==='duplicates') {
     // Even without enrollment, a live authenticated read must bind this
@@ -347,12 +346,12 @@ async function proofReason(account,plan,candidate,tracking,batch) {
   if (!batch.pages) batch.pages=readGameProof(account,batch.threads);
   const proof=(await batch.pages).get(thread),expected=plan.proofs[thread];
   if (!expected||await digest(proof)!==await digest(expected)) return 'The saved page or tracking changed. Preview again.';
-  return verifyGame(account,proof,plan.tasks.find(t=>t.thread===thread),tracking);
+  return verifyGame(account,proof,plan.tasks.find(t=>t.thread===thread));
 }
 
-async function finalReason(account,plan,candidate,tracking,batch) {
+async function finalReason(account,plan,candidate,batch) {
   const {tabId,survivor}=candidate;
-  const reason=await proofReason(account,plan,candidate,tracking,batch);
+  const reason=await proofReason(account,plan,candidate,batch);
   if (reason) return reason;
   if (!batch.archive) batch.archive=checkCopies(plan.archiveId,plan.owner,plan.checksum);
   const archive=await batch.archive;
@@ -384,8 +383,6 @@ export async function closeInbox(account,token,selectedTabIds) {
   const rows=plan.candidates.filter(row=>selectedTabIds.includes(row.tabId));
   const archive=await checkCopies(plan.archiveId,plan.owner,plan.checksum);
   if (archive.source.session!==plan.session) throw Error(stale);
-  const tracking=new Map(rows.some(c=>c.action!=='duplicates')?
-    (await readFreshGameTracking(account)).map(row=>[row.id,row]):[]);
   const receipt={id:receiptKey(plan.archiveId),kind:'game-inbox',archiveId:plan.archiveId,account:{key:plan.owner},
     startedAt:now(),tabs:rows.map(({tabId})=>({tabId,state:'selected'}))};
   // Consume the token transactionally before the first browser operation.
@@ -407,7 +404,7 @@ export async function closeInbox(account,token,selectedTabIds) {
     }
     const result=receipt.tabs.find(t=>t.tabId===candidate.tabId);
     try {
-      const reason=await finalReason(account,plan,candidate,tracking,batch);
+      const reason=await finalReason(account,plan,candidate,batch);
       if (reason) Object.assign(result,{state:'kept',reason});
       else await removeAndCheck(result.tabId,result);
     } catch {

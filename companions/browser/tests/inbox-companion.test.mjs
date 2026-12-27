@@ -33,13 +33,14 @@ test('open thread counts stay separate from account and Desktop evidence across 
     storage:{session:storage({account:me}),local:storage({})},
     tabs:{query:async()=>structuredClone(tabs),remove:async()=>assert.fail('A scan cannot close any tabs')},
     windows:{getAll:async()=>[{id:1,type:'normal'},{id:2,type:'normal'}]},tabGroups:{query:async()=>[]}};
-  const observed=[];
+  const observed=[],batches=[];
+  let syncRequests=0,accountRows=false;
   let failOne=false,offline=false,complete=false;
   t.mock.method(globalThis,'fetch',async(url,options)=>{
     const path=new URL(url).pathname;
     assert.equal(new URL(url).origin,WEBSITE_ORIGIN);
     if (offline) return Response.json({},{status:503});
-    if (path.endsWith('/sync')) return Response.json({cursor:0,changes:[],hasMore:false});
+    if (path.endsWith('/sync')) {syncRequests++;throw Error('Unexpected account replay');}
     const base={revision:1,ownerId:me.userId};
     if (path.endsWith('/desktop-inventory')) return Response.json({...base,complete,records:[],
       capturedAt:new Date().toISOString(),validUntil:new Date(Date.now()+290000).toISOString()});
@@ -48,9 +49,17 @@ test('open thread counts stay separate from account and Desktop evidence across 
     assert.ok(threads.length<=100);
     observed.push(...threads);
     if (failOne&&threads.includes('10100')) return Response.json({},{status:503});
+    if (accountRows) return Response.json({...base,rows:threads.map((thread,index)=>({
+      thread,state:'tracked',verification:'verified',mediaId:thread.padStart(24,'a'),trackingId:thread.padStart(24,'b'),
+      trackingRevision:1,visibility:'public',claimed:true,status:'planning',pageReady:true,version:'1.0',
+      tracking:{progress:index%2,installedVersion:null,lastPlayedVersion:null},
+    }))});
     return Response.json({...base,rows:threads.map(thread=>({thread,state:'missing'}))});
   });
-  const scan=await scanInbox(me);
+  const scan=await scanInbox(me,{},progress=>batches.push(progress));
+  assert.equal(syncRequests,0);
+  assert.equal(batches.length,12);
+  assert.deepEqual(batches.at(-1),{batch:12,batches:12,threads:1104});
   assert.equal(scan.tabs,1636);
   assert.equal(scan.games,1104);
   assert.deepEqual(scan.counts,{duplicates:532,tracked:0,installed:0,planning:1103,review:0,preserved:1});
@@ -78,6 +87,19 @@ test('open thread counts stay separate from account and Desktop evidence across 
   assert.equal(offlineScan.counts.planning,0);
   assert.equal(offlineScan.counts.duplicates,0);
   assert.equal(offlineScan.counts.review,532);
+  offline=failOne=false;
+  accountRows=true;
+  tabs.splice(507);
+  observed.length=0;
+  batches.length=0;
+  const live=await scanInbox(me,{},progress=>batches.push(progress));
+  assert.equal(live.comparison.accountMatches,507);
+  assert.equal(live.counts.progress,253);
+  assert.equal(live.counts.tracked,253);
+  assert.equal(live.counts.preserved,1);
+  assert.equal(observed.length,507);
+  assert.equal(batches.length,6);
+  assert.equal(syncRequests,0);
 });
 
 test('real Website and disposable Browser keep unverified, moved and protected tabs and verify durable My List enrollment',

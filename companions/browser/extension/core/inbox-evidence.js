@@ -1,5 +1,5 @@
-import {accountGameHistory,accountGameSourceClaim,enrollAccountGames,readDesktopInventory,
-  readFreshGameTracking,readGameProof,retryDelay} from './account.js';
+import {accountGameHistory,enrollAccountGames,readDesktopInventory,
+  readGameProof,retryDelay} from './account.js';
 import {digest} from './archive.js';
 
 const holds={
@@ -9,16 +9,20 @@ const holds={
   incomplete:'The saved page needs a description, version or archived artwork.',
 };
 const review=reason=>({state:'review',reason,actions:[]});
-const exact=(media,id)=>media&&!media.provisional&&media.workState!=='details-under-review'&&
-  media.externalRefs?.some(ref=>ref.domain==='GAME'&&ref.provider==='F95'&&ref.externalId===id);
-const matches=(proof,row)=>row&&row.id===proof.trackingId&&row.revision===proof.trackingRevision&&
-  row.value.media.id===proof.mediaId&&exact(row.value.media,proof.thread)&&row.value.visibility===proof.visibility;
+// Older servers omit the scoped tracking fields. Never infer a close action
+// from a missing response or mistake it for a new game.
+function currentTracking(proof) {
+  const value=proof?.tracking;
+  return value && typeof proof.status==='string' &&
+    (value.progress===null||Number.isFinite(value.progress)&&value.progress>=0) &&
+    [value.installedVersion,value.lastPlayedVersion].every(v=>v===null||typeof v==='string'&&v.trim());
+}
 
 export function confirmedLocal(row) {
   return Boolean(row&&!row.ambiguous&&!row.saveOnly&&(row.installed||row.played&&(row.playedVersion||row.playedStatus)));
 }
 
-function classify(proof,pc,tracked) {
+function classify(proof,pc) {
   if (!proof) return review(holds.unavailable);
   if (holds[proof.state]) return review(holds[proof.state]);
   if (proof.state!=='missing'&&!proof.pageReady) {
@@ -28,16 +32,12 @@ function classify(proof,pc,tracked) {
   const local=pc?.records.get(proof.thread);
   if (local?.ambiguous) return review('Multiple Desktop mappings need review.');
   if (local?.saveOnly) return review('Only a save trace is present. Confirm the installation in Desktop.');
-  const rows=tracked.filter(row=>exact(row.value.media,proof.thread)||
-    proof.mediaId&&row.value.media.id===proof.mediaId);
   if (proof.state==='tracked') {
-    if (rows.length!==1||!matches(proof,rows[0])) return review('Tracking or its exact F95 reference changed. Sync and retry.');
-    const {progress,lastPlayedVersion,status}=rows[0].value;
-    const started=progress>0||lastPlayedVersion?.value||['playing','completed','caught-up'].includes(status);
+    if (!currentTracking(proof)) return review('Current progress unavailable. Check the Website connection and scan again.');
+    const started=proof.tracking.progress>0||proof.tracking.lastPlayedVersion||['playing','completed','caught-up'].includes(proof.status);
     return {state:'tracked',reason:'In My List · '+proof.status+' · '+proof.version,
       actions:[started?'progress':'tracked']};
   }
-  if (rows.length) return review('The account and saved page disagree.');
   if (confirmedLocal(local)) {
     const evidence=[local.installed&&('Installed'+(local.version?' '+local.version:'')),
       local.played&&('Played'+(local.playedVersion?' '+local.playedVersion:'')),
@@ -53,35 +53,36 @@ function classify(proof,pc,tracked) {
 
 // A failed page must not turn every other page into a failed lookup or
 // silently turn an unchecked thread into a new game.
-async function scanProofs(account,threads) {
+async function scanProofs(account,threads,progress) {
   const proofs=new Map();
   for (let start=0;start<threads.length;start+=100) {
-    const page=await readGameProof(account,threads.slice(start,start+100)).catch(()=>null);
+    const batch=threads.slice(start,start+100);
+    progress?.({batch:1+start/100,batches:Math.ceil(threads.length/100),threads:threads.length});
+    const page=await readGameProof(account,batch).catch(()=>null);
     if (!page) continue;
     for (const [thread,proof] of page) proofs.set(thread,proof);
   }
   return proofs;
 }
 
-export async function inspectGames(account,threads) {
+export async function inspectGames(account,threads,progress) {
   const warnings=[];
-  const [pc,proofs,tracked]=await Promise.all([
+  const [pc,proofs]=await Promise.all([
     readDesktopInventory(account).catch(()=>null),
-    scanProofs(account,threads),
-    threads.length?readFreshGameTracking(account).catch(()=>null):[],
+    scanProofs(account,threads,progress),
   ]);
   const coverage=!pc?'unavailable':pc.reason??(pc.complete?'complete':'partial');
   if (!pc?.complete) warnings.push('Desktop coverage is incomplete. You can add games missing from My List. Their tabs stay open until the installation check is complete.');
-  const unchecked=tracked?threads.length-proofs.size:threads.length;
+  const unchecked=threads.length-proofs.size;
   if (unchecked) warnings.push('Account check unavailable for '+unchecked+' of '+threads.length+' threads. Scan again to retry.');
   const info=new Map();
   for (const thread of threads) {
     const proof=proofs?.get(thread);
-    info.set(thread,{...classify(tracked&&proof,pc,tracked),proof,local:pc?.records.get(thread)});
+    info.set(thread,{...classify(proof,pc),proof,local:pc?.records.get(thread)});
   }
   return {info,warnings,comparison:{
     coverage,complete:pc?.complete===true,checked:threads.length-unchecked,
-    accountMatches:tracked?[...info.values()].filter(row=>row.proof?.state==='tracked').length:0,
+    accountMatches:[...info.values()].filter(row=>row.proof?.state==='tracked').length,
     desktopMatches:[...info.values()].filter(row=>confirmedLocal(row.local)).length,
   }};
 }
@@ -148,19 +149,17 @@ export async function submitGame(account,task) {
   }
 }
 
-export async function verifyGame(account,proof,task,tracking) {
+export async function verifyGame(account,proof,task) {
   if (!proof || proof.state!=='tracked'||!proof.pageReady||proof.verification!=='verified') return holds.unverified;
   if (task && (!task.binding||!proof.claimed||Object.keys(task.binding).some(k=>proof[k]!==task.binding[k]))) {
     return task.error||'The saved entry changed before verification.';
   }
-  if (tracking&&!matches(proof,tracking.get(proof.trackingId))) return 'Current tracking does not match the saved game.';
-  if (proof.claimed && await accountGameSourceClaim(account,proof.trackingId,proof.thread)!=='verified') return holds.unverified;
+  if (!currentTracking(proof)) return 'Current tracking does not match the saved game.';
   if (task) {
-    if (!task.created||!tracking) return 'The new entry needs a fresh account check.';
+    if (!task.created) return 'The new entry needs a fresh account check.';
     const {patch,history}=task.row;
     if (proof.visibility!==patch.visibility||proof.status!==patch.status) return 'The new My List entry could not be confirmed.';
-    const value=tracking?.get(proof.trackingId)?.value;
-    if (tracking && ['installedVersion','lastPlayedVersion'].some(key=>patch[key]&&value?.[key]?.value!==patch[key].value)) {
+    if (['installedVersion','lastPlayedVersion'].some(key=>patch[key]&&proof.tracking[key]!==patch[key].value)) {
       return 'Installed or played version did not match Desktop.';
     }
     if (history?.length) {

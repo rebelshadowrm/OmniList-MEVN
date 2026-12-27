@@ -513,7 +513,15 @@ const uiHandlers = {
     }
     return copies;
   }),
-  'inbox-scan': ({owner,scope})=>accountOperation(async()=>scanInbox(await inboxAccount(owner),scope)),
+  'inbox-scan': ({owner,scope,scanId})=>accountOperation(async()=>{
+    const account=await inboxAccount(owner);
+    const saved=await scheduleInbox(owner,await resumeInbox(account));
+    if (saved) return {saved};
+    const result=await scanInbox(account,scope,progress=>{
+      void chrome.runtime.sendMessage({type:'inbox-progress',owner,scanId,...progress}).catch(()=>{});
+    });
+    return {result};
+  }),
   'inbox-plan': ({owner,scope,actions,selection})=>accountOperation(async()=>
     planInbox(await inboxAccount(owner),scope,actions,selection)),
   'inbox-apply': ({owner,token})=>accountOperation(async()=>

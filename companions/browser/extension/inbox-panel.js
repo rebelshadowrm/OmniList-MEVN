@@ -244,10 +244,11 @@ function previewContents(plan,run) {
 
 export function setupGameInbox() {
   const root=$('inboxBody'),notice=$('inboxMessage'),refresh=$('inboxRefresh');
-  let owner,version=0,scope={},active,busy=false;
+  let owner,version=0,scope={},active,busy=false,scanId;
   function reset() {
     version++;
     owner=null;
+    scanId=null;
     active=null;
     refresh.textContent='Scan again';
     scope={};
@@ -264,7 +265,7 @@ export function setupGameInbox() {
     root.inert=true;
     refresh.disabled=true;
     notice.toggleAttribute('data-error',false);
-    notice.textContent=({scan:'Reading open F95 tab addresses…',plan:'Checking the combined preview…',
+    notice.textContent=({scan:'Starting F95 scan…',plan:'Checking the combined preview…',
       apply:'Saving and verifying games…',close:'Rechecking selected tabs…',discard:'Clearing preview…'})[mode]??'Checking saved games…';
     try {
       const current=await currentOwnerKey();
@@ -279,9 +280,8 @@ export function setupGameInbox() {
       if (mode==='scan') {
         $('gameInbox').scrollTop=0;
         scope=payload.scope??{};
-        const result=await send('scan',{scope});
-        if (!available(v)) return;
-        const saved=await send('resume');
+        scanId=crypto.randomUUID();
+        const {result,saved}=await send('scan',{scope,scanId});
         if (!available(v)) return;
         if (!saved) {
           active=null;
@@ -320,6 +320,7 @@ export function setupGameInbox() {
       }
     } finally {
       if (version===v) {
+        scanId=null;
         busy=false;
         root.inert=false;
         refresh.disabled=false;
@@ -332,6 +333,9 @@ export function setupGameInbox() {
     return run('scan',{scope});
   });
   chrome.runtime.onMessage.addListener((event,sender)=>{
+    if (sender.id===chrome.runtime.id&&event?.type==='inbox-progress'&&scanId&&event.scanId===scanId&&event.owner===owner) {
+      notice.textContent='Checking '+number(event.threads,'F95 thread')+' against My List · Batch '+event.batch+' of '+event.batches;
+    }
     if (sender.id===chrome.runtime.id&&event?.type==='inbox-preview-changed'&&event.owner===owner&&
         !$('gameInbox').hidden&&active?.phase==='pending') void run('resume');
   });
