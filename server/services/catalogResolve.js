@@ -1,5 +1,6 @@
 const Entity = require('../models/catalogEntity')
 const Source = require('../models/entitySource')
+const {credits:installationCredits} = require('./installationEvidence')
 const {verifiedGameSource} = require('./gamePageDetails')
 const Catalog = require('./companionCatalog')
 const {canonicalEntityRef} = require('../utils/entityRef')
@@ -92,12 +93,12 @@ async function titleCandidates(owner, input, deadline) {
     const expressions = names.map(name => `^${separator}*${name.split(' ').join(`${separator}+`)}${separator}*$`)
     const matching = fields => fields.flatMap(field => expressions.map(expression => ({[field]: {$regex: expression, $options: 'i'}})))
     const visible = {provisionalOwner: {$in: [owner, null]}, mergedInto: null, kind: {$in: [...gameKinds, null]}}
-    const projection = 'entityId source externalId url lastSuccessAt previousTitles metadata.title metadata.aliases metadata.developer metadata.threadId metadata.threadUrl'
+    const projection = 'entityId source externalId url lastSuccessAt previousTitles metadata.title metadata.aliases metadata.developer metadata.threadId metadata.threadUrl metadata.historical'
     const [local, snapshots] = await Promise.all([
         within(deadline, Entity.find({...visible, $or: [
             {titleKeys: {$in: [...names, input.title.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ')]}},
-            ...matching(['title', 'aliases.title', 'overrides.title']),
-        ]}).sort('_id').limit(POOL_LIMIT).lean()),
+            ...matching(['title', 'aliases.title', 'overrides.title', 'installEvidence.title']),
+        ]}).select('+installEvidence').sort('_id').limit(POOL_LIMIT).lean()),
         within(deadline, Source.find({$or: matching(['metadata.title', 'metadata.aliases', 'previousTitles'])})
             .select(projection).sort('_id').limit(POOL_LIMIT).lean()),
     ])
@@ -122,7 +123,10 @@ async function titleCandidates(owner, input, deadline) {
     const ranked = []
     for (const [id, media] of games) {
         const metadata = byGame.get(id) ?? []
-        const aliases = [...aliasTitles(media.aliases), ...metadata.flatMap(source => [source.title, ...aliasTitles(source.aliases)])].map(normalize)
+        const sources=evidence.filter(s=>String(s.entityId)===id)
+        const unique=[...new Map(sources.map(s=>[String(s._id),s])).values()]
+        const learned=installationCredits(media,unique,owner)
+        const aliases = [...learned.map(e=>e.title).filter(Boolean),...aliasTitles(media.aliases), ...metadata.flatMap(source => [source.title, ...aliasTitles(source.aliases)])].map(normalize)
         const ownTitles = [media.title, media.overrides?.title].map(normalize)
         let reason, score
         if (ownTitles.includes(title)) { reason = 'title'; score = 20 }
@@ -130,6 +134,9 @@ async function titleCandidates(owner, input, deadline) {
         else if ([...ownTitles, ...aliases].some(name => names.includes(name))) { reason = 'title_variant'; score = 10 }
         else continue
         const developers = [media.developer, ...metadata.map(source => source.developer)].filter(Boolean)
+        for (const e of learned) {
+            if (e.developer && normalize(e.title || media.title)===title) developers.push(e.developer)
+        }
         const matched = developer && developers.find(name => normalize(name) === developer)
         const reasons = matched ? [reason, 'developer'] : [reason]
         // A developer match ranks higher. Titles and aliases always remain candidates.

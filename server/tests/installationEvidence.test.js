@@ -1,0 +1,60 @@
+const test=require('node:test')
+const assert=require('node:assert/strict')
+const {withSite,api}=require('./fixtures/recoverySite.cjs')
+const Entity=require('../models/catalogEntity')
+const Item=require('../models/mediaListItem')
+const Source=require('../models/entitySource')
+const {sourceIdentity}=require('../utils/gameInput')
+const {credits}=require('../services/installationEvidence')
+test('approved package differences follow only their verified page and can be withdrawn',async()=>{
+    await withSite(async({account,send})=>{
+        const a=await account('learn-one'), b=await account('learn-two'), c=await account('learn-three')
+        const title='Workplace Fantasy',developer='HappyCreator'
+        const page=await Entity.create({kind:'GAME',title,developer,workState:'identified'})
+        const ref=sourceIdentity('F95','177804')
+        const source=await Source.create({...ref,entityId:page._id,lastSuccessAt:new Date(),
+            metadata:{title,developer,threadId:ref.externalId,threadUrl:ref.url}})
+        const input={title:'Workspace Fantasy',developer:'YaHaHa Studio'}
+        const row={...input,mediaId:page.id,slot:'a'.repeat(64),thread:'177804',steamId:'2544720'}
+        const make=async user=>{
+            const item=await Item.collection.insertOne({user:page._id.constructor.createFromHexString(user.owner),catalogEntityId:page._id,status:'playing'})
+            return {...row,trackingId:String(item.insertedId)}
+        }
+        const one=await make(a),two=await make(b)
+        const submit=async(token,r,status=200)=>(await send(api+'/installed-game-approvals',token,{rows:[r]},status)).results?.[0]
+        const match=async(user,q=input)=>(await send(api+'/installed-game-matches',user.desktop,{games:[q]})).matches[0]
+        await submit(a.browser,one,403)
+        await submit(a.desktop,{...one,path:'local'},400)
+        await submit(a.desktop,{...one,title:'C:\\local'},400)
+        assert.equal(await submit(b.desktop,one),'pending')
+        assert.equal(await submit(a.desktop,{...one,thread:'999'}),'pending')
+        assert.equal(await submit(a.desktop,{...one,title,developer,steamId:null}),'unchanged')
+        for(let i=0;i<2;i++) assert.equal(await submit(a.desktop,one),'recorded')
+        assert.equal((await match(a)).mediaId,page.id)
+        assert.equal((await match(a)).basis,'approved_package')
+        const {items}=await require('../services/catalogResolve').resolve(a.owner,{items:[{key:'lookup',...input}]})
+        assert.deepEqual(items[0].candidates[0].reasons,['alias','developer'])
+        assert.equal(await match(a,{title,developer:input.developer}),null)
+        assert.equal(await match(c),null)
+        assert.equal(await submit(b.desktop,two),'recorded')
+        assert.equal((await match(c)).externalId,'177804')
+        const check=await Entity.findById(page.id).select('+installEvidence').lean()
+        assert.equal(check.installEvidence.length,2)
+        const detail=await require('../services/gameCatalog').gameDetail(page.id)
+        assert.ok(detail.aliases.includes(input.title))
+        assert.equal(detail.installationCredits[0].developer,input.developer)
+        assert.equal(JSON.stringify(detail).includes('contributor'),false)
+        assert.deepEqual(credits(check,[source]),[{...input,steamId:'2544720',thread:'177804'}])
+        assert.equal(check.title,title)
+        assert.equal(check.developer,developer)
+        assert.equal(await Entity.countDocuments(),1)
+        const duplicate=await Entity.create({kind:'GAME',...input})
+        assert.equal(await match(a),null)
+        await duplicate.deleteOne()
+        assert.equal(await submit(a.desktop,{mediaId:page.id,slot:row.slot,withdraw:true}),'withdrawn')
+        assert.equal(await match(a),null)
+        assert.equal((await match(b)).mediaId,page.id)
+        await Source.updateOne({_id:source.id},{$set:{'metadata.threadId':'99'}})
+        assert.equal(await match(b),null)
+    })
+})

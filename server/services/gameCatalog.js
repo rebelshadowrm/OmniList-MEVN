@@ -138,7 +138,7 @@ async function refreshGamePage(entityId,{session} = {}) {
         const game = await Entity.findOne(active).select('+workIntakeKey').session(session ?? null).lean()
         if (!game) return
         const sources = await Source.find({entityId}).session(session ?? null)
-            .select('entityId source externalId url lastSuccessAt metadata.title metadata.aliases metadata.description ' +
+            .select('entityId source externalId url lastSuccessAt previousTitles metadata.title metadata.aliases metadata.description ' +
                 'metadata.developer metadata.threadId metadata.threadUrl').lean()
         const patch = gamePagePatch(game,sources,{addVn:!game.identityRevision})
         if (syntheticGameTitle(game) && sources.some(verifiedGameSource)) patch.$unset = {'overrides.title':1}
@@ -205,7 +205,7 @@ async function importGame(provider, input, user, {title} = {}) {
 
 async function requireGame(id,{includeIntake = false} = {}) {
     const game = await Catalog.byId(null,objectId(id),null,new Set(),query=>query.select(includeIntake ?
-        '+packageCover +workIntakeKey' : '+packageCover'))
+        '+packageCover +workIntakeKey +installEvidence' : '+packageCover'))
     if (!game || !['GAME','VN','AVN',null].includes(game.kind ?? null)) throw new GameError('Game not found', 404, 'not_found')
     return game
 }
@@ -291,7 +291,13 @@ async function gameDetail(id, {refresh = false} = {}) {
         {$group: {_id: '$user', rating: {$max: '$rating'}}},
         {$group: {_id: null, average: {$avg: '$rating'}, count: {$sum: 1}}},
     ])
-    return {...summarize(game, sources), communityRating: {average: ratings[0]?.average ?? null, count: ratings[0]?.count ?? 0, scale: 10, source: 'OMNILIST'}}
+    const summary=summarize(game,sources)
+    const credits=require('./installationEvidence').credits(game,sources)
+    if (credits.length) {
+        summary.installationCredits=credits
+        summary.aliases=[...new Set([...(summary.aliases || []),...credits.map(e=>e.title).filter(t=>t && t!==summary.title.userPreferred)])]
+    }
+    return {...summary, communityRating: {average: ratings[0]?.average ?? null, count: ratings[0]?.count ?? 0, scale: 10, source: 'OMNILIST'}}
 }
 
 // Serialize personal writes with a possible reviewed redirect. A standalone

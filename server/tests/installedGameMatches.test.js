@@ -5,6 +5,32 @@ const Entity = require('../models/catalogEntity')
 const Source = require('../models/entitySource')
 const {sourceIdentity} = require('../utils/gameInput')
 
+test('Desktop reuses verified former names, disambiguates by developer and preserves real conflicts',async()=>{
+    await withSite(async({account,send})=>{
+        const user=await account('old-names')
+        const title='New Harbor',developer='Blue Studio'
+        const page=await Entity.create({kind:'GAME',title,aliases:[{title:'Unverified local label'}]})
+        const ref=sourceIdentity('F95','77801')
+        const source=await Source.create({...ref,entityId:page._id,previousTitles:['Old Harbor'],lastSuccessAt:new Date(),
+            metadata:{title,developer,threadId:ref.externalId,threadUrl:ref.url,aliases:['Harbor Days',{title:'Harbor Nights'}]}})
+        const match=async(value,credit=developer)=>(await send(api+'/installed-game-matches',user.desktop,
+            {games:[{title:value,developer:credit}]})).matches[0]
+        for (const name of ['OLD HARBOR','Harbor Days','Harbor Nights']) {
+            assert.deepEqual(await match(name),{mediaId:page.id,provider:'F95',externalId:ref.externalId,title:name,developer})
+        }
+        assert.equal(await match('Unverified local label'),null)
+        assert.equal(await match('Old Harbor','Green Studio'),null)
+        const other=await Entity.create({kind:'GAME',title:'Old Harbor'})
+        assert.equal(await match('Old Harbor'),null)
+        await Source.create({...sourceIdentity('VNDB','v42221'),entityId:other._id,lastSuccessAt:new Date(),
+            metadata:{title:other.title,developer:'Green Studio'}})
+        assert.equal((await match('Old Harbor')).mediaId,page.id)
+        assert.equal((await match('Old Harbor','Green Studio')).mediaId,other.id)
+        await Source.updateOne({_id:source._id},{$set:{'metadata.threadId':'1'}})
+        assert.equal(await match('Old Harbor'),null)
+    })
+})
+
 test('Desktop checks the catalog then VNDB before creating a work, and does not turn a cooldown into a miss',async()=>{
     await withSite(async({account,send,restart,calls})=>{
         const a=await account('fallback-search')

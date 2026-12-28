@@ -3,9 +3,11 @@
 const Entity = require('../models/catalogEntity')
 const Source = require('../models/entitySource')
 const {shape, array, invalid, gameKinds} = require('../utils/companionInput')
-const {discoveryText, sourceIdentity} = require('../utils/gameInput')
+const {discoveryText} = require('../utils/gameInput')
 const {rememberGameEvidence,searchVndb} = require('./gameCatalog')
 const {queueVndb,evaluate} = require('./gamePageLookup')
+const {credits:installationCredits} = require('./installationEvidence')
+const {verifiedGameSource} = require('./gamePageDetails')
 
 const key = value => typeof value === 'string' ? value.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ') : ''
 const generic = /^(?:unknown|unnamed|anonymous|default|default company|defaultcompany|developer|studio|none|n\/a|ren'?py|rpg maker|unity)$/i
@@ -20,47 +22,84 @@ function request(raw, optionalCredit=false) {
     }
 }
 
+function sourceNames(source) {
+    const {metadata,previousTitles} = source
+    return [metadata?.title,...(Array.isArray(previousTitles) ? previousTitles : []),
+        ...(Array.isArray(metadata?.aliases) ? metadata.aliases.map(a=>a?.title ?? a) : [])].map(key)
+}
+
 function reference(source, wanted) {
-    const {metadata, source:provider, externalId, url} = source
-    if (!source.lastSuccessAt || key(metadata?.title) !== key(wanted.title) ||
+    const {metadata, source:provider, externalId} = source
+    if (!verifiedGameSource(source) || !sourceNames(source).includes(key(wanted.title)) ||
         key(metadata?.developer) !== key(wanted.developer)) return null
-    try {
-        const id = sourceIdentity(provider,externalId)
-        if (id.url !== url || id.externalId !== externalId) return null
-        if (provider === 'F95' && (metadata.threadId !== externalId || metadata.threadUrl !== url)) return null
-        return {provider,externalId}
-    } catch { return null }
+    return {provider,externalId}
 }
 
 async function compare(ownerId, inputs, session=null) {
     const titles = [...new Set(inputs.map(g => key(g.title)))]
-    // Some older provider-created entities have no titleKeys.
+    // A rename can arrive before the game page and its search keys refresh.
+    // Include those source histories and older pages without indexed aliases.
+    const names = inputs.map(g=>g.title)
+    const prior = await Source.find({source:{$in:['F95','VNDB']},lastSuccessAt:{$ne:null},
+        $or:[{previousTitles:{$in:names}},{'metadata.aliases':{$in:names}},{'metadata.aliases.title':{$in:names}}]})
+        .select('entityId').collation({locale:'en',strength:2}).limit(201).maxTimeMS(2500).session(session).lean()
+    const empty = () => ({revision:1,ownerId:String(ownerId),matches:inputs.map(()=>null)})
+    if (prior.length>200) return empty()
     const pages = await Entity.find({mergedInto:null, provisionalOwner:null,
         kind:{$in:[...gameKinds,null]},
-        $or:[{titleKeys:{$in:titles}},{title:{$in:inputs.map(g=>g.title)}}]})
-        .select('title overrides.title developer workState').collation({locale:'en',strength:2})
+        $or:[{titleKeys:{$in:titles}},{title:{$in:names}},{'aliases.title':{$in:names}},{'installEvidence.title':{$in:names}},
+            {_id:{$in:prior.map(s=>s.entityId)}}]})
+        .select('title overrides.title aliases developer workState +installEvidence').collation({locale:'en',strength:2})
         .limit(201).maxTimeMS(2500).session(session).lean()
-    const empty = () => ({revision:1,ownerId:String(ownerId),matches:inputs.map(()=>null)})
     if (!pages.length || pages.length>200) return empty()
     const sources = await Source.find({entityId:{$in:pages.map(p=>p._id)},source:{$in:['F95','VNDB']}})
-        .select('entityId source externalId url lastSuccessAt metadata.title metadata.developer metadata.threadId metadata.threadUrl')
+        .select('entityId source externalId url lastSuccessAt previousTitles metadata.aliases metadata.title metadata.developer metadata.threadId metadata.threadUrl metadata.historical')
         .limit(801).maxTimeMS(2500).session(session).lean()
     if (sources.length>800) return empty()
     // An incomplete page with a verified provider is still a candidate.
     // Unidentified title-only intake rows cannot veto a verified work.
-    const sourced = new Set(sources.map(s=>String(s.entityId)))
+    const byPage = new Map()
+    for (const source of sources) {
+        const id = String(source.entityId)
+        if (!byPage.has(id)) byPage.set(id,[])
+        byPage.get(id).push(source)
+    }
+    const learned=new Map(pages.map(page=>{
+        const records=byPage.get(String(page._id)) ?? []
+        const source=records.find(r=>r.source==='F95')
+        return [String(page._id),installationCredits(page,records,ownerId).map(e=>({
+            title:key(e.title || source.metadata.title),developer:key(e.developer || source.metadata.developer),
+            ref:{provider:'F95',externalId:e.thread}
+        }))]
+    }))
     const matches = inputs.map(input => {
         if (generic.test(key(input.developer)) || key(input.developer).length<2 || key(input.title).length<3) return null
-        const candidates = pages.filter(p => key(p.overrides?.title || p.title) === key(input.title) &&
-            (p.workState !== 'details-under-review' || sourced.has(String(p._id))))
+        const name = key(input.title)
+        const pair=p=>!p.overrides?.title && learned.get(String(p._id)).find(e=>e.title===name && e.developer===key(input.developer))
+        const candidates = pages.filter(p => {
+            if (pair(p)) return true
+            const records = byPage.get(String(p._id)) ?? []
+            if (p.workState === 'details-under-review' && !records.length) return false
+            const namesMatch = p.overrides?.title ? key(p.overrides.title) === name :
+                key(p.title) === name || p.aliases?.some(a=>key(a.title)===name) ||
+                    records.some(s=>verifiedGameSource(s) && sourceNames(s).includes(name))
+            if (!namesMatch) return false
+            // Only exclude a namesake when every verified credit rules it out.
+            // Uncredited or contradictory records still require a choice.
+            const credits = records.filter(verifiedGameSource).map(s=>key(s.metadata.developer))
+            if (p.developer) credits.push(key(p.developer))
+            return !records.some(verifiedGameSource) ||
+                credits.some(v=>v.length<2 || generic.test(v) || v===key(input.developer))
+        })
         if (candidates.length!==1) return null
         const [page] = candidates
-        if (page.developer && key(page.developer)!==key(input.developer)) return null
-        const records = sources.filter(s=>String(s.entityId)===String(page._id))
+        if (!pair(page) && page.developer && key(page.developer)!==key(input.developer)) return null
+        const records = byPage.get(String(page._id)) ?? []
         if (new Set(records.map(r=>r.source)).size!==records.length) return null
         const refs = records.map(s=>reference(s,input)).filter(Boolean)
-        const ref = refs.find(r=>r.provider==='F95') ?? refs.find(r=>r.provider==='VNDB')
-        return ref ? {mediaId:String(page._id),...ref,title:input.title,developer:input.developer} : null
+        const ref = pair(page)?.ref ?? refs.find(r=>r.provider==='F95') ?? refs.find(r=>r.provider==='VNDB')
+        return ref ? {mediaId:String(page._id),...ref,title:input.title,developer:input.developer,
+            ...(pair(page) && {basis:'approved_package'})} : null
     })
     return {revision:1,ownerId:String(ownerId),matches}
 }

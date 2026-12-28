@@ -20,6 +20,10 @@ const schema = new mongoose.Schema({
     legacyListItemId: mongoose.Schema.Types.ObjectId,
     aliases: [{_id: false, title: String, language: String}],
     titleKeys: [String],
+    installEvidence: {type:[new mongoose.Schema({
+        contributor:String, slot:String, thread:String, trusted:Boolean,
+        title:String, developer:String, steamId:String,
+    },{_id:false})],select:false,default:undefined},
     identityRevision: Number,
     metadataSnapshot: {
         attribution: {type: String, maxlength: 300},

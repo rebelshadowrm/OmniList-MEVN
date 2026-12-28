@@ -134,6 +134,10 @@ router.post('/installed-game-enrichments/undo', wrap(async (req,res) => {
         receipt:key(receipt),trackingId:id(trackingId,'tracking ID'),baseRevision:revision(baseRevision),
     }))
 }))
+router.post('/installed-game-approvals', wrap(async (req,res) => {
+    requireDesktop(req)
+    res.json(await require('../../services/installationEvidence').record(owner(req),req.body))
+}))
 router.post('/installed-game-matches', wrap(async (req,res) => {
     requireRevision()
     if (req.companionSession?.clientId !== 'omnilist-desktop') {
