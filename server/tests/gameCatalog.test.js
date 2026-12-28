@@ -90,6 +90,13 @@ test('game catalog lifecycle, concurrency, ownership and outage recovery', async
             assert.ok(results.some(game => game.id === id))
         }
         assert.equal((await request('/api/catalog/games/search')).body.length, 0)
+        await Source.updateOne({_id:f95._id},{$set:{'metadata.threadId':'294820','metadata.threadUrl':f95.url}})
+        await require('../models/f95Credit').create({_id:'294820',profiles:['patreon:old-name']})
+        const search = term=>request('/api/catalog/games/search?includeAdult=true&search='+encodeURIComponent(term))
+        for (const handle of ['Old-Name','@old-name','patreon:old-name'])
+            assert.deepEqual((await search(handle)).body.map(g=>g.id),[id])
+        assert.deepEqual((await search('itch:old-name')).body,[])
+        assert.deepEqual((await request('/api/catalog/games/search?search=old-name')).body,[])
         assert.equal((await gameDetail(id)).communityRating.count, 1)
         assert.equal((await gameDetail(id)).communityRating.average, 8)
         const item = await Item.findOne({catalogEntityId: id, user})

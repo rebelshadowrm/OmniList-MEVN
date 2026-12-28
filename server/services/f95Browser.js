@@ -1,6 +1,7 @@
 const {randomBytes} = require('node:crypto')
 const {ApiError,invalid,shape,revision} = require('../utils/companionInput')
-const {nonce,member,command,answer,problem} = require('./f95BrowserInput')
+const {nonce,member,command,answer,problem,creatorProfiles} = require('./f95BrowserInput')
+const Credit = require('../models/f95Credit')
 const Device = require('../models/companionDevice')
 const connection = require('./f95Connection')
 
@@ -196,6 +197,17 @@ async function listen(ctx,{body},res) {
     return {state:'lookup',id:job.id,memberId:link.memberId,...request}
 }
 
+// The in-app webview can read the same developer line without a paired browser.
+async function credit(ctx,{body}) {
+    const {memberId,id,profiles} = shape(body,['memberId','id','profiles'],'creator evidence')
+    const account = await connection.current(ctx.owner)
+    if (account.memberId !== member(memberId)) throw changed()
+    const checked = creatorProfiles(profiles)
+    if (!checked.length) invalid('creator profiles')
+    await Credit.updateOne({_id:member(id)},{$set:{profiles:checked,observedAt:new Date()}},{upsert:true})
+    return {state:'received'}
+}
+
 async function result(ctx,{body}) {
     shape(body,['pair','id','data','failure','memberId','retryAfter'],'browser result')
     const pair = nonce(body.pair), id = nonce(body.id)
@@ -207,7 +219,12 @@ async function result(ctx,{body}) {
         job.response = {state:problem(body.failure),retryAfter:cooldown(body)}
     } else {
         if (member(body.memberId)!==link.memberId || body.retryAfter!==undefined) throw changed()
-        job.response = {state:'ready',memberId:link.memberId,data:answer(job,body.data)}
+        const data = answer(job,body.data)
+        if (job.operation === 'thread' && data.profiles?.length) {
+            await Credit.updateOne({_id:data.id},{$set:{profiles:data.profiles,observedAt:new Date()}},{upsert:true})
+            if (jobs.get(link.desktop)!==job || job.response) throw changed()
+        }
+        job.response = {state:'ready',memberId:link.memberId,data}
     }
     job.notify?.()
     return {state:'received'}
@@ -259,11 +276,11 @@ async function stop(ctx,{body}) {
     return revoke(ctx,nonce(body.pair))
 }
 
-const actions = {start,status,activate,lookup,poll,cancel,claim,decide,listen,result,stop}
+const actions = {credit,start,status,activate,lookup,poll,cancel,claim,decide,listen,result,stop}
 async function handle(req,res) {
     const name = req.params.action
     if (!Object.hasOwn(actions,name)) invalid('browser operation')
-    const required = ['start','status','activate','lookup','poll','cancel'].includes(name) ? desktop : browser
+    const required = ['start','status','activate','lookup','poll','cancel','credit'].includes(name) ? desktop : browser
     if (req.companionSession?.clientId!==required)
         throw new ApiError(403,'insufficient_scope','An approved device of the correct type is required.')
     const ctx = {id:String(req.companionSession._id),owner:String(req.account._id),version:req.user.sessionVersion}

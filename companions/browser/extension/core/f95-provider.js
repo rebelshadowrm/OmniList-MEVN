@@ -154,6 +154,54 @@ async function forum(args,account,signal) {
     fail(/wait \d+ seconds|try again later/i.test(main.textContent)?'rate_limited':'parser_failure');
   return {items:items.slice(0,100),more:Boolean(main.querySelector('.pageNav-jump--next, a[rel="next"]'))};
 }
+export // Only the developer credit line of the opening post. Never follow an outbound link.
+function creatorProfiles(post) {
+  const profiles = new Set();
+  function profile(raw) {
+    let u;
+    try { u = new URL(raw); } catch { return; }
+    if (!/^https?:$/.test(u.protocol) || u.username || u.password || u.port) return;
+    const host = u.hostname.toLowerCase().replace(/^www\./, '');
+    const path = u.pathname.toLowerCase().replace(/\/$/, '');
+    let site, name;
+    if (host === 'patreon.com') {
+      site = 'patreon';
+      name = path.match(/^\/(?:(?:c|join)\/)?([\w-]{3,72})(?:\/(?:overview|posts|membership))?$/)?.[1];
+    } else if (/^subscribestar\.(adult|com)$/.test(host)) {
+      site = 'subscribestar';
+      name = path.match(/^\/([\w-]{3,72})$/)?.[1];
+    } else if (host === 'twitter.com' || host === 'x.com') {
+      site = 'x';
+      name = path.match(/^\/(\w{3,15})$/)?.[1];
+    } else {
+      site = 'itch';
+      name = host === 'itch.io' ? path.match(/^\/profile\/([a-z0-9][a-z0-9-]{2,62})$/)?.[1]
+        : host.match(/^([a-z0-9][a-z0-9-]{2,62})\.itch\.io$/)?.[1];
+    }
+    if (name && !/^(posts|user|join|home|login|signup|explore|intent|share|search|settings|support|api|static|assets|store|community|download|uploads|img|www|about|messages|notifications|discover|privacy)$/.test(name))
+      profiles.add(site + ':' + name);
+  }
+  let line = '', links = [], remaining = 10000;
+  function flush() {
+    if (/^\s*(?:developer(?:\s*\/\s*publisher)?|dev|creator|author|artist|publisher\s*\/\s*developer)\s*[:\-\u2013\u2014]/i.test(line))
+      for (const href of links) profile(href);
+    line = '';
+    links = [];
+  }
+  function visit(node) {
+    if (--remaining < 0) return;
+    if (node.nodeType === 3) { line += node.textContent; return; }
+    if (/^(BLOCKQUOTE|SCRIPT|STYLE|PRE|CODE)$/.test(node.tagName)) return;
+    const boundary = /^(BR|DIV|P|LI|TR|HR)$/.test(node.tagName);
+    if (boundary) flush();
+    if (node.tagName === 'A') links.push(node.getAttribute('href'));
+    for (const child of node.childNodes) visit(child);
+    if (boundary) flush();
+  }
+  visit(post);
+  flush();
+  return [...profiles].slice(0, 16);
+}
 async function thread({id,versions},signal) {
   if (!numeric(id)||!Array.isArray(versions)||versions.length>24||
     versions.some(value=>typeof value!=='string'||value.length>48||!/^\d+(?:\.\d+){1,5}[a-z]?$/i.test(value))) fail('parser_failure');
@@ -164,6 +212,7 @@ async function thread({id,versions},signal) {
   const title=text(doc.querySelector('h1.p-title-value')?.textContent,600);
   if (!title) fail('parser_failure');
   const post=doc.querySelector('article.message--post .message-body .bbWrapper');
+  const profiles=post ? creatorProfiles(post) : [];
   const clues={};
   const releases=versions.map(v=>v.replaceAll('.','\\.')).join('|');
   const terms='book\\s*(?:one|two|three|[123])|b[123]\\b|season\\s*(?:one|two|three|[123])|s[123]\\b|(?:first|second|third)\\s+season|remake|rework|remaster|reboot|legacy|original|chapter\\s*\\d{1,2}';
@@ -181,7 +230,7 @@ async function thread({id,versions},signal) {
       }
     }
   }
-  return {id,title,firstPostRead:!!post,clues};
+  return {id,title,firstPostRead:!!post,clues,...(post && {profiles})};
 }
 
 export async function readF95({operation,args,memberId}) {

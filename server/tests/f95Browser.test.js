@@ -94,6 +94,21 @@ test('Consent, two device roles, sign-in checks, scoped searches, cancellation a
         await call('result',a.browser,reply)
         assert.deepEqual(await pending,{state:'ready',memberId,data})
         await call('result',a.browser,reply,409)
+        const listenThread = listen()
+        await ready()
+        const page = call('lookup',a.desktop,{pair,operation:'thread',args:{id:'424',versions:[]}})
+        const task = await listenThread
+        const details = {id:'424',title:'Harbor',firstPostRead:true,clues:{},profiles:['patreon:studio']}
+        await call('result',a.browser,{...reply,id:task.id,data:{...details,profiles:['https://bad.test']}},400)
+        await call('result',a.browser,{...reply,id:task.id,data:details})
+        assert.deepEqual((await page).data, details)
+        assert.deepEqual(await require('../models/f95Credit').distinct('_id',{profiles:'patreon:studio'}),['424'])
+        const credit = {id:'425',memberId,profiles:['itch:studio']}
+        await call('credit',a.browser,credit,403)
+        await call('credit',a.desktop,{...credit,memberId:'7'},409)
+        await call('credit',a.desktop,{...credit,profiles:['itch:studio/game']},400)
+        await call('credit',a.desktop,credit)
+        assert.deepEqual(await require('../models/f95Credit').distinct('_id',{profiles:'itch:studio'}),['425'])
         const receiving2 = listen(), waiting = call('lookup',a.desktop,query)
         const second = await receiving2
         assert.deepEqual(await waiting,{state:'waiting',id:second.id})

@@ -64,6 +64,15 @@ function listing(record) {
     return result
 }
 
+function creatorProfiles(profiles) {
+    return [...new Set(array(profiles,16,value => {
+        if (typeof value !== 'string' ||
+            !/^(?:(?:patreon|subscribestar):[a-z0-9_-]{3,72}|itch:[a-z0-9][a-z0-9-]{2,62}|x:[a-z0-9_]{3,15})$/.test(value))
+            invalid('creator profile')
+        return value
+    },'creator profiles'))]
+}
+
 function answer(request, data) {
     if (request.operation === 'member') return shape(data, [], 'member check')
     if (request.operation === 'search') {
@@ -78,7 +87,7 @@ function answer(request, data) {
             return [member(row[0]),text(row[1],180)]
         }, 'threads')}
     }
-    const {id,title,firstPostRead,clues} = shape(data,['id','title','firstPostRead','clues'],'thread results')
+    const {id,title,firstPostRead,clues} = shape(data,['id','title','firstPostRead','clues','profiles'],'thread results')
     if (id !== request.args.id || typeof firstPostRead !== 'boolean' || !clues || typeof clues !== 'object' ||
         Array.isArray(clues) || Object.keys(clues).length>40) invalid('thread details')
     const out = Object.create(null)
@@ -86,10 +95,15 @@ function answer(request, data) {
         if (!/^[a-z0-9. ]{1,50}$/i.test(key)) invalid('edition')
         out[key] = array(lines,3,line => text(line,240),'edition clues')
     }
-    return {id,title:text(title,600),firstPostRead,clues:out}
+    const result = {id,title:text(title,600),firstPostRead,clues:out}
+    if (data.profiles !== undefined) {
+        if (!firstPostRead) invalid('creator profiles')
+        result.profiles = creatorProfiles(data.profiles)
+    }
+    return result
 }
 const problem = value => choice(value,['login_required','site_challenge','rate_limited','member_mismatch',
     'member_unavailable','access_denied','provider_http_error','provider_error','parser_failure',
     'request_interrupted','unavailable','declined'],'lookup status')
 
-module.exports = {nonce, member, command, answer, problem}
+module.exports = {nonce, member, command, answer, problem, creatorProfiles}

@@ -38,10 +38,19 @@ router.get('/games/search', wrap(async (req, res) => {
     if (search) {
         const literal = value => ({$regex:value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),$options:'i'})
         const contains = literal(search)
+        // Only a search hint. Existing page visibility, redirects and source
+        // verification still apply, and the caller never gets raw thread links.
+        const handle = search.toLowerCase().replace(/^@/,'')
+        const profiles = /^(?:(?:patreon|subscribestar|itch|x):)?[a-z0-9_-]{3,72}$/.test(handle)
+            ? handle.includes(':') ? [handle] : ['patreon','subscribestar','itch','x'].map(site=>site+':'+handle)
+            : []
+        const threads = profiles.length
+            ? await require('../../models/f95Credit').distinct('_id',{profiles:{$in:profiles}}) : []
         // Older pages can have searchable names only in their verified
         // source snapshot. Resolve them before pagination and visibility filters.
         const legacy = await catalog.Source.aggregate([
             {$match:{source:{$in:['F95','VNDB']},$or:[{'metadata.title':contains},
+                ...(threads.length ? [{source:'F95',externalId:{$in:threads}}] : []),
                 {previousTitles:contains},{'metadata.aliases':contains},{'metadata.aliases.title':contains}]}},
             {$match:{$expr:gameEvidenceProjection().title}},{$group:{_id:'$entityId'}},
         ])

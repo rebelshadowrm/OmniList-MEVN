@@ -55,7 +55,11 @@ test('Vivaldi detects the actual profile, asks for approval, checks the member a
           return '<main class="p-body"><h2 class="contentRow-title"><a href="/threads/game.31712/">Test Game</a></h2></main>';
         }],
         ['https://f95zone.to/threads/31712/',{body:'<h1 class="p-title-value">Test Game</h1>'+
-          '<article class="message--post"><div class="message-body"><div class="bbWrapper">Remake v1.3<br/>Other details</div></div></article>'}],
+          '<article class="message--post"><div class="message-body"><div class="bbWrapper">Remake v1.3<br/><b>Developer</b>: Studio '+
+          '<a href="https://www.patreon.com/DrPinkCake/overview?ref=test">Patreon</a> '+
+          '<a href="https://subscribestar.adult/syn-gamez">Support</a> '+
+          '<a href="https://studio.itch.io/game">itch</a><a href="https://twitter.com/Studio">Twitter</a>'+
+          '<a href="https://patreon.com.bad.test/other">wrong</a><br/>Other details <a href="https://patreon.com/other">Other</a></div></div></article>'}],
         [query,headers=>{
           searches++;
           assert.ok(headers.cookie?.includes('omniFixture=ready'));
@@ -127,7 +131,7 @@ test('Vivaldi detects the actual profile, asks for approval, checks the member a
         assert.deepEqual((await lookup('forum',{mode:'forum',term:'Test Game',page:1})).data,
           {items:[['31712','Test Game']],more:false});
         const thread=await lookup('thread',{id:'31712',versions:['1.3']});
-        assert.deepEqual(thread.data,{id:'31712',title:'Test Game',firstPostRead:true,
+        assert.deepEqual(thread.data,{id:'31712',title:'Test Game',firstPostRead:true,profiles:['patreon:drpinkcake','subscribestar:syn-gamez','itch:studio','x:studio'],
           clues:{remake:['Remake v1.3'],'v1.3':['Remake v1.3']}});
         mode='wrong';
         assert.equal((await find()).state,'member_mismatch');
