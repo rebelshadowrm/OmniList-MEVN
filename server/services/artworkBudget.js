@@ -31,5 +31,7 @@ function artworkBudget(limitMiB, stats, now = Date.now) {
 }
 
 const limit = Number(process.env.OMNILIST_ARTWORK_CEILING_MIB || (process.env.DYNO ? 464 : 0))
-const reserveArtwork = artworkBudget(limit, () => Artwork.db.db.stats())
+const reserve = artworkBudget(limit, () => Artwork.db.db.stats())
+// Only the digests and metadata consume database quota with R2 enabled.
+const reserveArtwork = bytes => reserve(bytes && process.env.OMNILIST_R2_BUCKET ? 128 : bytes)
 module.exports = {artworkBudget, reserveArtwork}
