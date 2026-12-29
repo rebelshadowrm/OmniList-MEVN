@@ -240,7 +240,9 @@ test('ordinary adds and file imports keep shared work pages and personal trackin
             .find(change => change.value?.mediaId === game.mediaId).value
         const empty = await request(gamePath,other,{status:'planning'},200,'PUT')
         const defaultBinding = await readDesktopGame(other)
-        assert.equal(empty.rating,0)
+        // Website storage uses the same unset sentinel as other media. Desktop receives null.
+        assert.equal(empty.rating,-1)
+        assert.equal(defaultBinding.tracking.rating,null)
         assert.equal(defaultBinding.tracking.status,'planning')
         assert.equal(defaultBinding.tracking.lastPlayedVersion,null)
         assert.notEqual(defaultBinding.trackingId,game.trackingId)
