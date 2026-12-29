@@ -7,6 +7,7 @@ const Source = require('../models/entitySource')
 const Item = require('../models/mediaListItem')
 const {Receipt, GameHistory, GameSourceClaim, Reference} = require('../models/companion')
 const {sourceIdentity} = require('../utils/gameInput')
+const {canonicalEntityRef} = require('../utils/entityRef')
 const {ApiError} = require('../utils/companionInput')
 const {snapshotPatch,cachedVndb,readGameEvidence} = require('./gameCatalog')
 const {gamePageDetails,gamePagePatch,verifiedGameSource,syntheticGameTitle} = require('./gamePageDetails')
@@ -344,9 +345,45 @@ function combineProgress(keep,prior) {
     return {patch,ratingCount}
 }
 
+// Only the two selected account entries may use these provider pages.
+// A thread shared by several games is insufficient evidence on its own.
+function providerTitle(title) {
+    const match = /^([A-Z]{2,10})\s*\(([^()]+)\)$/.exec(title)
+    if (match && match[2].split(/\s+/).map(word=>word[0]).join('').toUpperCase() === match[1]) return key(match[2])
+    return key(title)
+}
+
+async function combineSources(context,old,page,target,source,canonicalPage,trackingId) {
+    const {owner,session} = context
+    const vndb = canonicalPage.combineVndb
+    const identity = canonicalEntityRef({domain:'GAME',provider:'VNDB',externalId:vndb})
+    const thread = canonicalEntityRef({domain:'GAME',provider:'F95',externalId:source.externalId})
+    const sources = await Source.find({entityId:{$in:[page._id,target._id]}}).session(session).lean()
+    const vn = sources.find(s=>String(s.entityId)===old.id && s.source==='VNDB' && s.externalId===vndb)
+    if (sources.length!==2 || !verifiedGameSource(vn) || !canonicalPage.trackingId ||
+        target.kind!=='GAME' || target.mergedInto || (page.adult??'unknown')!==(target.adult??'unknown') ||
+        !credit(vn.metadata.developer) || credit(vn.metadata.developer)!==credit(source.metadata.developer) ||
+        !providerTitle(source.metadata.title) || providerTitle(source.metadata.title)!==providerTitle(vn.metadata.title) ||
+        await Item.exists(shared(target._id,canonicalPage.trackingId)).session(session) ||
+        await Reference.exists({$or:[{mediaId:old.id,key:{$ne:identity.key}},
+            {mediaId:target._id,key:{$ne:thread.key}}]}).session(session) ||
+        await GameSourceClaim.exists({trackingId,$or:[{owner:{$ne:owner}},{key:{$ne:identity.key}}]}).session(session)) review()
+    const moved = await Source.updateOne({_id:vn._id,entityId:page._id},{$set:{entityId:target._id}},{session,timestamps:false})
+    if (moved.matchedCount!==1) review()
+    await Reference.updateMany({mediaId:old.id,key:identity.key},{$set:{mediaId:target._id}},{session})
+    await GameSourceClaim.updateMany({owner,trackingId,key:identity.key},{$set:{trackingId:canonicalPage.trackingId}},{session})
+    const patch = gamePagePatch(target,[source,{...vn,entityId:target._id}],
+        {extraAliases:[page.title,...(page.aliases??[])]})
+    const updated = await Entity.findOneAndUpdate({_id:target._id,mergedInto:null},
+        {...patch,$inc:{identityRevision:1}},{session,new:true,runValidators:true}).lean()
+    if (!updated) review()
+    Object.assign(target,updated)
+}
+
 async function reconcile(context,row,previous,tracking,{gameIntakeKey,selected,editTracking,redirectCollections,verifiedIntake}) {
     const {owner,session} = context
     const {trackingId,installedMatch,canonicalPage} = row
+    const vn = canonicalPage.combineVndb
     const old = previous.value.media
     const {fenceSharedWork,byId,serialize} = require('./companionCatalog')
     const {untouched} = require('./installedGameCopies')
@@ -361,21 +398,23 @@ async function reconcile(context,row,previous,tracking,{gameIntakeKey,selected,e
         text(source.metadata.title) !== text(installedMatch.title) ||
         credit(source.metadata.developer) !== credit(installedMatch.developer) ||
         old.id === canonicalPage.mediaId || old.kind !== 'GAME' || old.provisional ||
-        old.workState !== 'details-under-review' || old.externalRefs?.length ||
+        (vn ? old.externalRefs?.length!==1 || old.externalRefs[0].provider!=='VNDB' || old.externalRefs[0].externalId!==vn
+            : old.workState !== 'details-under-review' || old.externalRefs?.length) ||
         previous.value.visibility !== 'public' || installedMatch.pageId !== old.id) review()
     const intake = verifiedIntake ?? gameIntakeKey(owner,installedMatch.localKey)
-    const oldFilter = {_id:old.id,kind:'GAME',workIntakeKey:intake,provisionalOwner:null,
-        mergedInto:null,identityRevision:old.revision,workState:'details-under-review'}
+    const oldFilter = {_id:old.id,kind:'GAME',provisionalOwner:null,mergedInto:null,
+        identityRevision:vn && old.revision===0 ? {$in:[0,null]} : old.revision,
+        ...(!vn && {workIntakeKey:intake,workState:'details-under-review'})}
     const page = await Entity.findOne(oldFilter).select(selectPrivate).session(session).lean()
     const prior = await Item.findOne({_id:trackingId,user:owner,catalogEntityId:old.id,mediaIdentityId:old.id,
-        'companion.gameIntake':intake}).select(selected+' +privateExactResume').session(session).lean()
+        ...(!vn && {'companion.gameIntake':intake})}).select(selected+' +privateExactResume').session(session).lean()
     if (!page || !prior || page.overrides?.description ||
         page.overrides?.title && !await defaultTitle(owner,page,trackingId,session) ||
         page.snapshot || page.publication ||
         await Item.exists(shared(old.id,trackingId)).session(session) ||
-        await Source.exists({entityId:old.id}).session(session) ||
-        await Reference.exists({$or:[{mediaId:old.id},{key:ref.key,mediaId:{$ne:target._id}}]}).session(session) ||
-        await GameSourceClaim.exists({owner,trackingId,key:{$ne:ref.key}}).session(session) ||
+        !vn && (await Source.exists({entityId:old.id}).session(session) ||
+            await Reference.exists({$or:[{mediaId:old.id},{key:ref.key,mediaId:{$ne:target._id}}]}).session(session) ||
+            await GameSourceClaim.exists({owner,trackingId,key:{$ne:ref.key}}).session(session)) ||
         await hasPageActivity(page._id,session)) review()
 
     const rows = await tracking.byMedia(canonicalPage.mediaId)
@@ -386,8 +425,9 @@ async function reconcile(context,row,previous,tracking,{gameIntakeKey,selected,e
     await fenceSharedWork(target._id,session)
     // Preserve prior public names, including a base game listed under a sequel.
     // The original page redirects to the established provider owner.
+    if (vn) await combineSources(context,old,page,target,source,canonicalPage,trackingId)
     const names = gamePageDetails(target,[source],{extraAliases:[page.title,...(page.aliases ?? [])]})
-    if (names.aliases.length > (target.aliases?.length ?? 0)) {
+    if (!vn && names.aliases.length > (target.aliases?.length ?? 0)) {
         const fields = {aliases:names.aliases,titleKeys:names.titleKeys}
         await Entity.updateOne({_id:target._id},{$set:fields,$inc:{identityRevision:1}},{session,runValidators:true})
         Object.assign(target,fields,{identityRevision:(target.identityRevision ?? 0)+1})

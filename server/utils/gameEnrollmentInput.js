@@ -45,13 +45,16 @@ function enrollmentRow(value) {
     }
     let canonical
     if (canonicalPage !== undefined) {
-        const target = shape(canonicalPage,['mediaId','trackingId','trackingRevision','combineParts'],'canonical game page')
+        const target = shape(canonicalPage,['mediaId','trackingId','trackingRevision','combineParts','combineVndb'],'canonical game page')
         if (completeGamePage !== true || media.externalRefs?.[0]?.provider !== 'F95' || !installedMatch ||
             (target.trackingId === undefined) !== (target.trackingRevision === undefined) ||
             target.trackingId && !target.trackingRevision) invalid('canonical game page')
         if (target.combineParts !== undefined && (target.combineParts !== true || !target.trackingId)) invalid('game parts')
+        if (target.combineVndb !== undefined && (!target.combineParts ||
+            typeof target.combineVndb !== 'string' || !/^v[1-9]\d{0,15}$/.test(target.combineVndb))) invalid('VNDB page')
         canonical = {mediaId:id(target.mediaId,'canonical page'),
             ...(target.combineParts && {combineParts:true}),
+            ...(target.combineVndb && {combineVndb:target.combineVndb}),
             ...(target.trackingId && {trackingId:id(target.trackingId,'canonical tracking'),
                 trackingRevision:revision(target.trackingRevision)})}
     }

@@ -657,6 +657,52 @@ test('a confirmed Ren’Py package can restore a possessive character name only 
 })
 
 
+test('only an explicit compatible VNDB pair can combine two verified entries',async()=>{
+    await withSite(async({account,send,restart})=>{
+        await restart(undefined,false,'http://127.0.0.1:1')
+        const a=await account('combine-verified')
+        const write=(row,status=200,key=randomUUID())=>send(api+'/imports',a.desktop,body(row),status,key)
+        const page=async(provider,id,title,status)=>{
+            const identity=sourceIdentity(provider,id)
+            const work=await Entity.create({kind:'GAME',title,workState:'identified'})
+            await Source.create({...identity,entityId:work._id,lastSuccessAt:new Date(),
+                metadata:{title,developer:'Ocean Works',...(provider==='F95' && {threadId:id,threadUrl:identity.url})}})
+            return result(await write({baseRevision:0,media:{kind:'GAME',id:String(work._id)},
+                patch:{visibility:'public',status,...(status==='playing' && {progress:12})}}))
+        }
+        const canonical=await page('F95','95812','The Last Harbor','playing')
+        const local=await page('VNDB','v50815','TLH (The Last Harbor)','planning')
+        const request=attach(local,'95812',credit(local,'a','The Last Harbor'))
+        const choice=request.media.canonicalPage={mediaId:canonical.mediaId,trackingId:canonical.trackingId,
+            trackingRevision:canonical.trackingRevision,combineParts:true}
+        await write(request,409)
+        choice.combineVndb='v50816'
+        await write(request,409)
+        choice.combineVndb='v50815'
+        const filter={source:'VNDB',externalId:'v50815'}
+        await Source.updateOne(filter,{$set:{'metadata.developer':'Other'}})
+        await write(request,409)
+        assert.equal(await Item.countDocuments({user:a.owner}),2)
+        await Source.updateOne(filter,{$set:{'metadata.developer':'Ocean Works Productions','metadata.title':'The Last Harbor 2'}})
+        await write(request,409)
+        await Source.updateOne(filter,{$set:{'metadata.title':'TLH (The Last Harbor)'}})
+        choice.trackingRevision++
+        await write(request,409)
+        choice.trackingRevision--
+        const key=randomUUID()
+        const response=await write(request,200,key)
+        assert.deepEqual(await write(request,200,key),response)
+        const saved=result(response)
+        assert.equal(saved.trackingId,canonical.trackingId)
+        assert.equal(saved.tracking.status,'playing')
+        assert.equal(saved.tracking.progress,12)
+        assert.deepEqual(saved.providerRefs.map(ref=>ref.provider).sort(),['F95','VNDB'])
+        assert.equal(String((await Entity.findById(local.mediaId)).mergedInto),canonical.mediaId)
+        assert.equal(await Source.countDocuments({entityId:canonical.mediaId}),2)
+        assert.equal(await Item.countDocuments({user:a.owner}),1)
+    })
+})
+
 test('a reviewed F95 ID reuses its verified page and retires only a compatible intake',async()=>{
     await withSite(async({account,send,restart})=>{
         await restart(undefined,false,'http://127.0.0.1:1')
