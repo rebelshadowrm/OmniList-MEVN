@@ -43,7 +43,7 @@ function guard(value,depth=0) {
         }
     }
 }
-const personalKeys = ['progressVolumes','status','rating','progress','progressTotal','progressUnit','completedChapter','resumeChapter',
+const personalKeys = ['gamePart','progressVolumes','status','rating','progress','progressTotal','progressUnit','completedChapter','resumeChapter',
     'lastPlayedVersion','lastSavedVersion','following','monitoring','readingSources','visibility','notes','personalTags','installedVersion']
 // The catalog can accumulate more aliases than a single 30-alias client
 // mutation. Keep every stored synonym and use the same validation per alias.
@@ -54,7 +54,7 @@ function storedIdentity({aliases,...fields}) {
 }
 function validatePersonal(personal,required = false) {
     shape(personal,personalKeys,'personal fields')
-    if (required && personalKeys.some(key=>key!=='lastSavedVersion' && key!=='progressVolumes' && !Object.hasOwn(personal,key))) invalid('missing personal field')
+    if (required && personalKeys.some(key=>key!=='gamePart' && key!=='lastSavedVersion' && key!=='progressVolumes' && !Object.hasOwn(personal,key))) invalid('missing personal field')
     const {installedVersion,lastPlayedVersion,lastSavedVersion,personalTags,visibility,status,...other} = personal
     if (status !== 'caught-up' && status !== undefined) tracking({status})
     tracking(other)

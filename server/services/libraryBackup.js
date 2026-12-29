@@ -209,7 +209,7 @@ function copyPrivate(owner,file,keys){
 
 function toItem(owner,work,item) {
     const p = item.personal
-    const companion = {...pick(p,['following','monitoring','readingSources','completedChapter','resumeChapter']),
+    const companion = {...pick(p,['gamePart','following','monitoring','readingSources','completedChapter','resumeChapter']),
         ...(item.gameLinks && {gameLinks:item.gameLinks}),
         ...(item.resumeSourceKey && {resumeSourceKey:item.resumeSourceKey})}
     const row = {...listShape(work),_id:new ObjectId(),user:owner,title:item.title,mediaIdentityId:work.id,

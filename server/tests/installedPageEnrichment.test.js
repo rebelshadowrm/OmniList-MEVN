@@ -698,5 +698,23 @@ test('a reviewed F95 ID reuses its verified page and retires only a compatible i
         protectedRequest.media.canonicalPage={...request.media.canonicalPage,trackingRevision:result(accepted).trackingRevision}
         assert.equal((await write(protectedRequest,409)).code,'personal_reconciliation_required')
         assert.equal((await read(edited)).rating,8)
+        protectedRequest.media.canonicalPage.combineParts=true
+        const combined=result(await write(protectedRequest))
+        assert.equal(combined.tracking.rating,8)
+        assert.equal(combined.tracking.progress,38)
+        assert.equal(combined.tracking.notes,'Keep this note')
+        const next=create('c','Orchard Story Week Three')
+        next.patch={visibility:'public',status:'playing',gamePart:'Week 3',rating:6,progress:62,lastPlayedVersion:{value:'v1.3'}}
+        const nextItem=result(await write(next))
+        assert.equal(nextItem.tracking.gamePart,'Week 3')
+        const selected=attach(nextItem,identity.externalId,credit(nextItem,'c',work.title))
+        selected.media.canonicalPage={...protectedRequest.media.canonicalPage,trackingRevision:combined.trackingRevision}
+        const final=result(await write(selected))
+        assert.equal(final.tracking.gamePart,'Week 3')
+        assert.equal(final.tracking.rating,7)
+        assert.equal(final.tracking.progress,62)
+        assert.equal(final.tracking.lastPlayedVersion.value,'v1.3')
+        assert.ok((await Entity.findById(work._id)).aliases.some(a=>a.title==='Orchard Story Week Three'))
+        assert.equal(await Item.countDocuments({user:a.owner}),1)
     })
 })

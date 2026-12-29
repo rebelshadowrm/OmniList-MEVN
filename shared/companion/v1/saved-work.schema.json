@@ -268,6 +268,7 @@
             }
           ]
         },
+        "gamePart": {"type":["string","null"],"minLength":1,"maxLength":100},
         "lastPlayedVersion": {
           "anyOf": [
             {
@@ -553,7 +554,7 @@
           "type":"object","additionalProperties":false,
           "properties":{"revision":{"const":1},"profileEntries":{"type":"boolean"},"catalogMatches":{"type":"boolean"},
             "combineCopies":{"type":"boolean"},"lookupBeforeCreate":{"type":"boolean"},
-            "addF95Source":{"type":"boolean"},"enrichInPlace":{"type":"boolean"},"undoEnrichment":{"type":"boolean"},"reconcileF95":{"type":"boolean"},
+            "addF95Source":{"type":"boolean"},"enrichInPlace":{"type":"boolean"},"undoEnrichment":{"type":"boolean"},"combineParts":{"type":"boolean"},"reconcileF95":{"type":"boolean"},
             "reviewVndb":{"type":"boolean"},"reviewVndbId":{"type":"boolean"},"reviewF95":{"type":"boolean"}},
           "required":["revision"]
         },
@@ -1042,9 +1043,9 @@
       "type":"object","additionalProperties":false,"required":["mediaId"],
       "properties":{
         "mediaId":{"$ref":"#/$defs/id"},"trackingId":{"$ref":"#/$defs/id"},
-        "trackingRevision":{"type":"integer","minimum":1}
+        "trackingRevision":{"type":"integer","minimum":1},"combineParts":{"const":true}
       },
-      "dependentRequired":{"trackingId":["trackingRevision"],"trackingRevision":["trackingId"]}
+      "dependentRequired":{"combineParts":["trackingId"],"trackingId":["trackingRevision"],"trackingRevision":["trackingId"]}
     },
     "pageReceiptKey": {"type":"string","pattern":"^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$"},
     "installedPageHistory": {

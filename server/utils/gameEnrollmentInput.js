@@ -45,11 +45,13 @@ function enrollmentRow(value) {
     }
     let canonical
     if (canonicalPage !== undefined) {
-        const target = shape(canonicalPage,['mediaId','trackingId','trackingRevision'],'canonical game page')
+        const target = shape(canonicalPage,['mediaId','trackingId','trackingRevision','combineParts'],'canonical game page')
         if (completeGamePage !== true || media.externalRefs?.[0]?.provider !== 'F95' || !installedMatch ||
             (target.trackingId === undefined) !== (target.trackingRevision === undefined) ||
             target.trackingId && !target.trackingRevision) invalid('canonical game page')
+        if (target.combineParts !== undefined && (target.combineParts !== true || !target.trackingId)) invalid('game parts')
         canonical = {mediaId:id(target.mediaId,'canonical page'),
+            ...(target.combineParts && {combineParts:true}),
             ...(target.trackingId && {trackingId:id(target.trackingId,'canonical tracking'),
                 trackingRevision:revision(target.trackingRevision)})}
     }
@@ -86,7 +88,7 @@ function enrollmentRow(value) {
     if (allowPublicPlaceholder !== undefined && typeof allowPublicPlaceholder !== 'boolean') invalid('public placeholder permission')
     if (allowPublicPlaceholder && (!media.kind || !media.title)) invalid('placeholder kind and title')
     const allowed = ['status','rating','progress','progressTotal','progressUnit','notes','following',
-        'installedVersion','lastPlayedVersion','lastSavedVersion','visibility']
+        'gamePart','installedVersion','lastPlayedVersion','lastSavedVersion','visibility']
     const {status, installedVersion, visibility, ...payload} = shape(row.patch, allowed, 'game tracking patch')
     const patch = tracking({...payload, ...(status !== undefined && status !== 'caught-up' && {status})})
     if (status === 'caught-up') patch.status = 'caught-up'

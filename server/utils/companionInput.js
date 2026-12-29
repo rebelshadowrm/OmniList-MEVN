@@ -182,6 +182,11 @@ function tracking(value) {
         progressUnit: v => choice(v, ['episodes', 'chapters', 'books', 'movie', 'percent'], 'progressUnit'),
         completedChapter: v => optional(v, chapter),
         resumeChapter: v => optional(v, chapter),
+        gamePart: v => optional(v, part => {
+            const label = trackingText(string(part, 100, 'game part'), 100, 'game part')
+            if (/[\\/]|(?:https?|file|ftp):/i.test(label)) invalid('game part')
+            return label
+        }),
         lastPlayedVersion: gameVersion,
         lastSavedVersion: v => {
             const value = gameVersion(v)

@@ -9,7 +9,7 @@ const {Receipt, GameHistory, GameSourceClaim, Reference} = require('../models/co
 const {sourceIdentity} = require('../utils/gameInput')
 const {ApiError} = require('../utils/companionInput')
 const {snapshotPatch,cachedVndb,readGameEvidence} = require('./gameCatalog')
-const {gamePagePatch,verifiedGameSource,syntheticGameTitle} = require('./gamePageDetails')
+const {gamePageDetails,gamePagePatch,verifiedGameSource,syntheticGameTitle} = require('./gamePageDetails')
 const {canSupplement} = require('./installedGameMatches')
 
 const fields = ['title','developer','aliases','titleKeys','classifications','workState','overrides','vndbLookup']
@@ -300,6 +300,50 @@ async function enrich(context,row,previous,preview,intake,fromPlanning=false) {
     return {entity,resolution:'identified',recovery}
 }
 
+// A user can play several parts of one game before its source is known.
+// Compare explicit story positions, never release numbers or install times.
+function partOrder(label) {
+    const parts = [...(label ?? '').matchAll(/\b(week|chapter|season|episode|part|book|volume)\s+(\d+(?:\.\d+)?)/ig)]
+    return parts.map(([,unit,n])=>[unit.toLowerCase(),Number(n)])
+}
+function laterPart(a,b) {
+    const left = partOrder(a.companion?.gamePart), right = partOrder(b.companion?.gamePart)
+    for (let i=0;i<Math.min(left.length,right.length);i++) {
+        if (left[i][0] !== right[i][0]) break
+        if (left[i][1] !== right[i][1]) return left[i][1] > right[i][1]
+    }
+    return (a.updatedAt ?? a.createdAt) > (b.updatedAt ?? b.createdAt)
+}
+function combineProgress(keep,prior) {
+    const played = row => row.companion?.gamePart || row.playedVersion?.value ||
+        row.progress > 0 || row.status && row.status !== 'planning'
+    const [latest,other] = played(prior) && (!played(keep) || laterPart(prior,keep)) ? [prior,keep] : [keep,prior]
+    const progress = latest.progress >= 0 ? latest : other
+    const count = row => row.rating >= 0 ? row.companion?.ratingCount || 1 : 0
+    const ratingCount = count(keep) + count(prior)
+    const notes = [...new Set([keep.notes,prior.notes].filter(Boolean))].join('\n\n')
+    const tags = [...new Set([...(keep.personalTags ?? []),...(prior.personalTags ?? [])])]
+    if (notes.length>10000 || tags.length>200 || prior.privateExactResume ||
+        prior.companion?.readingSources?.length || prior.progressVolumes != null) {
+        throw new ApiError(409,'personal_reconciliation_required','Review personal fields before combining these parts.')
+    }
+    const patch = {
+        status:latest.status === 'planning' && other.status !== 'planning' ? other.status : latest.status,
+        gamePart: latest.companion?.gamePart || other.companion?.gamePart,
+        following:Boolean(keep.companion?.following || prior.companion?.following),
+        monitoring:keep.companion?.monitoring ?? prior.companion?.monitoring,
+        notes, personalTags:tags,
+    }
+    if (progress.progress >= 0) Object.assign(patch,{progress:progress.progress,progressUnit:progress.progressUnit,
+        progressTotal:progress.progressTotal ?? progress.totalEpisodes ?? -1})
+    for (const [field,name] of [['playedVersion','lastPlayedVersion'],['savedVersion','lastSavedVersion'],['installedVersion','installedVersion']]) {
+        const v = latest[field]?.value ? latest[field] : other[field]
+        if (v?.value) patch[name] = v
+    }
+    if (ratingCount) patch.rating = ((keep.rating ?? 0)*count(keep)+(prior.rating ?? 0)*count(prior))/ratingCount
+    return {patch,ratingCount}
+}
+
 async function reconcile(context,row,previous,tracking,{gameIntakeKey,selected,editTracking,redirectCollections,verifiedIntake}) {
     const {owner,session} = context
     const {trackingId,installedMatch,canonicalPage} = row
@@ -340,6 +384,14 @@ async function reconcile(context,row,previous,tracking,{gameIntakeKey,selected,e
         destination && (destination.sequence !== canonicalPage.trackingRevision || destination.value.visibility !== "public")) review()
     await fenceSharedWork(page._id,session)
     await fenceSharedWork(target._id,session)
+    // Preserve prior public names, including a base game listed under a sequel.
+    // The original page redirects to the established provider owner.
+    const names = gamePageDetails(target,[source],{extraAliases:[page.title,...(page.aliases ?? [])]})
+    if (names.aliases.length > (target.aliases?.length ?? 0)) {
+        const fields = {aliases:names.aliases,titleKeys:names.titleKeys}
+        await Entity.updateOne({_id:target._id},{$set:fields,$inc:{identityRevision:1}},{session,runValidators:true})
+        Object.assign(target,fields,{identityRevision:(target.identityRevision ?? 0)+1})
+    }
     const media = await serialize(target,session)
     let retained = trackingId
     if (destination) {
@@ -347,7 +399,7 @@ async function reconcile(context,row,previous,tracking,{gameIntakeKey,selected,e
         const keep = await Item.findOne({_id:retained,user:owner,catalogEntityId:target._id,mediaIdentityId:target._id})
             .select(selected).session(session).lean()
         const promote = prior.status === 'playing' && keep?.status === 'planning' && !keep.companion?.statusChosen
-        if (!keep || !untouched(prior,promote ? {...keep,status:'playing'} : keep)) {
+        if (!keep || !canonicalPage.combineParts && !untouched(prior,promote ? {...keep,status:'playing'} : keep)) {
             throw new ApiError(409,'personal_reconciliation_required',
                 'Both entries have personal data. Review the two list entries before combining them.')
         }
@@ -360,7 +412,12 @@ async function reconcile(context,row,previous,tracking,{gameIntakeKey,selected,e
             throw new ApiError(409,'personal_reconciliation_required','Both entries contain the same play-history key. Review their history before combining.')
         }
         await GameSourceClaim.deleteMany({owner,trackingId,key:ref.key},{session})
-        if (promote) await editTracking(context,{baseRevision:destination.sequence,patch:{status:'playing'}},
+        if (canonicalPage.combineParts) {
+            const {patch,ratingCount} = combineProgress(keep,prior)
+            await editTracking(context,{baseRevision:destination.sequence,patch},destination,media,{publicTracking:true})
+            if (ratingCount>1) await Item.updateOne({_id:keep._id,user:owner},
+                {$set:{'companion.ratingCount':ratingCount}},{session})
+        } else if (promote) await editTracking(context,{baseRevision:destination.sequence,patch:{status:'playing'}},
             destination,media,{publicTracking:true})
         context.retiredGames ??= []
         context.retiredGames.push({item:prior,retainedTrackingId:keep._id,retainedMediaId:target._id,

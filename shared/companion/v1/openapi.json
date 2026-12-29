@@ -2078,6 +2078,7 @@
               }
             ]
           },
+          "gamePart": {"type":["string","null"],"minLength":1,"maxLength":100},
           "lastPlayedVersion": {
             "anyOf": [
               {
@@ -2182,6 +2183,7 @@
               }
             ]
           },
+          "gamePart": {"type":["string","null"],"minLength":1,"maxLength":100},
           "lastPlayedVersion": {
             "anyOf": [
               {

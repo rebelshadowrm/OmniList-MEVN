@@ -80,6 +80,7 @@ function trackingValue(item, media) {
         progressTotal: (item.progressTotal ?? item.totalEpisodes) >= 0 ? (item.progressTotal ?? item.totalEpisodes) : null,
         progressUnit: item.progressUnit ?? (defaults[item.mediaType]?.[1] ?? 'episodes'),
         completedChapter: personal.completedChapter ?? null, resumeChapter: personal.resumeChapter ?? null,
+        ...(personal.gamePart && {gamePart:personal.gamePart}),
         lastPlayedVersion: versionValue(item.playedVersion),
         ...(item.savedVersion?.value && {lastSavedVersion: versionValue(item.savedVersion)}),
         following: personal.following ?? false,
@@ -117,7 +118,7 @@ function savedBinding(value, trackingId, trackingRevision) {
         providerRefs:media.externalRefs,
         tracking:{status:status === 'paused' ? 'on-hold' : status,visibility,rating,progress,progressTotal,progressUnit,
             completedChapter,resumeChapter,following,notes,
-            ...(gameKinds.includes(media.kind) && {installedVersion,lastPlayedVersion,...(lastSavedVersion && {lastSavedVersion})})}}
+            ...(gameKinds.includes(media.kind) && {installedVersion,lastPlayedVersion,...(value.gamePart && {gamePart:value.gamePart}),...(lastSavedVersion && {lastSavedVersion})})}}
 }
 
 function saveWebsiteTracking(owner, save) {
@@ -302,7 +303,7 @@ async function editTracking(context, entry, current, media, {publicTracking = Bo
         item.mediaIdentityId = media.id
         if (media.provisional) item.companionPrivate = true
     }
-    const {installedVersion, lastPlayedVersion, lastSavedVersion, visibility, following, monitoring, readingSources, completedChapter, resumeChapter, notes, ...shared} = entry.patch
+    const {gamePart, installedVersion, lastPlayedVersion, lastSavedVersion, visibility, following, monitoring, readingSources, completedChapter, resumeChapter, notes, ...shared} = entry.patch
     // Legacy Desktop represents both in-progress and caught-up as playing.
     if (!publicTracking && item.status === 'caught-up' && shared.status === 'playing') delete shared.status
     for (const [field, value] of Object.entries(shared)) item[field] = value ?? -1
@@ -316,7 +317,9 @@ async function editTracking(context, entry, current, media, {publicTracking = Bo
                 ...(item[field]?.value === version.value && {sourceRecordId: item[field].sourceRecordId})} : undefined
         }
     }
-    const personal = {following, monitoring, readingSources, completedChapter, resumeChapter}
+    if (gamePart !== undefined && !gameKinds.includes(item.mediaType)) invalid('game part for this media kind')
+    const personal = {gamePart, following, monitoring, readingSources, completedChapter, resumeChapter}
+    if (shared.rating !== undefined && item.companion?.ratingCount) personal.ratingCount = 1
     if (current && shared.status === 'planning' && current.value.status !== 'planning' &&
         gameKinds.includes(item.mediaType)) personal.statusChosen = true
     // Retain the publisher's proof only on their own tracking record. The

@@ -45,6 +45,7 @@ const sameTracking = [
     eq('$old.progressUnit',or('$progressUnit',unit)),
     same('$old.completedChapter','$companion.completedChapter'),
     same('$old.resumeChapter','$companion.resumeChapter'),
+    same('$old.gamePart','$companion.gamePart'),
     sameVersion('playedVersion','lastPlayedVersion'),
     sameVersion('savedVersion','lastSavedVersion'),
     sameVersion('installedVersion','installedVersion'),
