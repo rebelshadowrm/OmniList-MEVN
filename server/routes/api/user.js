@@ -110,6 +110,10 @@ router.put('/:id', authenticateToken, async (req, res) => {
 
                     user.userName = nextUserName
                 }
+                if (req.body?.showAdultGames !== undefined) {
+                    if (typeof req.body.showAdultGames !== 'boolean') return res.sendStatus(400)
+                    user.showAdultGames = req.body.showAdultGames
+                }
                 if (req.body?.profilePrivate!==undefined) {
                     if (typeof req.body.profilePrivate!=='boolean') return res.sendStatus(400)
                     user.profilePrivate=req.body.profilePrivate

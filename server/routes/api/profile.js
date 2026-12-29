@@ -1,6 +1,9 @@
 const express = require('express')
 const User = require('../../models/user/user')
-const places = require('../../services/readingPlaces')
+const {listProgress, publicListProgress} = require('../../utils/readingPosition')
+const {Page} = require('../../models/pageArchive')
+const {own} = require('../../services/pageArtwork')
+const {pageCover} = require('../../services/gameCatalog')
 const Item = require('../../models/mediaListItem')
 const Source = require('../../models/entitySource')
 const Entity = require('../../models/catalogEntity')
@@ -13,6 +16,7 @@ const imageHosts = new Set(['s4.anilist.co', 's3.anilist.co', 'image.tmdb.org', 
 const publicFields = 'title mediaType source externalId mediaId sourceId animeId entityRef catalogEntityId status rating progress progressTotal totalEpisodes progressUnit image genres companionPrivate'
 
 function publicImage(value, catalogOnly = true) {
+    if (catalogOnly && own.test(value)) return value
     try {
         const url = new URL(value)
         if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password &&
@@ -57,7 +61,8 @@ router.get('/:username', async (req, res) => {
     const isOwner = req.user?.user?._id === String(profile._id)
     if (!isOwner && profile.profilePrivate) return res.status(404).json({message:'Profile unavailable'})
     const rows = await Item.find({user:profile._id, ...(!isOwner && {companionPrivate:{$ne:true}})})
-        .select(publicFields + (isOwner ? ' +companion +mediaIdentityId' : ' companion.completedChapter')).lean()
+        .select(publicFields + ' companion.completedChapter companion.progressOrigin' +
+            (isOwner ? ' +mediaIdentityId companion.resumeChapter' : '')).lean()
     // Older companion imports can have a shared identity but no website catalogEntityId.
     // Only use a shared work of the right kind as a fallback for non-AniList titles.
     const fallbackIds = isOwner ? rows.filter(row => !row.catalogEntityId && row.mediaIdentityId &&
@@ -67,7 +72,8 @@ router.get('/:username', async (req, res) => {
         mergedInto:null, kind:{$in:['ANIME','MANGA']}}).select('kind').lean() : []
     const sharedKinds = new Map(fallbackWorks.map(work => [String(work._id), work.kind]))
     const games = rows.filter(row => ['GAME','VN','AVN'].includes(row.mediaType))
-    const publicGames = await visibleGameRecords(games, isOwner || (signedIn && req.query.includeAdult === 'true'))
+    const includeAdult = signedIn && req.query.includeAdult === 'true'
+    const publicGames = await visibleGameRecords(games, isOwner || includeAdult)
     const allowedGames = new Set(publicGames)
     const privateIds = isOwner ? games.filter(row => row.companionPrivate && !row.catalogEntityId && row.mediaIdentityId)
         .map(row => row.mediaIdentityId) : []
@@ -78,11 +84,11 @@ router.get('/:username', async (req, res) => {
         .map(row => [String(row.catalogEntityId),row.catalogEntityId])).values()]
     const [editions, sources] = gameIds.length ? await Promise.all([
         Entity.aggregate([{$match:{_id:{$in:gameIds},provisionalOwner:null,mergedInto:null}},
-            {$project:{kind:1,classifications:1,workState:1,title:1,identityRevision:1,workIntakeKey:1,
+            {$project:{kind:1,adult:1,packageCover:1,classifications:1,workState:1,title:1,identityRevision:1,workIntakeKey:1,
                 'overrides.title':1,'overrides.description':gameDescriptionProjection(reviewedDescriptionExpression('$$ROOT'))}}]),
         Source.aggregate([{$match:{entityId:{$in:gameIds}}},
             {$project:{entityId:1,source:1,externalId:1,url:1,lastSuccessAt:1,'metadata.title':1,
-                'metadata.genres':1,'metadata.tags':1,'metadata.threadId':1,'metadata.threadUrl':1,
+                'metadata.image':1,'metadata.historical':1,'metadata.genres':1,'metadata.tags':1,'metadata.threadId':1,'metadata.threadUrl':1,
                 'metadata.description':gameDescriptionProjection('$metadata.description')}}]),
     ]) : [[], []]
     const sourcesByGame = new Map()
@@ -102,9 +108,20 @@ router.get('/:username', async (req, res) => {
     const byId = new Map(editions.map(edition => {
         const id = String(edition._id)
         const {title,workState,classifications} = gamePageDetails(edition,sourcesByGame.get(id))
-        return [id,{kind:edition.kind,title,workState,classifications}]
+        const image = includeAdult || edition.adult === 'non-adult'
+            ? pageCover(edition,sourcesByGame.get(id) ?? [])?.path : undefined
+        return [id,{kind:edition.kind,title,workState,classifications,image}]
     }))
-    const reading = isOwner ? await places.overview(profile._id,rows) : new Map()
+    // Resolve covers in one narrow query, without loading saved locations or full pages.
+    const pageIds = rows.filter(row => !['GAME','VN','AVN'].includes(row.mediaType))
+        .map(row => row.catalogEntityId ?? (sharedKinds.has(String(row.mediaIdentityId)) && row.mediaIdentityId)).filter(Boolean)
+    const pages = pageIds.length ? await Page.find({mediaId:{$in:pageIds}})
+        .select('mediaId detail.coverImage.large detail.coverImage.medium').lean() : []
+    const covers = new Map()
+    for (const page of pages) {
+        const image = publicImage(page.detail?.coverImage?.large) || publicImage(page.detail?.coverImage?.medium)
+        if (image) covers.set(String(page.mediaId), image)
+    }
     const gameRows = new Set(games)
     const entries = rows.flatMap(row => {
         const game = byId.get(String(row.catalogEntityId))
@@ -114,9 +131,7 @@ router.get('/:username', async (req, res) => {
         const id = String(game ? row.catalogEntityId : row.entityRef?.externalId ?? row.externalId ?? row.sourceId ?? row.mediaId ?? row.animeId ?? '')
         const externalId = /^[a-z\d_.-]{1,180}$/i.test(id) ? id : undefined
         const privateEntry = row.companionPrivate === true
-        const completed = row.companion?.completedChapter
-        const progress = mediaType==='MANGA' && !(row.progress>=0) && /^\d+(?:\.\d+)?$/.test(completed)
-            ? Number(completed) : row.progress
+        const progress = isOwner ? listProgress(row) : publicListProgress(row)
         // Navigation and permission to edit a tracking record are independent.
         // An ID from MAL or Kitsu is not interchangeable with an AniList ID.
         const provider = row.entityRef?.provider ?? row.source
@@ -133,13 +148,12 @@ router.get('/:username', async (req, res) => {
             }}),
             ...((!privateEntry || (isOwner && game)) && {externalId}),
             ...((isOwner || !privateEntry) && aniListId && {aniListId:id}),
-            ...(isOwner && reading.has(String(row._id)) && {reading:reading.get(String(row._id))}),
             ...((!privateEntry || isOwner) && !game && workId && {workId:String(workId)}),
             progress, progressTotal:row.progressTotal ?? row.totalEpisodes, progressUnit:row.progressUnit,
-            image:publicImage(row.image), genres:[...new Set([...facets(row.genres ?? []), ...(gameTags.get(id) ?? [])])].slice(0,80),
+            image:game ? game.image : covers.get(String(workId)) || publicImage(row.image), genres:[...new Set([...facets(row.genres ?? []), ...(gameTags.get(id) ?? [])])].slice(0,80),
             ...(game && {classifications:[...new Set([game.kind,...(game.classifications ?? [])])].filter(kind => ['VN','AVN'].includes(kind))}),
             ...(!privateEntry && row.entityRef?.provider === 'OMNILIST' && !game && {firstPartyReading:true}),
-            ...(isOwner && {editable:!privateEntry && Boolean(externalId) &&
+            ...(isOwner && {editable:(aniListType && Boolean(workId)) || !privateEntry && Boolean(externalId) &&
                 (aniListType ? aniListId : Boolean(game) || provider !== 'OMNILIST')}),
         }]
     })

@@ -92,7 +92,9 @@ async function saveWebsiteWork({owner, row, filter, ref, additionalRefs = [], ev
             })
             // No remote requests in the tracking transaction. Reuse the page
             // just viewed or let the bounded repair queue fetch its exact ID.
-            await pages.onSave(ref,result.binding.mediaId,snapshot).catch(()=>{})
+            // The repair job is already durable. Artwork downloads must not
+            // delay the account receipt or cause a committed add to time out.
+            void pages.onSave(ref,result.binding.mediaId,snapshot).catch(()=>{})
             return result
         } catch (error) {
             if (error.code !== 'concurrent_change' || attempt >= 2) throw error
@@ -114,13 +116,23 @@ async function loadSnapshot(media,work,ref,{full=false,refresh=false}={}) {
     if (!ref || !refresh && (!full || saved.archive)) return saved
     const page = archived.find(row=>row._id===ref.key)
     if (!refresh && page?.nextAttempt>Date.now()) return saved
+    const repair = pages.repair(ref,work.id,{refresh,base:saved}).then(
+        updated => savedProjection(media,work,ref,[updated]),
+        async () => {
+            if (!page?.savedAt) await pages.queue(ref,work.id).catch(()=>{})
+            if (refresh) throw new ApiError(503,'refresh_unavailable','Refresh unavailable. The last saved page is still available.')
+            return saved
+        })
+    if (refresh) return repair
+    // Reuse a warm in-flight archive, but never hold a saved page open for
+    // a cold provider or an entire batch of artwork. Repair continues safely.
+    let timer
     try {
-        const updated = await pages.repair(ref,work.id,{refresh,base:saved})
-        return savedProjection(media,work,ref,[updated])
-    } catch {
-        if (!page?.savedAt) await pages.queue(ref,work.id).catch(()=>{})
-        if (refresh) throw new ApiError(503,'refresh_unavailable','Refresh unavailable. The last saved page is still available.')
-        return saved
+        return await Promise.race([repair, new Promise(resolve => {
+            timer = setTimeout(resolve, 750, saved)
+        })])
+    } finally {
+        clearTimeout(timer)
     }
 }
 

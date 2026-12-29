@@ -25,6 +25,12 @@ const pageNumber = value => Math.min(1000, Math.max(1, Number.parseInt(value, 10
 
 router.get('/sources/vndb/search', wrap(async (req, res) => {
     const search = text(req.query.search ?? '', 200, 'search')
+    if (req.query.browse === 'true') {
+        const includeAdult = req.query.includeAdult === 'true'
+        const data = await catalog.browseVndb(search,pageNumber(req.query.page),includeAdult)
+        const saved = await catalog.Source.distinct('externalId',{source:'VNDB',externalId:{$in:data.results.map(row=>row.externalId)}})
+        return res.json({more:data.more,results:data.results.filter(row=>!saved.includes(row.externalId))})
+    }
     if (!search) return res.json({results: [], more: false})
     res.json(await catalog.searchVndb(search, pageNumber(req.query.page)))
 }))
@@ -32,8 +38,13 @@ router.get('/games/search', wrap(async (req, res) => {
     const search = text(req.query.search ?? '', 200, 'search')
     const classification = req.query.classification
     if (classification && !['VN', 'AVN'].includes(classification)) throw new GameError('Invalid classification')
-    const query = {mergedInto: {$exists: false}, kind: {$in: ['GAME', 'VN', 'AVN', null]}, provisionalOwner: null}
-    if (classification) query.classifications = classification
+    const query = {mergedInto: null, kind: {$in: ['GAME', 'VN', 'AVN', null]}, provisionalOwner: null}
+    if (classification) {
+        // A VN can be stored as a legacy kind or as a game classification.
+        // Adult is a visibility filter, never a separate catalog.
+        const types = classification === 'VN' ? ['VN','AVN'] : ['AVN']
+        query.$and = [{$or:[{kind:{$in:types}}, {classifications:{$in:types}}]}]
+    }
     if (req.query.includeAdult !== 'true') query.adult = 'non-adult'
     if (search) {
         const literal = value => ({$regex:value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),$options:'i'})
@@ -54,26 +65,47 @@ router.get('/games/search', wrap(async (req, res) => {
                 {previousTitles:contains},{'metadata.aliases':contains},{'metadata.aliases.title':contains}]}},
             {$match:{$expr:gameEvidenceProjection().title}},{$group:{_id:'$entityId'}},
         ])
-        query.$or = [{title:contains},{'overrides.title':contains},{'aliases.title':contains},
+        query.$or = [{title:contains},{developer:contains},{'overrides.title':contains},{'aliases.title':contains},
             {titleKeys:literal(search.normalize('NFKC').replace(/\s+/g,' '))},
             ...(legacy.length ? [{_id:{$in:legacy.map(row=>row._id)}}] : [])]
     }
     const page = pageNumber(req.query.page)
-    const games = await catalog.Entity.find(query).select('+packageCover +workIntakeKey').sort({updatedAt: -1, _id: 1}).skip((page - 1) * 20).limit(21).lean()
+    const sort = req.query.sort === 'title' ? {title:1,_id:1} : {updatedAt:-1,_id:1}
+    const games = await catalog.Entity.find(query).select('+packageCover +workIntakeKey').sort(sort).skip((page - 1) * 20).limit(21).lean()
     const sources = await catalog.Source.find({entityId: {$in: games.slice(0, 20).map(g => g._id)}}).lean()
-    const results = games.slice(0, 20).map(game => catalog.summarize(game, sources.filter(s => String(s.entityId) === String(game._id))))
+    const results = games.slice(0, 20).map(game => catalog.summarize(game, sources.filter(s => String(s.entityId) === String(game._id)),{includeAdult:req.query.includeAdult === 'true'}))
     // Shared thread search expects an array; browse requests explicitly ask for a page.
-    res.json(req.query.paginated === 'true' ? {results, more: games.length > 20} : results)
+    if (req.query.paginated !== 'true') return res.json(results)
+    // Distinguish a filtered catalog from an unsuccessful search without
+    // exposing titles or artwork to viewers who haven't opted in.
+    const hidden = !!(query.adult && !games.length && page === 1 &&
+        await catalog.Entity.exists({...query,adult:{$ne:'non-adult'}}))
+    res.json({results,more:games.length > 20,hidden})
 }))
 router.post('/games/import', authenticateToken, wrap(async (req, res) => {
     await require('../../providers/budget').reserve(`GAME_WRITE:${owner(req)}`)
     const title = req.body.title === undefined ? undefined : publicText(req.body.title, 500)
-    const {id,resolution} = await catalog.importGame(req.body.source, req.body.externalId ?? req.body.url, owner(req), {title})
+    const {id,resolution} = await catalog.importGame(req.body.source, req.body.externalId ?? req.body.url, owner(req), {title,allAges:req.body.allAges===true})
     const binding = await workTracking(owner(req),String(id),{baseRevision:0,patch:{status:'planning'}},
         {game:true,keepExisting:true})
     res.status(201).json({...await catalog.gameDetail(id),resolution,binding})
 }))
-router.get('/games/:entityId', wrap(async (req, res) => res.json(await catalog.gameDetail(req.params.entityId))))
+router.get('/games/:entityId', wrap(async (req, res) => {
+    const id = req.params.entityId
+    const includeAdult = req.query.includeAdult === 'true'
+    if (!/^v[1-9]\d{0,14}$/.test(id)) return res.json(await catalog.gameDetail(id,{includeAdult}))
+    // A provider preview is read-only. Resolve an existing page first and
+    // persist a new identity only on an explicit list addition.
+    const identity = sourceIdentity('VNDB',id)
+    const linked = await catalog.Source.findOne({source:'VNDB',externalId:id}).select('entityId').lean()
+    if (linked) return res.json(await catalog.gameDetail(linked.entityId,{includeAdult}))
+    const result = await catalog.fetchSource(identity,{allAges:!includeAdult})
+    if (result.externalId !== id) throw new GameError('VNDB returned a different game.',502)
+    const {title,developer,description,aliases} = result.metadata
+    res.json({id,providerPreview:true,coverImage:{large:result.metadata.image || ''},mediaType:'GAME',source:'VNDB',
+        title:{english:title,userPreferred:title},description,developer,aliases,classifications:['VN'],
+        sources:[{...identity,metadata:{...result.metadata,image:undefined}}]})
+}))
 router.get('/games/:entityId/updates', wrap(async (req, res) => {
     const detail = await catalog.gameDetail(req.params.entityId)
     res.json(detail.sources.map(source => ({sourceRecordId: source.id, source: source.source, currentVersion: source.metadata.currentVersion ?? null, stale: source.stale, error: source.error, lastSuccessAt: source.lastSuccessAt})))

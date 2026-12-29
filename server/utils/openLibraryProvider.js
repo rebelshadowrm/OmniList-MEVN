@@ -24,9 +24,29 @@ const BOOK_SUBJECTS = [
 const OPEN_LIBRARY_SORTS = new Set(['trending', 'rating', 'want_to_read', 'editions', 'new', 'old', 'random'])
 const DEFAULT_BOOK_SORT = 'trending'
 
+// Share only public provider responses. Community ratings are read separately per request.
+const publicBooks = new Map()
+const pendingBooks = new Map()
 function openLibraryRequest(path) {
+    const cached = publicBooks.get(path)
+    if (cached?.expires > Date.now()) return Promise.resolve(cached.value)
+    if (pendingBooks.has(path)) return pendingBooks.get(path)
+    const request = fetchPublicBook(path).then(({value, size}) => {
+        if (size <= 256 * 1024 && value) {
+            publicBooks.delete(path)
+            if (publicBooks.size >= 48) publicBooks.delete(publicBooks.keys().next().value)
+            publicBooks.set(path, {value, expires: Date.now() + 300_000})
+        }
+        return value
+    }).finally(() => pendingBooks.delete(path))
+    pendingBooks.set(path, request)
+    return request
+}
+
+function fetchPublicBook(path) {
     return new Promise((resolve, reject) => {
         https.get(`${OPEN_LIBRARY_URL}${path}`, {
+            signal: AbortSignal.timeout(path.startsWith('/authors/') ? 3000 : 10_000),
             headers: {
                 Accept: 'application/json',
                 'User-Agent': 'OmniList/1.0 (development@omnilist.local)',
@@ -34,6 +54,8 @@ function openLibraryRequest(path) {
         }, (response) => {
             let body = ''
 
+            response.on('error', reject)
+            response.setEncoding?.('utf8')
             response.on('data', chunk => {
                 body += chunk
             })
@@ -47,7 +69,7 @@ function openLibraryRequest(path) {
                         return
                     }
 
-                    resolve(json)
+                    resolve({value:json, size:Buffer.byteLength(body)})
                 } catch (err) {
                     reject(err)
                 }

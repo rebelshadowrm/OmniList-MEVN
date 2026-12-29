@@ -44,7 +44,7 @@
                   :media-path="media.path"
                   :genres="item.genres"
                   :is-logged-in="isLoggedIn()"
-                  :is-adding="isAdding(item)"
+                  :is-adding="libraryPending || isAdding(item)"
                   :list-item="listItemFor(item)"
                   :active-status="media.activeStatus"
                   :active-status-label="media.activeStatusLabel"
@@ -92,6 +92,8 @@ export default {
       excludedGenre: undefined,
       sortBy: null,
       loading: true,
+      libraryPending: false,
+      loadId: 0,
       errorMessage: '',
       isRefreshing: false,
       refreshId: 0,
@@ -103,10 +105,7 @@ export default {
   },
   async created() {
     this.loading = true
-    await this.loadLibraryItems()
-    await this.loadGenreOptions()
-    this.hydrateFiltersFromRoute()
-    await this.fetchData()
+    await this.startBrowse(true)
   },
   computed: {
     media() {
@@ -129,10 +128,7 @@ export default {
       this.data = []
       this.errorMessage = ''
       this.loading = true
-      await this.loadLibraryItems()
-      await this.loadGenreOptions()
-      this.hydrateFiltersFromRoute()
-      await this.fetchData({useCache: false})
+      await this.startBrowse(false)
     },
     async '$route.query'() {
       if (this.skipNextRouteFetch) {
@@ -189,7 +185,21 @@ export default {
         this.libraryStore().setItem(key, item)
       }
     },
-    async loadLibraryItems() {
+    async startBrowse(useCache) {
+      const id = ++this.loadId
+      this.fetchRequestId++
+      this.libraryPending = true
+      // List badges can arrive after the catalog. Prevent adding twice while they load.
+      void this.loadLibraryItems(id).finally(() => {
+        if (id === this.loadId) this.libraryPending = false
+      })
+      const genres = this.loadGenreOptions(id)
+      if (this.$route.query.genre || this.$route.query.exclude) await genres
+      if (id !== this.loadId) return
+      this.hydrateFiltersFromRoute()
+      await this.fetchData({useCache})
+    },
+    async loadLibraryItems(id) {
       if (!this.isLoggedIn()) {
         return
       }
@@ -201,7 +211,7 @@ export default {
 
       try {
         const list = await MediaListService.getUserMediaList(user._id, this.media.type)
-        list.forEach(item => this.setLibraryItem(item))
+        if (id === this.loadId && this.currentUser()?._id === user._id) list.forEach(item => this.setLibraryItem(item))
       } catch (err) {
         console.log(err.message)
       }
@@ -221,13 +231,13 @@ export default {
     supportsYearFilter() {
       return !!this.media.yearFilterLabel
     },
-    async loadGenreOptions() {
+    async loadGenreOptions(id) {
       try {
         const data = await CatalogService.genres(this.media.catalogPath)
-        this.genres = data.map(genre => genre.name)
+        if (id === this.loadId) this.genres = data.map(genre => genre.name)
       } catch (err) {
         console.log(err.message)
-        this.genres = [...(this.media.genreOptions ?? [])]
+        if (id === this.loadId) this.genres = [...(this.media.genreOptions ?? [])]
       }
     },
     queryValue(value) {

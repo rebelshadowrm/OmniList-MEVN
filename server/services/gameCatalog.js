@@ -60,9 +60,12 @@ async function cachedF95Titles(threads) {
     return available
 }
 
-async function fetchSource(identity) {
+async function fetchSource(identity, {allAges=false} = {}) {
     const request = (...args) => budgeted(identity.source, () => requestJson(...args))
-    if (identity.source === 'VNDB') return createVndbProvider(request).detail(identity.externalId)
+    if (identity.source === 'VNDB') {
+        const provider = createVndbProvider(request)
+        return allAges ? provider.publicDetail(identity.externalId) : provider.detail(identity.externalId)
+    }
     if (identity.source === 'F95') {
         // Fast + full are one bounded operation; use the same shared budget for all processes.
         return budgeted('F95', () => createF95Provider().getThread(identity.externalId))
@@ -82,6 +85,17 @@ async function searchVndb(search, page = 1) {
     if (cached) return cached
     const data = await budgeted('VNDB', () => createVndbProvider().search(search, page))
     await SearchCache.updateOne({_id: key}, {$set: {result: data, expiresAt: new Date(Date.now() + 15 * 60_000)}}, {upsert: true})
+    return data
+}
+
+async function browseVndb(search, page, includeAdult) {
+    // This filter changes the candidate set. Keep it out of the matching
+    // cache used by desktop ingestion and administrator review.
+    const key = JSON.stringify(['browse',search.toLowerCase(),page,includeAdult])
+    const cached = await SearchCache.findOne({_id:key,expiresAt:{$gt:new Date()}}).select('result').lean()
+    if (cached) return cached.result
+    const data = await budgeted('VNDB', () => createVndbProvider().browse(search,page,includeAdult))
+    await SearchCache.updateOne({_id:key},{$set:{result:data,expiresAt:new Date(Date.now()+15*60_000)}},{upsert:true})
     return data
 }
 
@@ -175,13 +189,13 @@ async function materializeSource(identity, result, user, {session, title} = {}) 
         createdAt:now,updatedAt:now,
         title:details.title,titleKeys:details.titleKeys,aliases:details.aliases,
         ...(details.developer && {developer:details.developer}),
-        classifications:details.classifications,adult:'unknown',kind:'GAME',workState:details.workState,
+        classifications:details.classifications,adult:result?.allAges && identity.source==='VNDB' ? 'non-adult' : 'unknown',kind:'GAME',workState:details.workState,
     }}, {upsert:true,runValidators:true,session,timestamps:false})
     if (saved.matchedCount) await refreshGamePage(source.entityId,{session})
     return source.entityId
 }
 
-async function importGame(provider, input, user, {title} = {}) {
+async function importGame(provider, input, user, {title,allAges=false} = {}) {
     const identity = sourceIdentity(provider, input)
     if (!['VNDB', 'F95'].includes(identity.source)) throw new GameError('Start a game with VNDB or an F95 thread; attach storefronts afterwards')
     const existing = await Source.findOne({source: identity.source, externalId: identity.externalId})
@@ -193,7 +207,7 @@ async function importGame(provider, input, user, {title} = {}) {
     let result, resolution = 'not-searched'
     if (identity.source !== 'F95' || (process.env.F95_PROVIDER && process.env.F95_PROVIDER !== 'disabled')) {
         try {
-            result = await gameArtwork(await fetchSource(identity))
+            result = await gameArtwork(await fetchSource(identity,{allAges}))
             resolution = 'identified'
         } catch (error) {
             resolution = error.status === 401 ? 'authentication-required' : error.status === 404 ? 'no-match' : 'retryable'
@@ -240,13 +254,13 @@ function pageCover(game, sources) {
     }
 }
 
-function summarize(game, sources = []) {
+function summarize(game, sources = [], {includeAdult = false} = {}) {
     const page = gamePageDetails(game,sources)
     const image = pageCover(game,sources)
     return {id: String(game._id), catalogEntityId: String(game._id), mediaType: 'GAME', source: 'OMNILIST', entityRef: gameRef(game._id),
         title: {english:page.title,userPreferred:page.title}, description:page.description,
         // Covers with unknown content classification are withheld from general UI.
-        coverImage: {large: game.adult === 'non-adult' ? image?.path ?? '' : ''},
+        coverImage: {large: game.adult === 'non-adult' || includeAdult ? image?.path ?? '' : ''},
         classifications:page.classifications,adult:game.adult,workState:page.workState,missing:page.missing,
         ...(game.gameEngine && {engine:game.gameEngine}),
         ...(page.developer && {developer:page.developer}),
@@ -281,7 +295,7 @@ async function repairGameImage(source) {
     if (updated.modifiedCount) source.metadata=next.metadata
 }
 
-async function gameDetail(id, {refresh = false} = {}) {
+async function gameDetail(id, {refresh = false, includeAdult = false} = {}) {
     const game = await requireGame(id,{includeIntake:true})
     const sources = await Source.find({entityId: game._id}).lean()
     await Promise.all(sources.map(row=>repairGameImage(row).catch(()=>{})))
@@ -291,7 +305,7 @@ async function gameDetail(id, {refresh = false} = {}) {
         {$group: {_id: '$user', rating: {$max: '$rating'}}},
         {$group: {_id: null, average: {$avg: '$rating'}, count: {$sum: 1}}},
     ])
-    const summary=summarize(game,sources)
+    const summary=summarize(game,sources,{includeAdult})
     const credits=require('./installationEvidence').credits(game,sources)
     if (credits.length) {
         summary.installationCredits=credits
@@ -361,4 +375,4 @@ async function resolveGamePayload(payload,{write = false} = {}) {
     if (!source) throw new GameError('Import this source before using it in your library or discussions', 404, 'not_found')
     return resolve(source.entityId)
 }
-module.exports = {Entity, Source, Job, writeEnrolledGame, fetchSource, snapshotPatch, saveGameSnapshot, refreshGamePage, materializeSource, importGame, requireGame, requireCurrentGame, summarize, gameDetail, enqueueRefresh, attachSource, searchVndb, cachedVndb, resolveGamePayload, enabledGameProviders, rememberGameEvidence, readGameEvidence, cachedF95Titles, pageCover, repairGameImage}
+module.exports = {browseVndb, Entity, Source, Job, writeEnrolledGame, fetchSource, snapshotPatch, saveGameSnapshot, refreshGamePage, materializeSource, importGame, requireGame, requireCurrentGame, summarize, gameDetail, enqueueRefresh, attachSource, searchVndb, cachedVndb, resolveGamePayload, enabledGameProviders, rememberGameEvidence, readGameEvidence, cachedF95Titles, pageCover, repairGameImage}

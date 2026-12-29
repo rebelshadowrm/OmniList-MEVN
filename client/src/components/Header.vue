@@ -15,10 +15,8 @@
       <router-link to="/movies">Movies</router-link>
       <router-link to="/books">Books</router-link>
       <router-link to="/tv">TV</router-link>
-      <router-link to="/games">Games / VNs</router-link>
-      <router-link v-if="isLoggedIn" to="/discovery/games">My library</router-link>
-      <router-link v-if="isLoggedIn" to="/discussions">Discussions</router-link>
-      <router-link v-if="isLoggedIn" to="/reviews">Reviews</router-link>
+      <router-link to="/games">Games</router-link>
+      <router-link to="/vn">Visual novels</router-link>
     </div>
     <router-link class="login-link" v-if="!isLoggedIn" to="/login">Login / Register</router-link>
     <div v-if="isLoggedIn" class="profile-menu">
@@ -49,7 +47,6 @@
           @toggle="syncPopoverState">
         <router-link role="menuitem" :to="profilePath" @click="closeProfileMenu">Profile</router-link>
         <router-link role="menuitem" :to="{path: profilePath, query: {section: 'list'}}" @click="closeProfileMenu">My List</router-link>
-        <router-link role="menuitem" to="/discovery" @click="closeProfileMenu">Discovery</router-link>
         <router-link role="menuitem" to="/inbox" @click="closeProfileMenu">Inbox</router-link>
         <router-link role="menuitem" to="/settings" @click="closeProfileMenu">Settings</router-link>
         <button role="menuitem" type="button" class="menu-action" @click="logout">Logout</button>

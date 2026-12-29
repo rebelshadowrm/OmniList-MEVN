@@ -109,6 +109,27 @@ test('ordinary adds and file imports keep shared work pages and personal trackin
         for (const edition of editions.slice(1)) saved.push((await request('/media-list', alice.token, payload(edition), 201)).binding)
         assert.equal(new Set(saved.map(binding => binding.mediaId)).size, editions.length)
 
+        // A chapter from the reader belongs to the same owner-scoped list
+        // row as a website rating. No private reader URL is needed to edit it.
+        const trackingPath = '/work-tracking/' + saved[1].mediaId
+        const reader = (await request(trackingPath,bob.token,{baseRevision:0,
+            patch:{status:'reading',resumeChapter:'96'}},200,'PUT')).binding
+        assert.equal(reader.tracking.progress,96)
+        assert.equal(reader.tracking.completedChapter,null)
+        const summary = await request(trackingPath+'?summary=1',bob.token)
+        assert.deepEqual(Object.keys(summary).sort(),['binding','ownerId'])
+        const rated = (await request(trackingPath,bob.token,{baseRevision:reader.trackingRevision,
+            patch:{rating:8.5}},200,'PUT')).binding
+        assert.equal(rated.tracking.rating,8.5)
+        assert.equal(rated.tracking.progress,96)
+        await request(trackingPath,bob.token,{baseRevision:reader.trackingRevision},409,'DELETE')
+        const corrected = (await request(trackingPath,bob.token,{baseRevision:rated.trackingRevision,
+            patch:{progress:0}},200,'PUT')).binding
+        assert.equal(corrected.tracking.progress,0)
+        await request(trackingPath,bob.token,{baseRevision:corrected.trackingRevision},204,'DELETE')
+        assert.equal((await request(trackingPath,bob.token)).binding,null)
+        assert.equal((await request(trackingPath,alice.token)).binding.tracking.progress,3)
+
         const xml = '<myanimelist><anime><series_animedb_id>9901</series_animedb_id><series_title>Synthetic MAL</series_title>' +
             '<my_status>Watching</my_status><my_score>9</my_score><my_watched_episodes>4</my_watched_episodes></anime></myanimelist>'
         const mal = await apply(alice.token,'mal-xml',xml)

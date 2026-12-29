@@ -18,17 +18,17 @@ const routes = [
     {path: '/character/anilist/:id', name: 'CharacterProfile', component: () => import('../views/CreditProfile.vue'), props: route => ({...route.params, provider: 'anilist', kind: 'character'})},
     {path: '/person/:provider/:id', name: 'PersonProfile', component: () => import('../views/CreditProfile.vue'), props: route => ({...route.params, kind: 'person'})},
     {path: '/character/tmdb/:mediaType/:mediaId/:id', name: 'ScreenCharacterProfile', component: () => import('../views/CreditProfile.vue'), props: route => ({...route.params, provider: 'tmdb', kind: 'character'})},
-    {path: '/library', name: 'AccountLibrary', component: () => import('../views/AccountLibrary.vue')},
-    {path: '/discovery', name: 'Discovery', component: () => import('../views/Discovery.vue')},
-    {path: '/discovery/games/:thread([1-9][0-9]{0,14})?', name: 'PrivateGames', component: () => import('../views/PrivateLibrary.vue')},
-    {path: '/discovery/reading', name: 'PrivateReading', component: () => import('../views/PrivateLibrary.vue')},
-    {path: '/discovery/review', name: 'PersonalReview', component: () => import('../views/PrivateLibrary.vue')},
+    {path: '/library', name: 'AccountLibrary', component: Profile},
+    {path: '/discovery', name: 'Discovery', component: Profile},
+    {path: '/discovery/games/:thread([1-9][0-9]{0,14})?', name: 'PrivateGames', component: Profile},
+    {path: '/discovery/reading', name: 'PrivateReading', component: Profile},
+    {path: '/discovery/review', name: 'PersonalReview', component: Profile},
     {path: '/link', name: 'CompanionLink', component: () => import('../views/CompanionLink.vue')},
     {path: '/reading/:id([a-f0-9]{24})', name: 'ReadingEdition', component: Media, props:route => ({...route.params, mediaType:'LEGACY'})},
     {path: '/works/:id([a-f0-9]{24})', name: 'SavedWork', component: Media, props:route => ({...route.params, mediaType:'LEGACY'})},
     {path: '/games', name: 'GameBrowse', component: () => import('../views/GameBrowse.vue')},
     {path: '/vn', name: 'VnBrowse', component: () => import('../views/GameBrowse.vue'), props: {classification: 'VN'}},
-    {path: '/avn', name: 'AvnBrowse', component: () => import('../views/GameBrowse.vue'), props: {classification: 'AVN'}},
+    {path: '/avn', name: 'AvnBrowse', redirect: {name:'VnBrowse'}},
     {path: '/games/:id', name: 'Game', component: () => import('../views/Game.vue'), props: true},
     {
         path: '/',
@@ -180,15 +180,19 @@ router.beforeEach(async (to, from, next) => {
     }
     const isAuthenticated = getIsLoggedIn().value
     const {user} = getUser().value
+    // Legacy companion bookmarks lead to the same profile list as My List.
+    if (['AccountLibrary','Discovery','PrivateGames','PrivateReading','PersonalReview'].includes(to.name)) {
+        if (!isAuthenticated || !user?.userName) return next({name:'LoginRegister'})
+        const medium = to.name === 'PrivateReading' ? 'manga' : to.name === 'PrivateGames' ? 'game' : undefined
+        return next({name:'Profile',params:{username:user.userName},query:{section:'list',medium},replace:true})
+    }
     const authUser = async (to) => {
         if (['CharacterProfile', 'PersonProfile', 'ScreenCharacterProfile'].includes(to.name)) return true
-        if (to.name === 'AccountLibrary') return isAuthenticated
-        if (['CompanionLink', 'ReadingEdition', 'SavedWork', 'Profile', 'PrivateGames', 'PrivateReading', 'PersonalReview'].includes(to.name)) return true
+        if (['CompanionLink', 'ReadingEdition', 'SavedWork', 'Profile'].includes(to.name)) return true
         if (['GameBrowse', 'VnBrowse', 'AvnBrowse', 'Game'].includes(to.name)) return true
 
         // Logged in
         if(isAuthenticated) {
-            if(to.name === 'Discovery') return true
             if(to.name === 'Home') return true
             if(to.name === 'About') return true
             if(to.name === 'AnimeBrowse') return true

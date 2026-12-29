@@ -223,8 +223,8 @@ test('account list and fresh choices retain exact owner progress after concurren
         const url = latest.tracking.resumeChapter === '36' ? update.observation.resumeUrl : other.observation.resumeUrl
         const profile = '/api/profile/reader'
         const own = await send(profile,a.website)
-        assert.equal(own.rows[0].reading.url,url)
-        assert.equal(own.rows[0].reading.review,true)
+        assert.equal(own.rows[0].reading,undefined)
+        assert.ok(!JSON.stringify(own).includes(url))
         for (const token of [null,b.website]) {
             assert.doesNotMatch(JSON.stringify(await send(profile,token)),/mangak|sourceKey|chapter-3|reviewBatchId/i)
         }

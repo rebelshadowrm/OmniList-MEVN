@@ -90,6 +90,12 @@ test('game catalog lifecycle, concurrency, ownership and outage recovery', async
             assert.ok(results.some(game => game.id === id))
         }
         assert.equal((await request('/api/catalog/games/search')).body.length, 0)
+        assert.equal((await request('/api/catalog/games/search?paginated=true')).body.hidden,true)
+        assert.equal((await request('/api/catalog/games/v17?includeAdult=true')).body.id,id)
+        await Entity.updateOne({_id:id},{$set:{classifications:['AVN'],mergedInto:null}})
+        const browse = await request('/api/catalog/games/search?classification=VN&includeAdult=true&paginated=true')
+        assert.ok(browse.body.results.some(game=>game.id===id))
+        await Entity.updateOne({_id:id},{$set:{classifications:['VN','AVN']},$unset:{mergedInto:1}})
         await Source.updateOne({_id:f95._id},{$set:{'metadata.threadId':'294820','metadata.threadUrl':f95.url}})
         await require('../models/f95Credit').create({_id:'294820',profiles:['patreon:old-name']})
         const search = term=>request('/api/catalog/games/search?includeAdult=true&search='+encodeURIComponent(term))

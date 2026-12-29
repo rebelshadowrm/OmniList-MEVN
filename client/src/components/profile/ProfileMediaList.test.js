@@ -37,12 +37,12 @@ test('game coverage counts and owner-only private detail links follow the source
   for (const [links, wanted] of [['neither',[0]],['review',[0]],['complete',[1,2,3]],['f95',[1]],['vndb',[2]],['no-f95',[0,2]],['no-vndb',[0,1]],['both',[3]]]) {
     const page = await listPage({ownerId:'owner',rows}, {medium:'game',links})
     rows.forEach(({title},i) => expect(page.includes(title)).toBe(wanted.includes(i)))
-    expect(page.includes('/library#tracking-' + rows[0]._id)).toBe(wanted.includes(0))
+    expect(page).not.toContain('/library#tracking-')
   }
   const publicGame = {...rows[0],externalId:rows[0]._id,gameLinks:{...rows[0].gameLinks,privatePage:false}}
   const publicPage = await listPage({ownerId:'owner',rows:[publicGame]}, {medium:'game',links:'review'})
   expect(publicPage).toContain('/games/' + publicGame.externalId)
-  expect(publicPage).toContain('Check a match')
+  expect(publicPage).not.toContain('Check a match')
   const visitor = await listPage({rows:[{...publicGame,gameLinks:undefined}]}, {medium:'game'})
   expect(visitor).toContain('/games/' + publicGame.externalId)
   expect(visitor).not.toContain('Check a match')
@@ -61,12 +61,12 @@ async function render(ownerId, location = url) {
   }]})
 }
 
-test('compact owner list keeps the exact resume location and the edition review route', async () => {
+test('owner sees the canonical media page and cover without private reader actions', async () => {
   const page = await render('owner')
-  expect(page).toContain('Continue Reading')
-  expect(page).toContain('href="' + url + '"')
-  expect(page).toContain('rel="noreferrer noopener"')
-  expect(page).toContain('Review edition')
+  expect(page).not.toContain('Continue Reading')
+  expect(page).not.toContain(url)
+  expect(page).toContain('table-img-row')
+  expect(page).not.toContain('Review edition')
   expect(page).toContain('href="/manga/edition"')
 })
 
@@ -117,8 +117,8 @@ test('long reading queues stay bounded and respect the active medium', async () 
   const rows = Array.from({length:10}, (_,i) => ({_id:String(i+1).padStart(24,'0'),title:'Series '+i,
     mediaType:'MANGA',status:'reading',reading:{url,order:i}}))
   const page=await listPage({rows,ownerId:'owner'})
-  expect(page).toContain('6 of 10 shown')
-  expect(page).toContain('Show more saved places')
+  expect(page).toContain('10 titles')
+  expect(page).not.toContain('Show more saved places')
   expect(await listPage({rows,ownerId:'owner'},{medium:'game'})).not.toContain('Continue Reading')
   expect(ProfileMediaList.computed.scopedRows.call({rows,medium:'all',query:'series-4'})).toEqual([rows[4]])
 })

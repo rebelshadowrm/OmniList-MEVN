@@ -24,7 +24,7 @@ const {canonicalEntityRef} = require('../utils/entityRef')
 const {defaults} = require('../utils/listTransferFormats')
 const {ApiError, invalid, gameKinds, readingKinds} = require('../utils/companionInput')
 const {validateSeriesObservation} = require('../utils/readingBatchInput')
-const {splitBoundary} = require('../utils/readingPosition')
+const {splitBoundary, listProgress} = require('../utils/readingPosition')
 const {publicText} = require('../utils/readingTitle')
 
 const selected = '+mediaIdentityId +companion +companionPrivate +playedVersion +installedVersion +savedVersion +notes +personalTags +progressVolumes'
@@ -72,10 +72,11 @@ function versionValue(version) {
 
 function trackingValue(item, media) {
     const personal = item.companion ?? {}
+    const progress = listProgress(item)
     return {
         media, status: item.status ?? 'planning',
         rating: item.rating >= 0 ? item.rating : null,
-        progress: item.progress >= 0 ? item.progress : null,
+        progress: progress >= 0 ? progress : null,
         ...(item.progressVolumes >= 0 && {progressVolumes: item.progressVolumes}),
         progressTotal: (item.progressTotal ?? item.totalEpisodes) >= 0 ? (item.progressTotal ?? item.totalEpisodes) : null,
         progressUnit: item.progressUnit ?? (defaults[item.mediaType]?.[1] ?? 'episodes'),
@@ -153,6 +154,12 @@ async function workTracking(owner, workId, write, {game = false, keepExisting = 
         const binding = item && await saveTrackingBinding(context, item, entity)
         const current = item && await Change.findOne({owner,type:'tracking', resourceId:item._id}).session(session).lean()
         if ((binding?.trackingRevision ?? 0) !== write.baseRevision) throw conflict(binding?.trackingId)
+        if (write.delete) {
+            if (!current || current.deleted) throw missing()
+            await editTracking(context, write, current)
+            await record(context, 'tracking', item._id, null, current)
+            return null
+        }
         if (item && !item.catalogEntityId) await Item.updateOne({_id:item._id,user:owner},
             {$set:{catalogEntityId:media.id,mediaIdentityId:media.id}},{session})
         if (!game) await require('./pageArchive').queueWork(media,session)
@@ -319,6 +326,18 @@ async function editTracking(context, entry, current, media, {publicTracking = Bo
     }
     if (gamePart !== undefined && !gameKinds.includes(item.mediaType)) invalid('game part for this media kind')
     const personal = {gamePart, following, monitoring, readingSources, completedChapter, resumeChapter}
+    if (item.progressUnit === 'chapters') {
+        if (shared.progress !== undefined && current) personal.progressOrigin = 'manual'
+        else if (resumeChapter !== undefined || completedChapter !== undefined) {
+            const position = listProgress({progress:item.progress, progressUnit:item.progressUnit,
+                companion:{...item.companion, ...(resumeChapter !== undefined && {resumeChapter}),
+                    ...(completedChapter !== undefined && {completedChapter})}})
+            if (position !== item.progress) {
+                item.progress = position
+                personal.progressOrigin = 'reader'
+            }
+        }
+    }
     if (shared.rating !== undefined && item.companion?.ratingCount) personal.ratingCount = 1
     if (current && shared.status === 'planning' && current.value.status !== 'planning' &&
         gameKinds.includes(item.mediaType)) personal.statusChosen = true

@@ -14,6 +14,11 @@
                       @change="updateField('profilePrivate', $event.target.checked)"> Private profile and lists</label>
         <small>By default others can see your lists, ratings and progress. Only you can see install locations, reader sites and resume links.</small>
       </div>
+      <div class="field">
+        <label><input type="checkbox" :checked="modelValue.showAdultGames"
+                      @change="updateField('showAdultGames', $event.target.checked)"> I’m 18 or older. Include adult games and visual novels.</label>
+        <small>Also shows games without an age rating. You can hide these in individual searches.</small>
+      </div>
       <div class="image-row">
         <img
             class="avatar-preview"

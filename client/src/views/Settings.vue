@@ -31,7 +31,7 @@
           @save="saveHomePreferences"/>
       <F95Connection :owner="currentUser?._id" class="settings-section list-transfer-section" />
       <div v-if="currentUser?._id" class="settings-section list-transfer-section">
-        <p><RouterLink to="/library">My library</RouterLink> · <RouterLink to="/link">Connected apps</RouterLink></p>
+        <p><RouterLink to="/link">Connected apps</RouterLink></p>
         <SettingsListTransferPanel />
       </div>
     </div>
@@ -71,6 +71,7 @@ export default {
       form: {
         userName: '',
         profilePrivate: false,
+        showAdultGames: false,
         email: '',
         firstName: '',
         lastName: '',
@@ -124,6 +125,7 @@ export default {
       this.form = {
         userName: user?.userName ?? '',
         profilePrivate: user?.profilePrivate === true,
+        showAdultGames: user?.showAdultGames === true,
         email: user?.email ?? '',
         firstName: user?.firstName ?? '',
         lastName: user?.lastName ?? '',
@@ -202,6 +204,7 @@ export default {
         img: this.form.img,
         imgAlt: this.form.imgAlt,
         profilePrivate: this.form.profilePrivate,
+        showAdultGames: this.form.showAdultGames,
         bgImg: this.form.bgImg,
         dateOfBirth: this.form.dateOfBirth,
         bio: this.form.bio,

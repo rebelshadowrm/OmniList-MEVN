@@ -23,6 +23,7 @@ router.use((req,res,next) => {
 router.get('/:id', async (req,res) => {
     const owner = req.user.user._id
     const binding = await workTracking(owner,id(req.params.id))
+    if (req.query.summary === '1') return res.json({ownerId:String(owner),binding})
     const item = binding && await Item.findOne({user:owner,_id:binding.trackingId}).select('_id +companion').lean()
     const sources = item ? await ReadingRecovery.find({owner,trackingId:binding.trackingId,
         $or:[{mediaId:binding.mediaId},{mediaId:null}]})
@@ -70,6 +71,12 @@ router.post('/:id/review', express.json({limit:'4kb'}), async (req,res) => {
         baseEvidenceRevision:revision(body.baseEvidenceRevision),
     },id(req.params.id))
     res.json({binding:outcome.saved})
+})
+
+router.delete('/:id', express.json({limit:'1kb'}), async (req,res) => {
+    const body = shape(req.body,['baseRevision'],'remove list entry')
+    await workTracking(req.user.user._id,id(req.params.id),{delete:true,baseRevision:revision(body.baseRevision)})
+    res.sendStatus(204)
 })
 
 router.put('/:id', express.json({limit:'16kb'}), async (req,res) => {

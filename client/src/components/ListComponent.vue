@@ -1,9 +1,9 @@
 <template>
-  <OmniTable :data="rows"
+  <OmniTable :class="{compact}" :data="rows"
           sortIconPosition="before">
     <template #head>
       <tr>
-        <th v-if="!compact" class="table-img-head" aria-label="Cover"></th>
+        <th class="table-img-head" aria-label="Cover"></th>
         <template v-if="profileList">
           <th v-for="[key,label] in headers" :key="key" :class="'table-' + key + '-head'"
               scope="col" :aria-sort="sortDirection(key)">
@@ -22,29 +22,28 @@
     </template>
     <template #body="{ rows }">
       <tr v-for="row in rows" :key="row._id ?? row.id">
-        <td v-if="!compact" class="table-img-row">
+        <td class="table-img-row">
           <router-link v-if="mediaDetailPath(row)" :to="mediaDetailPath(row)">
-            <img :src="imageSrc(row.image, 'poster', row.title)"
+            <img loading="lazy" :src="imageSrc(row.image, 'poster', row.title)"
                  :alt="row.title"
                  @error="setFallbackImage($event, 'poster', row.title)">
           </router-link>
+          <img v-else loading="lazy" :src="imageSrc(row.image, 'poster', row.title)" alt=""
+               @error="setFallbackImage($event, 'poster', row.title)">
         </td>
         <td class="table-title-row">
           <component :is="mediaDetailPath(row) ? 'RouterLink' : 'span'" :to="mediaDetailPath(row)"><template
               v-for="(part, index) in titleParts(row.title)" :key="index"><wbr v-if="index">{{ part }}</template></component>
           <div v-if="compact || showStatus">
             <small>{{ rowSummary(row) }}</small>
-            <small v-if="profileOwnerId && row.gameLinks?.review">
-              · Details needed · <RouterLink :to="'/library#tracking-' + row._id">Check a match</RouterLink>
-            </small>
           </div>
         </td>
-        <td v-if="!compact" class="table-type-row">
+        <td v-if="!compact && showType" class="table-type-row">
           {{ mediaLabel(row) }}
         </td>
         <td class="table-rating-row">
           <select @change="updateRating(row, $event)"
-                  :disabled="!canEdit(row)"
+                  :disabled="!canEdit(row) || saving.has(row)"
                   :aria-label="'Rating for ' + row.title"
                   name="rating"
                   class="rating-dropdown"
@@ -66,11 +65,11 @@
         <td v-if="!compact" class="table-progress-row">
           <input @change="progressChange(row, $event)"
                  @keydown.enter.prevent="$event.target.blur()"
-                 :disabled="!canEdit(row)"
+                 :disabled="!canEdit(row) || saving.has(row)"
                  :aria-label="'Progress for ' + row.title"
                  class="media-progress"
                  min="0"
-                 inputmode="numeric"
+                 step="any" inputmode="decimal"
                  type="number"
                  :value="progressValue(row)">
           <span class="slash">&nbsp;/&nbsp;</span>
@@ -80,9 +79,11 @@
       </tr>
     </template>
   </OmniTable>
+  <p v-if="error" role="alert">{{ error }}</p>
 </template>
 
 <script>
+import {axiosAuth} from "../axiosInterceptor"
 import useUser from "../composables/user"
 import MediaListService from "../services/MediaListService";
 import UserService from "../services/UserService";
@@ -107,10 +108,12 @@ export default {
     profileOwnerId: String,
     compact: Boolean,
     showStatus: Boolean,
+    showType: {type:Boolean,default:true},
   },
   computed: {
     headers() {
       return [['title','Title'], ['type','Type'], ['rating','Rating'], ['progress','Progress']]
+        .filter(([key]) => key !== 'type' || this.showType)
         .filter(([key]) => !this.compact || key === 'title' || key === 'rating')
     },
     rows() {
@@ -119,6 +122,7 @@ export default {
   },
   data: () => ({
     user: {},
+    saving: new Set(), error: '',
     loggedInUser: {}
   }),
   async created() {
@@ -152,7 +156,7 @@ export default {
       const status = {planning:'Planning', watching:'Watching', reading:'Reading', playing:'Playing',
         repeating:'Repeating', 'caught-up':'Caught up', completed:'Completed', 'on-hold':'On Hold', paused:'On Hold', dropped:'Dropped'}[row.status]
       const progress = row.progressUnit === 'percent' ? this.progressValue(row) + '%' :
-        this.progressTotal(row) ? this.progressValue(row) + '/' + this.progressTotal(row) : null
+        this.progressTotal(row) ? this.progressValue(row) + '/' + this.progressTotal(row) : this.progressValue(row) || null
       return [this.compact && this.mediaLabel(row), this.showStatus && status, this.compact && progress].filter(Boolean).join(' · ')
     },
     imageSrc(src, type, label) {
@@ -167,65 +171,46 @@ export default {
       return !Number.isFinite(rating) || rating <= 0 ? 0 : rating
     },
     progressValue(row) {
-      const progress = Number.parseInt(row?.progress, 10)
+      const progress = Number(row?.progress)
 
-      return Number.isNaN(progress) || progress < 1 ? 0 : progress
+      return !Number.isFinite(progress) || progress < 0 ? 0 : progress
+    },
+    async saveField(row, key, value) {
+      if (!this.canEdit(row) || this.saving.has(row)) return
+      this.error = ''
+      this.saving.add(row)
+      try {
+        const owner = this.profileList ? this.profileOwnerId : this.user?._id
+        if (this.profileList && row.workId && ['MANGA','ANIME'].includes(row.mediaType)) {
+          const url = '/api/work-tracking/' + row.workId
+          const {data} = await axiosAuth.get(url, {params:{summary:1}})
+          if (data.ownerId !== owner || data.binding?.trackingId !== row._id) throw new Error('List changed')
+          const patch = {[key]:key === 'rating' && !value ? null : value}
+          await axiosAuth.put(url, {baseRevision:data.binding.trackingRevision, patch})
+        } else {
+          const result = await MediaListService.updateMediaListItem(owner,this.mediaType(row),this.mediaId(row),{[key]:value})
+          if (result?.status !== 200) throw new Error('Update failed')
+        }
+        row[key] = value
+      } catch {
+        this.error = 'Could not save ' + key + ' for ' + row.title + '. Refresh the list and try again.'
+      } finally {
+        this.saving.delete(row)
+      }
     },
     async updateRating(row, e) {
-      const mediaId = this.mediaId(row)
-      const mediaType = this.mediaType(row)
-      const rating = Number(e.target.value) || 0
-      const owner = this.profileList ? this.profileOwnerId : this.user?._id
-      if (owner && this.canEdit(row)) {
-        try {
-          const data = {rating}
-          const res = await MediaListService.updateMediaListItem(owner, mediaType, mediaId, data)
-          if (res?.status === 200) {
-            row.rating = rating
-          }
-        } catch (err) {
-          console.log(err.message)
-        }
-      }
+      await this.saveField(row,'rating',Number(e.target.value) || 0)
+      e.target.value = String(this.ratingValue(row))
     },
     async increase(row) {
-      const nextProgress = this.progressValue(row) + 1
-      const total = this.progressTotal(row)
-      if (typeof total === 'number' && nextProgress > total) return
-
-      const updated = await this.updateListProgress(this.mediaId(row), this.mediaType(row), nextProgress)
-      if (updated) {
-        row.progress = nextProgress
-      }
+      const next = this.progressValue(row) + 1
+      if (this.progressTotal(row) && next > this.progressTotal(row)) return
+      await this.saveField(row,'progress',next)
     },
     async progressChange(row, e) {
-      let progress = Number.parseInt(e.target.value, 10)
-      if (Number.isNaN(progress) || progress < 0) {
-        progress = 0
-      }
-
-      const total = this.progressTotal(row)
-      if (typeof total === 'number' && progress > total) {
-        progress = total
-      }
-
-      const updated = await this.updateListProgress(this.mediaId(row), this.mediaType(row), progress)
-      row.progress = updated ? progress : this.progressValue(row)
-      e.target.value = `${row.progress ?? 0}`
-    },
-    async updateListProgress(mediaId, mediaType, progress) {
-      const owner = this.profileList ? this.profileOwnerId : this.user?._id
-      if (owner) {
-        try {
-          const data = {progress}
-          const res = await MediaListService.updateMediaListItem(owner, mediaType, mediaId, data)
-          return res?.status === 200
-        } catch (err) {
-          console.log(err.message)
-        }
-      }
-
-      return false
+      const value = Math.max(0,Number(e.target.value) || 0)
+      await this.saveField(row,'progress',Math.min(value,this.progressTotal(row) ?? value))
+      e.target.value = String(this.progressValue(row))
     },
     mediaType(row) {
       return row?.entityRef?.domain ?? row?.mediaType ?? 'ANIME'
@@ -235,7 +220,7 @@ export default {
     },
     mediaDetailPath(row) {
       if (this.profileList && this.profileOwnerId && row.gameLinks?.privatePage && /^[a-f0-9]{24}$/.test(row._id)) {
-        return '/library#tracking-' + row._id
+        return null
       }
       const aniList = aniListPath(row.mediaType, row.aniListId)
       if (aniList) return aniList
@@ -252,7 +237,7 @@ export default {
     mediaLabel(row) {
       const type = this.mediaType(row)
       if (!this.profileList) return mediaConfig(type).label
-      return row.classifications?.join(' / ') || MEDIA_TYPES[type]?.label || type
+      return row.classifications?.some(kind => ['VN','AVN'].includes(kind)) ? 'Visual novel' : MEDIA_TYPES[type]?.label || type
     },
     progressTotal(row) {
       const total = Number.parseInt(row?.progressTotal ?? row?.totalEpisodes, 10)
@@ -264,6 +249,25 @@ export default {
 </script>
 
 <style scoped>
+.omni-table {width:100%;border-collapse:collapse;font-size:var(--txt-med)}
+th {font-size:var(--txt-small);color:var(--clr-text)}
+tr {border-bottom:1px solid var(--clr-border)}
+tbody tr:hover {background:var(--clr-secondary-800-5)}
+td,th {padding:.45rem .75rem;vertical-align:middle}
+.table-img-row {width:3.5rem;padding-left:0}
+.table-img-row img {display:block;width:3.25rem;height:4.6rem;object-fit:cover;border-radius:var(--radius-sm)}
+.table-title-row,.table-title-head {text-align:left;overflow-wrap:anywhere}
+.table-title-row a {font-weight:600}
+.table-title-row a:hover {text-decoration:underline}
+.table-title-row small {display:block;font-size:var(--txt-small);margin-top:.35rem}
+.table-rating-row,.table-progress-row {width:1%;white-space:nowrap;text-align:center}
+.compact td,.compact th {padding:.35rem .2rem}
+.compact .table-img-row img {width:2.5rem;height:3.55rem}
+.compact .table-img-row {width:2.6rem}
+input:disabled,select:disabled {opacity:1;color:var(--clr-text)}
+input:disabled {border:0;padding:0;text-align:right;width:3rem}
+.rating-dropdown:focus-visible {outline:2px solid var(--clr-accent-400)}
+
 .sort-column {
   border: 0;
   background: transparent;
@@ -285,10 +289,10 @@ export default {
 
 .rating-dropdown {
   color: var(--clr-text);
-  appearance: none;
-  padding: .1rem .6rem .1rem 1.35rem;
+  cursor: pointer;
+  padding: .25rem;
   background-color: transparent;
-  border-color: var(--border);
+  border-color: var(--clr-border);
   outline: none;
 }
 

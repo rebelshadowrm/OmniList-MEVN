@@ -6,6 +6,24 @@ const authenticateToken = require("../../security/authenticateToken");
 const {entityRefFromPayload, entityRefQuery, normalizeDomain, normalizeExternalId, normalizeProvider} = require('../../utils/entityRef')
 
 const {publicLibraryResult} = require('../../utils/gameVisibility')
+const {listProgress,publicListProgress} = require('../../utils/readingPosition')
+
+// Project only the numeric position. Companion metadata includes private
+// reader addresses, local versions and notes even on a public list.
+function listRow(item,owner = true) {
+    if (!item) return null
+    const row = item.toObject()
+    row.progress = owner ? listProgress(row) : publicListProgress(row)
+    for (const key of ['companion','companionPrivate','mediaIdentityId','notes','personalTags',
+        'playedVersion','installedVersion','savedVersion','privateExactResume']) delete row[key]
+    return row
+}
+async function readList(req,query) {
+    const result = await query.select('+companion')
+    const owner = String(req.user.user._id) === String(req.params.id ?? req.params.userId)
+    const project = item => listRow(item,owner)
+    return publicLibraryResult(req,Array.isArray(result) ? result.map(project) : project(result))
+}
 const {websiteRef, saveWebsiteWork} = require('../../services/savedWork')
 const router = express.Router()
 const User = require('../../models/user/user')
@@ -128,7 +146,7 @@ router.get('/:id', authenticateToken, checkProfile, async (req, res) => {
     const mediaType = req?.query?.mediaType
     const source = req?.query?.source
     if (!mediaType && !source) {
-        res.send(await publicLibraryResult(req, await MediaListItemModel
+        res.send(await readList(req, MediaListItemModel
             .find({user: req.params.id, ...libraryVisibility(req, req.params.id)})
             .populate('user', 'userName img role')))
         return
@@ -142,7 +160,7 @@ router.get('/:id', authenticateToken, checkProfile, async (req, res) => {
     }
 
     if (query.mediaType === defaultMediaType && query.source === defaultSource) {
-        res.send(await publicLibraryResult(req, await MediaListItemModel
+        res.send(await readList(req, MediaListItemModel
             .find({
                 user: req?.params?.id,
                 ...libraryVisibility(req, req.params.id),
@@ -153,7 +171,7 @@ router.get('/:id', authenticateToken, checkProfile, async (req, res) => {
             })
             .populate('user', 'userName img role')))
     } else {
-        res.send(await publicLibraryResult(req, await MediaListItemModel
+        res.send(await readList(req, MediaListItemModel
             .find(query)
             .populate('user', 'userName img role')))
     }
@@ -164,7 +182,7 @@ router.get('/:userId/:mediaType/:mediaId/', authenticateToken, checkProfile, asy
     if(req?.params?.userId == 'undefined') {
         res.sendStatus(400)
     } else {
-        res.send(await publicLibraryResult(req, await MediaListItemModel
+        res.send(await readList(req, MediaListItemModel
             .findOne({...mediaFindQuery({
                 user: req?.params?.userId,
                 mediaId: req?.params?.mediaId,
@@ -178,7 +196,7 @@ router.get('/:userId/:animeId/', authenticateToken, checkProfile, async (req, re
     if(req?.params?.userId == 'undefined') {
         res.sendStatus(400)
     } else {
-        res.send(await publicLibraryResult(req, await MediaListItemModel
+        res.send(await readList(req, MediaListItemModel
             .findOne({...mediaFindQuery({
                 user: req?.params?.userId,
                 mediaId: req?.params?.animeId,
@@ -209,7 +227,7 @@ router.post('/', authenticateToken, async (req, res) => {
     const result = await saveWebsiteWork({owner, row, ref:entityRef, evidence:body.catalogEvidence,
         filter:mediaFindQuery({user:owner, mediaId, mediaType, source})})
     const item = await result.item.populate('user', 'userName img role')
-    res.status(result.created ? 201 : 200).send({...item.toObject(), binding:result.binding})
+    res.status(result.created ? 201 : 200).send({...listRow(item), binding:result.binding})
 })
 
 router.use((error, req, res, next) => {

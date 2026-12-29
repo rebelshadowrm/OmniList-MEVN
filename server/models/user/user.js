@@ -5,6 +5,7 @@ const UserPreferences = require('./userPreferences').schema
 const UserProfile = require('./userProfile').schema
 
 const userSchema = new mongoose.Schema({
+    showAdultGames: {type:Boolean, default:false},
     profilePrivate: {type:Boolean, default:false},
     userName: {
         type: String,

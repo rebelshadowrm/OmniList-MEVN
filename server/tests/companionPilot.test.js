@@ -210,8 +210,9 @@ test('batch owner readback checks exact source pairs, paginates events and refle
         assert.equal((await send(work,fresh)).resume.url,event.resumeUrl)
         const profile=await send('/api/profile/reading-a',fresh)
         const personal=profile.rows.find(row=>row._id===trackingId)
-        assert.equal(personal.reading.url,event.resumeUrl)
-        assert.equal(personal.reading.completedChapter,'34')
+        assert.equal(personal.reading,undefined)
+        assert.equal(personal.progress,34)
+        assert.ok(!JSON.stringify(profile).includes(event.resumeUrl))
         assert.doesNotMatch(JSON.stringify(await send('/api/profile/reading-a',b.website)),/mangak|reading-a.*sourceKey/)
         const selected=(await read()).items[0]
         assert.equal(selected.rows[0].selected,true)

@@ -37,10 +37,8 @@ export default {
   async updated() {
     if (!this.isLoggedIn || !this.redirectAfterLogin || this.redirecting) return
     this.redirecting = true
-    const supported = await fetch('/api/companion/v1/capabilities', {signal: AbortSignal.timeout(3000)})
-      .then(response => response.ok && response.json()).then(info => info?.available === true).catch(() => false)
     if (this.isLoggedIn && this.$route.name === 'LoginRegister') {
-      await this.$router.push({name: supported ? 'AccountLibrary' : 'Home'})
+      await this.$router.replace({name: 'Home'})
     }
   },
   methods: {

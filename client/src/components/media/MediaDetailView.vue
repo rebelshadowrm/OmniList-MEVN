@@ -4,17 +4,10 @@
   </p>
   <p v-else-if="!data.id" role="status">Loading title…</p>
   <MediaComponent v-else
-      @refresh-page="refreshPage"
-      :refreshing="refreshing"
-      :refresh-notice="refreshNotice"
       @update-favorite="updateFavorite"
-      @add-to-list="addToList"
-      @set-added="setAdded"
-      :listItem="listItem"
       :discussions="discussionArr"
       :reviews="reviewArr"
       :favorite="favorite"
-      :added="added"
       :data="data"
       :info="infoArr"
   />
@@ -22,12 +15,10 @@
 
 <script>
 import MediaComponent from "./MediaComponent.vue"
-import MediaListService from "../../services/MediaListService"
 import useUser from "../../composables/user"
 import ThreadService from "../../services/ThreadService"
 import UserService from "../../services/UserService"
 import CatalogService from "../../services/CatalogService"
-import { axiosAuth } from "../../axiosInterceptor"
 import {accountMediaPath} from "../../utils/mediaLinks.js"
 import {mediaConfig} from "../../config/mediaTypes.js"
 
@@ -47,14 +38,10 @@ export default {
     return {
       data: {},
       failed: false,
-      refreshing: false,
-      refreshNotice: '',
       infoArr: [],
-      added: false,
       favorite: false,
       discussionArr: [],
       reviewArr: [],
-      listItem: {},
       requestId: 0,
     }
   },
@@ -92,15 +79,11 @@ export default {
       this.failed = false
       this.data = {}
       this.infoArr = []
-      this.added = false
       this.favorite = false
       this.discussionArr = []
       this.reviewArr = []
-      this.listItem = {}
     },
     async loadMedia() {
-      this.refreshNotice = ''
-      this.refreshing = false
       const requestId = this.requestId + 1
       this.resetState(requestId)
       try {
@@ -119,29 +102,13 @@ export default {
         }
         const entityId = this.byOmniListId ? data.workId : String(data.entityRef?.externalId ?? data.id)
         this.dataSetup(data)
-        if (!this.byOmniListId) await this.addedCheck(entityId, requestId)
-        await this.populateReviews(entityId, requestId)
-        await this.populateDiscussions(entityId, requestId)
-        await this.setFavorite(entityId, requestId)
+        await Promise.all([
+          this.populateReviews(entityId, requestId),
+          this.populateDiscussions(entityId, requestId),
+          this.setFavorite(entityId, requestId),
+        ])
       } catch {
         if (requestId === this.requestId) this.failed = true
-      }
-    },
-    async refreshPage() {
-      if (this.refreshing || !this.added || !this.data?.workId) return
-      const requestId = this.requestId
-      this.refreshing = true
-      this.refreshNotice = ''
-      try {
-        const path = '/api/catalog/' + this.media.catalogPath + '/' + encodeURIComponent(this.id) + '/refresh'
-        const {data} = await axiosAuth.post(path)
-        if (this.requestId !== requestId || data.workId !== this.data.workId) return
-        this.dataSetup(data)
-        this.refreshNotice = data.archive?.artworkPending ? 'Details saved. Some artwork will retry.' : 'Page details saved.'
-      } catch {
-        if (this.requestId === requestId) this.refreshNotice = 'Refresh unavailable. Showing the last saved details.'
-      } finally {
-        if (this.requestId === requestId) this.refreshing = false
       }
     },
     async setFavorite(mediaId, requestId = this.requestId) {
@@ -183,10 +150,6 @@ export default {
         console.log(err.message)
       }
     },
-    setAdded(val) {
-      this.added = val
-      if (!val) this.listItem = {}
-    },
     async updateFavorite(val) {
       try {
         const {getUser} = useUser()
@@ -198,35 +161,6 @@ export default {
           } else if (val === false) {
             await UserService.updateUser(user?._id, {removeFavorite: this.data})
             this.favorite = val
-          }
-        }
-      } catch(err) {
-        console.log(err.message)
-      }
-    },
-    async addToList(data) {
-      try {
-        const res = await MediaListService.createMediaListItem(data)
-        if(res.status === 201 || res.status === 200) {
-          if (res.data.binding?.mediaId) this.data.workId = res.data.binding.mediaId
-          this.listItem = res.data
-          this.added = true
-        }
-      } catch (err) {
-        console.log(err.message)
-      }
-    },
-    async addedCheck(id, requestId = this.requestId) {
-      try {
-        const {getUser} = useUser()
-        const {user} = getUser().value
-        if(user?._id) {
-          const mediaId = `${id}`
-          const listItem = await MediaListService.getUserMediaListItem(user?._id, this.media.type, mediaId)
-          const listExternalId = `${listItem?.entityRef?.externalId ?? listItem?.externalId ?? listItem?.mediaId ?? listItem?.animeId ?? ''}`
-          if(listItem && requestId === this.requestId && listExternalId === mediaId) {
-            this.added = true
-            this.listItem = listItem
           }
         }
       } catch(err) {
@@ -350,7 +284,7 @@ export default {
       const externalLinks = this.externalLinkValues(data)
       const animeAiringAt = this.animeAiringDate(data)
       const progressInfo = [
-        this.infoEntry(this.media.progressLabel.toLowerCase(), progressDisplay ?? data?.[this.media.totalField] ?? '---'),
+        ...(progressDisplay ? [this.infoEntry(this.media.progressLabel.toLowerCase(), progressDisplay)] : []),
       ].filter(Boolean)
 
       if (this.media.type === 'MANGA') {
@@ -408,7 +342,6 @@ export default {
         ...tvInfo,
         ...this.providerFactEntries(data),
         this.infoEntry('creators', (data.creators || []).map(credit => credit.role ? credit.name + ' (' + credit.role + ')' : credit.name)),
-        this.infoEntry('provider', source),
         this.infoEntry('genres', genres),
         this.infoEntry('romaji', data?.title?.romaji ?? '---'),
         this.infoEntry('english', data?.title?.english ?? '---'),

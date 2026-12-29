@@ -155,3 +155,26 @@ test('only administrators get a direct review link on a complete game',async () 
     expect(await render()).not.toContain('/admin?review=')
   } finally { setUser(null) }
 })
+
+test('games use the same media layout with source links and no public editing form',async () => {
+  const router=makeRouter()
+  await router.push('/games/'+id)
+  const game={...page(id),sources:[{source:'VNDB',externalId:'v17',url:'https://vndb.org/v17',metadata:{currentVersion:'1.2'}}]}
+  const html=await renderToString(createSSRApp({...Game,data:()=>({...Game.data(),game})},{id}).use(router))
+  expect(html).toContain('media-grid')
+  expect(html).toContain('href="https://vndb.org/v17"')
+  expect(html).toContain('1.2')
+  expect(html).not.toContain('Catalog editing')
+  expect(html).not.toContain('<form')
+  expect(html).not.toContain('Characters')
+})
+test('changing a game rating saves only the changed field on the existing account entry',async()=>{
+  const view=await gameView(id)
+  const prior={status:'playing',rating:6.5,progress:50,notes:'preserve',following:true,installedVersion:{value:'1.0'}}
+  GameService.state.mockResolvedValueOnce(prior)
+  await view.load()
+  view.draft.rating=8
+  GameService.save.mockResolvedValueOnce({...prior,rating:8})
+  await view.save()
+  expect(GameService.save).toHaveBeenCalledWith(id,{rating:8})
+})

@@ -1,261 +1,54 @@
 <template>
-  <form v-if="signedIn" class="tracking" @submit.prevent="saveTracking">
-    <p v-if="resume"><a :href="resume.url" rel="noreferrer">Resume {{ resume.chapter || 'reading' }}</a></p>
-    <section v-if="hasPlaces && binding" aria-label="Saved reading places">
-      <button type="button" :disabled="saving || loadingPlaces" :aria-expanded="showPlaces" @click="togglePlaces">
-        {{ showPlaces ? 'Hide saved places' : 'Saved places' }}
-      </button>
-      <template v-if="showPlaces">
-        <p>Choosing a place changes where you resume. Your completed chapter stays the same.</p>
-        <p v-if="edited">Save your list edits before choosing a place.</p>
-        <ol class="places">
-          <li v-for="entry of places" :key="entry.sourceKey + entry.eventKey">
-            <a :href="entry.resumeUrl" rel="noreferrer">{{ entry.resumeChapter ? 'Chapter ' + entry.resumeChapter : 'Saved page' }} · {{ entry.host }}</a>
-            <time :datetime="entry.observedAt">{{ new Date(entry.observedAt).toLocaleString() }}</time>
-            <span v-if="entry.resumeUrl === resume?.url && entry.resumeChapter === resume?.chapter">Current resume</span>
-            <button v-else type="button" :disabled="saving || loadingPlaces || edited" @click="choosePlace(entry)">Choose resume</button>
-          </li>
-        </ol>
-        <p v-if="loadingPlaces" role="status">Loading places…</p>
-        <button v-else-if="next" type="button" :disabled="saving" @click="loadPlaces(next)">Earlier places</button>
+  <form v-if="owner" aria-label="My list" class="tracking" @submit.prevent="save">
+    <small v-if="loading" role="status">Checking list…</small>
+    <template v-else-if="!loadError">
+      <template v-if="entry">
+        <select v-model="draft.status" aria-label="List status" :disabled="saving" @change="statusChanged">
+          <option value="planning">{{ media.activeStatus === 'reading' ? 'Plan to read' : 'Plan to watch' }}</option>
+          <option :value="media.activeStatus">{{ media.activeStatusLabel }}</option>
+          <option value="completed">Completed</option>
+          <option value="on-hold">On hold</option>
+          <option value="dropped">Dropped</option>
+          <option value="repeating">Repeating</option>
+          <option value="remove">Remove from list…</option>
+        </select>
+        <div v-if="draft.status === 'remove'" class="confirm">
+          <small>Remove this entry and its saved progress?</small>
+          <button type="button" :disabled="saving" @click="reset">Cancel</button>
+          <button type="button" :disabled="saving" @click="remove">Remove</button>
+        </div>
+        <template v-else>
+          <label v-if="media.type !== 'MOVIE'">{{ media.progressLabel }}
+            <input v-model.number="draft.progress" type="number" min="0" step="any" :disabled="saving">
+            <span v-if="total">/ {{ total }}</span>
+          </label>
+          <label>Rating
+            <input v-model.number="draft.rating" type="number" min="0" max="10" step="0.1" placeholder="—" :disabled="saving">
+            <span>/ 10</span>
+          </label>
+          <button v-if="dirty" :disabled="saving">{{ saving ? 'Saving…' : 'Save changes' }}</button>
+        </template>
       </template>
-    </section>
-    <section v-if="review" aria-labelledby="edition-review">
-      <h3 id="edition-review">Review edition</h3>
-      <p v-if="review.reason === 'duplicate-tracking'">You already track the matching edition. Both entries keep their own progress. Review both entries in your list before combining them.</p>
-      <p v-else-if="!review.choices.length">More evidence is needed to identify this edition. Your place is saved.</p>
-      <template v-else>
-        <p>Choose the edition you read. Your saved progress and rating will follow it.</p>
-        <button v-for="(choice, index) in review.choices" :key="choice.choiceId" type="button"
-                class="edition-choice" :disabled="saving || edited" @click="chooseEdition(choice.choiceId)">
-          {{ index + 1 }}. {{ choice.evidence.title }}
-          · {{ choice.evidence.format || choice.evidence.kind }}
-          <span v-for="credit in choice.evidence.creators" :key="credit.name + credit.role">
-            · {{ credit.name }} {{ credit.role }}
-          </span>
-          <small v-if="choice.evidence.aliases?.length">{{ choice.evidence.aliases.join(', ') }}</small>
-          <small v-if="choice.evidence.synopsis">{{ choice.evidence.synopsis }}</small>
-        </button>
-      </template>
-    </section>
-    <label>Status
-      <select v-model="personal.status" :disabled="saving">
-        <option value="planning">Planning</option>
-        <option :value="readingKind ? 'reading' : 'watching'">{{ readingKind ? 'Reading' : 'Watching' }}</option>
-        <option value="completed">Completed</option>
-        <option value="on-hold">On hold</option>
-        <option value="dropped">Dropped</option>
-        <option value="repeating">Repeating</option>
-      </select>
-    </label>
-    <label>Rating <input v-model.number="personal.rating" type="number" min="0" max="10" step="0.1" :disabled="saving"></label>
-    <label v-if="readingKind">Completed chapter <input v-model.trim="personal.completedChapter" maxlength="64" :disabled="saving"></label>
-    <label v-if="readingKind">Resume chapter <input v-model.trim="personal.resumeChapter" maxlength="64" :disabled="saving"></label>
-    <label v-else>Progress <input v-model.number="personal.progress" type="number" min="0" :disabled="saving"></label>
-    <button type="submit" :disabled="saving">{{ binding ? 'Save list changes' : 'Add to my list' }}</button>
-    <p v-if="trackingMessage" :role="trackingError ? 'alert' : 'status'">{{ trackingMessage }}</p>
+      <button v-else :disabled="saving">{{ saving ? 'Adding…' : 'Add to List' }}</button>
+    </template>
+    <small v-if="message && (error || !dirty)" :role="error ? 'alert' : 'status'">{{ message }}</small>
+    <button v-if="loadError" type="button" @click="load">Check list again</button>
   </form>
 </template>
 
 <script setup>
-import {computed,ref,watch} from 'vue'
-import {useRouter} from 'vue-router'
-import useUser from '../../composables/user'
-import {axiosAuth} from '../../axiosInterceptor'
-
+import {useMediaTracking} from './useMediaTracking'
 const props = defineProps({edition:{type:Object,required:true}})
-const emit = defineEmits(['binding','saved','error'])
-const edition = computed(() => props.edition)
-const signedIn = computed(() => useUser().getUser().value.user?._id)
-const readingKind = computed(() => ['MANGA','MANHWA','MANHUA','WEBCOMIC'].includes(edition.value?.kind))
-const router = useRouter()
-const review = ref(null)
-const binding = ref(null), resume = ref(null), saving = ref(false), trackingMessage = ref(''), trackingError = ref(false)
-const emptyPersonal = () => ({status:'planning',rating:null,progress:null,completedChapter:null,resumeChapter:null})
-const personal = ref(emptyPersonal())
-const hasPlaces = ref(false), showPlaces = ref(false), places = ref([]), next = ref(null), loadingPlaces = ref(false)
-const edited = computed(() => binding.value && Object.keys(emptyPersonal()).some(field =>
-  (personal.value[field] ?? null) !== (binding.value.tracking[field] ?? null)))
-let visit = 0
-const current = (token, owner) => token === visit && owner === signedIn.value
-function resetPlaces() {
-  showPlaces.value = false
-  places.value = []
-  next.value = null
-}
-function acceptTracking(data, owner) {
-  if (data.ownerId !== owner) throw new Error('Sign-in changed.')
-  binding.value = data.binding
-  emit('binding', data.binding, !!data.editionReview)
-  review.value = data.editionReview ?? null
-  hasPlaces.value = data.hasReadingSources === true
-  resume.value = data.resume?.url?.startsWith('https://') ? data.resume : null
-  personal.value = data.binding ? {...data.binding.tracking} : emptyPersonal()
-}
-async function togglePlaces() {
-  if (showPlaces.value) return resetPlaces()
-  showPlaces.value = true
-  await loadPlaces()
-}
-async function loadPlaces(after) {
-  const token = visit, owner = signedIn.value
-  const {trackingId,trackingRevision,mediaId} = binding.value
-  loadingPlaces.value = true
-  try {
-    const {data} = await axiosAuth.get('/api/work-tracking/' + mediaId + '/positions',{params:{after}})
-    if (!current(token,owner) || !showPlaces.value) return
-    if (data.ownerId !== owner || data.trackingId !== trackingId || data.mediaId !== mediaId ||
-        data.trackingRevision !== trackingRevision || binding.value?.trackingRevision !== trackingRevision) throw new Error()
-    const page = data.entries.map(entry => {
-      const url = new URL(entry.resumeUrl)
-      if (url.protocol !== 'https:' || url.username || url.password) throw new Error()
-      return {...entry,host:url.host}
-    })
-    places.value.push(...page)
-    next.value = data.next
-  } catch {
-    if (!current(token,owner)) return
-    resetPlaces()
-    trackingError.value = true
-    trackingMessage.value = 'Unable to verify these places. Reload to check your latest progress.'
-  } finally {
-    if (current(token,owner)) loadingPlaces.value = false
-  }
-}
-async function choosePlace(entry) {
-  if (saving.value || loadingPlaces.value || edited.value) return
-  const token = visit, owner = signedIn.value
-  const {trackingId,trackingRevision,mediaId} = binding.value
-  const path = '/api/work-tracking/' + mediaId
-  saving.value = true
-  trackingError.value = false
-  trackingMessage.value = ''
-  try {
-    const {data:receipt} = await axiosAuth.post(path + '/resume', {
-      trackingId,baseTrackingRevision:trackingRevision,baseSourceRevision:entry.sourceRevision,
-      sourceKey:entry.sourceKey,eventKey:entry.eventKey,
-    },{headers:{'Idempotency-Key':crypto.randomUUID(),'X-OmniList-Owner':owner}})
-    if (!current(token,owner)) return
-    const {data} = await axiosAuth.get(path,{params:{ownerProof:1}})
-    if (!current(token,owner)) return
-    if (data.binding?.trackingId !== trackingId || data.binding.trackingRevision !== receipt.binding.trackingRevision ||
-        data.resume?.url !== entry.resumeUrl || data.resume.chapter !== entry.resumeChapter) throw new Error()
-    acceptTracking(data,owner)
-    resetPlaces()
-    trackingMessage.value = 'Resume place verified in your account.'
-  } catch {
-    if (!current(token,owner)) return
-    trackingError.value = true
-    trackingMessage.value = 'Could not verify your choice. Reload to check the saved place before retrying.'
-  } finally {
-    if (current(token,owner)) saving.value = false
-  }
-}
-watch([() => edition.value?.id, signedIn], async ([id, owner], _, onCleanup) => {
-  const request = new AbortController()
-  visit++
-  onCleanup(() => { visit++; request.abort() })
-  resetPlaces()
-  loadingPlaces.value = false
-  hasPlaces.value = false
-  binding.value = null
-  review.value = null
-  resume.value = null
-  personal.value = emptyPersonal()
-  trackingMessage.value = ''
-  saving.value = false
-  trackingError.value = false
-  if (!id || !owner || ['GAME','VN','AVN'].includes(edition.value.kind)) return
-  saving.value = true
-  try {
-    const {data} = await axiosAuth.get('/api/work-tracking/' + id, {params:{ownerProof:1},signal:request.signal})
-    if (request.signal.aborted) return
-    acceptTracking(data,owner)
-  } catch (failure) {
-    if (!request.signal.aborted) {
-      emit('error')
-      trackingError.value = true
-      trackingMessage.value = failure.response?.data?.message ?? 'Unable to read your list.'
-    }
-  } finally {
-    if (!request.signal.aborted) saving.value = false
-  }
-},{immediate:true})
-
-async function chooseEdition(choiceId) {
-  if (saving.value || edited.value || !review.value || !binding.value) return
-  const token = visit, owner = signedIn.value
-  const {batchId,sourceKey,evidenceRevision} = review.value
-  const {mediaId,mediaRevision,trackingRevision} = binding.value
-  saving.value = true
-  trackingMessage.value = ''
-  try {
-    const {data} = await axiosAuth.post('/api/work-tracking/' + mediaId + '/review', {
-      batchId,sourceKey,choiceId,mediaRevision,trackingRevision,baseEvidenceRevision:evidenceRevision,
-    },{headers:{'X-OmniList-Owner':owner}})
-    if (current(token,owner)) await router.replace('/manga/' + data.binding.mediaId)
-  } catch (failure) {
-    if (!current(token,owner)) return
-    trackingError.value = true
-    trackingMessage.value = failure.response?.data?.code === 'duplicate_tracking'
-      ? 'You already track that edition. Both entries and their progress are unchanged.'
-      : 'Could not apply this choice. Reload to review the latest progress and editions.'
-  } finally {
-    if (current(token,owner)) saving.value = false
-  }
-}
-
-async function saveTracking() {
-  if (saving.value) return
-  const token = visit, owner = signedIn.value
-  const {id} = edition.value
-  const {status,rating,progress,completedChapter,resumeChapter} = personal.value
-  const patch = {status, rating:rating === '' ? null : rating,
-    ...(readingKind.value ? {completedChapter:completedChapter || null,resumeChapter:resumeChapter || null} :
-      {progress:progress === '' ? null : progress})}
-  saving.value = true
-  trackingError.value = false
-  trackingMessage.value = ''
-  try {
-    const {data} = await axiosAuth.put('/api/work-tracking/' + id, {baseRevision:binding.value?.trackingRevision ?? 0,patch},
-      {headers:{'X-OmniList-Owner':owner}})
-    if (!current(token,owner)) return
-    resetPlaces()
-    binding.value = data.binding
-    emit('saved', data.binding)
-    personal.value = {...data.binding.tracking}
-    if (resume.value && resume.value.chapter !== data.binding.tracking.resumeChapter) resume.value = null
-    trackingMessage.value = 'Saved to your list.'
-  } catch (failure) {
-    if (!current(token,owner)) return
-    trackingError.value = true
-    trackingMessage.value = failure.response?.data?.message ?? 'Unable to save to your list.'
-  } finally {
-    if (current(token,owner)) saving.value = false
-  }
-}
-
+const {owner,media,entry,total,draft,loading,saving,loadError,message,error,dirty,
+  reset,statusChanged,load,save,remove} = useMediaTracking(props)
 </script>
 
 <style scoped>
-.tracking {
-  display: flex;
-  flex-wrap: wrap;
-  gap: .75rem;
-  align-items: end;
-  overflow-wrap: anywhere;
-  padding-block: 1rem;
-  border-bottom: 1px solid var(--clr-border);
-}
-.tracking :is(section, p) { flex-basis: 100%; }
-.tracking label { display: grid; gap: .25rem; flex: 1 1 9rem; min-width: 0; }
-.tracking :is(input, select) { width: 100%; min-width: 0; padding: .45rem; }
-.tracking a { color: var(--clr-primary-400); }
-.edition-choice { display: block; width: 100%; height: auto; white-space: normal; text-align: left; margin-block: .5rem; padding: .75rem; }
-.edition-choice small { display: block; }
-.places { padding-inline-start: 1.25rem; }
-.places li { margin-block: 1rem; }
-.places time { display: block; margin-block-end: .35rem; }
-form :is(select, input, button) { max-width: 100%; box-sizing: border-box; }
-form button { height: auto; padding: .6rem .9rem; white-space: normal; }
+.tracking, .confirm { display:grid; gap:.4rem; min-width:0; font-size:var(--txt-small); overflow-wrap:anywhere; }
+label { display:flex; flex-wrap:wrap; align-items:center; gap:.25rem; }
+input, select { color:var(--clr-text); background:var(--clr-bg); border:1px solid var(--clr-border); padding:.25rem; min-width:0; border-radius:var(--radius-sm); }
+input { margin-inline-start:auto; width:4.25rem; max-width:100%; }
+select,button { width:100%; max-width:100%; }
+button { cursor:pointer; color:var(--clr-btn); background-color:var(--clr-btn-bg); border-radius:var(--radius-sm); padding:.4rem; min-height:2rem; }
+button:disabled { cursor:wait; }
 </style>

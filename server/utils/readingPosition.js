@@ -17,4 +17,21 @@ function splitBoundary(media, labels) {
     return numbers.includes(null) ? 'mixed-source' : null
 }
 
-module.exports = {chapterNumber, splitBoundary}
+// Old browser imports can have a numbered position but zero list progress.
+// Preserve manual corrections, explicit progress from imports and nonnumeric
+// editions. A current page is not evidence of chapter or series completion.
+function listProgress(item) {
+    if (item.progressUnit !== 'chapters' || item.companion?.progressOrigin === 'manual' ||
+        item.progress > 0 && item.companion?.progressOrigin !== 'reader') return item.progress
+    const chapters = [item.companion?.completedChapter, item.companion?.resumeChapter]
+        .map(chapterNumber).filter(value => value !== null && value <= 1e9)
+    return chapters.length ? Math.max(...chapters) : item.progress
+}
+
+function publicListProgress(item) {
+    if (item.progressUnit !== 'chapters' || item.companion?.progressOrigin === 'manual') return item.progress
+    const progress = item.companion?.progressOrigin === 'reader' ? -1 : item.progress
+    return progress > 0 ? progress : chapterNumber(item.companion?.completedChapter) ?? progress
+}
+
+module.exports = {chapterNumber, splitBoundary, listProgress, publicListProgress}

@@ -22,7 +22,25 @@ function createVndbProvider(request = requestJson) {
         if (!Array.isArray(data?.results)) throw new GameError('Invalid VNDB response', 502, 'schema_mismatch')
         return {results: data.results.map(normalizeVn), more: typeof data.more === 'boolean' ? data.more : null}
     }
+    // Age is release data, not the cover's sexuality score. Only surface
+    // works with an official all-ages release and no known adult edition.
+    const ageFilters = [
+        ['release','=', ['and',['minage','=',0],['official','=',1]]],
+        ['release','!=',['or',['minage','=',18],['has_ero','=',1]]],
+    ]
     return {
+        browse: (search, page, includeAdult) => {
+            const filters = includeAdult ? [] : [...ageFilters]
+            if (search) filters.push(['search','=',search])
+            const filter = filters.length > 1 ? ['and',...filters] : filters[0] ?? ['votecount','>',0]
+            return query({filters:filter,
+                sort:search ? 'searchrank' : 'votecount',reverse:!search,results:20,page})
+        },
+        async publicDetail(id) {
+            const data = await query({filters:['and',['id','=',sourceIdentity('VNDB',id).externalId],...ageFilters],results:1})
+            if (!data.results[0]) throw new GameError('No all-ages listing available.',404,'not_found')
+            return {...data.results[0], allAges:true}
+        },
         search: (search, page = 1) => query({filters: ['search', '=', search], sort: 'searchrank', results: 20, page}),
         async detail(id) {
             const data = await query({filters: ['id', '=', sourceIdentity('VNDB', id).externalId], results: 1})

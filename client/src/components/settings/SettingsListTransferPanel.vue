@@ -10,7 +10,6 @@
       <button :disabled="busy" @click="download('csv', true)">Download CSV template</button>
     </div>
     <p>For manually maintained game or AVN lists, use the CSV template. An F95 thread ID can create a game link; VNDB games must already be imported into the catalog. Books use Open Library work IDs, and films/TV use TMDB IDs.</p>
-    <LocalGenImport />
     <form class="transfer-form" @submit.prevent="upload">
       <label>File format<select v-model="format" :disabled="busy" @change="resetPreview">
         <option value="omnilist-json">OmniList JSON</option><option value="omnilist-csv">OmniList CSV</option>
@@ -63,10 +62,9 @@
 </template>
 <script>
 import Transfer, {readListFile} from '../../services/ListTransferService'
-import LocalGenImport from './LocalGenImport.vue'
 import SettingsLibraryBackup from './SettingsLibraryBackup.vue'
 export default {
-  components: {LocalGenImport,SettingsLibraryBackup},
+  components: {SettingsLibraryBackup},
   data: () => ({format: 'omnilist-json', scoreFormat: '', mediaType: 'ANIME', file: null, preview: null, result: null, selected: [], matches: {}, mode: 'skip', page: 1, busy: false, activity: '', error: '', message: ''}),
   computed: {
     counts() { return (this.preview?.rows ?? []).reduce((counts, row) => ({...counts, [row.state]: (counts[row.state] ?? 0) + 1}), {}) },

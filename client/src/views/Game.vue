@@ -1,106 +1,93 @@
 <template>
-  <div class="game-page">
-    <router-link to="/games">← Games</router-link>
-    <p v-if="error" role="alert">{{ error }}</p><p v-if="message" role="status">{{ message }}</p>
-    <p v-if="loading">Loading game…</p>
-    <template v-if="game">
-      <p v-if="game.workState === 'details-under-review'" role="status">
-        Details needed<span v-if="game.missing?.length"> · Missing {{ game.missing.join(' and ') }}</span>
-      </p>
-      <header class="game-heading"><div><h1>{{ game.title.userPreferred }}</h1><p>{{ game.classifications.join(' · ') || 'Unclassified game' }} · OmniList {{ game.id }}</p></div><button :disabled="loading || busy" @click="load">Reload</button></header>
-      <img v-if="game.adult === 'non-adult' && game.coverImage?.large?.startsWith('/api/catalog/artwork/')"
-           class="game-cover" :src="game.coverImage.large + '?w=720'" :alt="game.title.userPreferred">
-      <p v-if="game.developer || game.engine">{{ [game.developer,game.engine].filter(Boolean).join(' · ') }}</p>
-      <p v-if="game.aliases?.length">Also known as {{ game.aliases.join(' · ') }}</p>
-      <p class="game-description">{{ game.description || 'No description has been added yet.' }}</p>
-      <p>OmniList rating: {{ game.communityRating.count ? `${game.communityRating.average.toFixed(1)} / 10 (${game.communityRating.count} ratings)` : 'Not rated yet' }}</p>
-      <section class="game-panel">
-        <div class="game-heading"><h2>Sources</h2><button v-if="loggedIn" :disabled="locked" @click="refresh">Check for updates</button></div>
-        <article v-for="source in game.sources" :key="source.id" class="game-source">
-          <h3><a :href="source.url" target="_blank" rel="noopener noreferrer">{{ source.source }} · {{ source.externalId }}</a></h3>
-          <dl class="game-facts">
-            <template v-if="source.metadata.currentVersion"><dt>Current version</dt><dd>{{ source.metadata.currentVersion }} <span v-if="source.source === 'F95'">· {{ compareVersion(source) }}</span></dd></template>
-            <template v-if="source.metadata.status"><dt>Status</dt><dd>{{ source.metadata.status }}</dd></template>
-            <template v-if="source.metadata.developer"><dt>Developer</dt><dd>{{ source.metadata.developer }}</dd></template>
-            <template v-if="source.metadata.tags?.length"><dt>Tags</dt><dd>{{ source.metadata.tags.join(' · ') }}</dd></template>
-            <template v-if="source.metadata.rating?.average != null"><dt>{{ source.source }} rating</dt><dd>{{ source.metadata.rating.average }} / {{ source.metadata.rating.scale }} ({{ source.metadata.rating.count }} votes)</dd></template>
-            <template v-if="source.metadata.sourceUpdatedAt"><dt>Source update</dt><dd>{{ date(source.metadata.sourceUpdatedAt) }} (indexer observed)</dd></template>
-            <template v-if="source.lastSuccessAt"><dt>Last successful check</dt><dd>{{ date(source.lastSuccessAt) }}{{ source.stale ? ' · May be out of date' : '' }}</dd></template>
-          </dl>
-          <p v-if="source.error">Refresh unavailable ({{ source.error.code }}). Saved metadata is retained.</p>
-          <p v-else-if="!source.lastSuccessAt">{{ ['STEAM', 'ITCHIO'].includes(source.source) ? 'Storefront link' : 'Link saved; metadata has not been fetched.' }}</p>
-        </article>
-        <form v-if="loggedIn" class="game-toolbar" @submit.prevent="linkSource">
-          <label>Additional source<select v-model="link.source"><option>VNDB</option><option>F95</option><option>STEAM</option><option>ITCHIO</option></select></label>
-          <label>ID or URL<input v-model="link.externalId" required maxlength="500"></label><button :disabled="locked">{{ isAdmin ? 'Attach source' : 'Suggest source' }}</button>
-        </form>
-        <p v-if="loggedIn && !isAdmin">Source suggestions are reviewed before linking shared game records.</p>
-      </section>
-      <section class="game-panel">
-        <h2>Your library</h2>
-        <p v-if="!loggedIn"><router-link to="/login">Log in</router-link> to track this game.</p>
-        <p v-else-if="stateLoading">{{ loading ? 'Loading your library…' : 'Reload to see your saved library entry.' }}</p>
-        <template v-else>
-          <p>Follow release updates independently of your play status. Clear the installed version when you uninstall. Your rating, play status, and progress note stay in your library.</p>
-          <form class="game-state" @submit.prevent="save">
-            <label>Play status<select v-model="draft.status"><option value="planning">Planning</option><option value="playing">Playing</option><option value="caught-up">Caught up</option><option value="completed">Completed</option><option value="on-hold">On hold</option><option value="dropped">Dropped</option></select></label>
-            <label>Your rating<select v-model.number="draft.rating"><option :value="0">Unrated</option><option v-if="draft.rating > 0 && !Number.isInteger(draft.rating)" :value="draft.rating">{{ draft.rating }} / 10</option><option v-for="rating in 10" :key="rating" :value="rating">{{ rating }} / 10</option></select></label>
-            <label>Progress (%)<input v-model.number="draft.progress" type="number" min="0" max="100" step="1" required></label>
-            <label><input v-model="draft.following" type="checkbox"> Follow release updates</label>
-            <fieldset v-for="version in versionFields" :key="version.key"><legend>{{ version.label }}</legend>
-              <label>Version<input v-model="draft[version.key].value" maxlength="120"></label>
-              <label>Source<select v-model="draft[version.key].sourceRecordId"><option value="">Unspecified</option><option v-for="source in game.sources" :key="source.id" :value="source.id">{{ source.source }} {{ source.externalId }}</option></select></label>
-              <label>Channel (optional)<input v-model="draft[version.key].channel" maxlength="80" placeholder="Public, supporter…"></label>
-              <label>Platform (optional)<input v-model="draft[version.key].platform" maxlength="80" placeholder="Windows, Linux…"></label>
-            </fieldset>
-            <label class="game-wide">Personal tags (comma separated)<input v-model="tags" maxlength="1830"></label>
-            <label class="game-wide">Progress note (optional)<textarea v-model="draft.notes" rows="5" maxlength="10000"></textarea></label>
-            <div class="game-toolbar game-wide"><button :disabled="locked || stateLoading">{{ saved ? 'Save changes' : 'Add to library' }}</button><button v-if="saved" type="button" :disabled="locked" @click="remove">Remove from library</button><button type="button" :disabled="locked" @click="toggleFavorite">{{ favorite ? 'Remove favorite' : 'Favorite' }}</button></div>
-          </form>
-        </template>
-      </section>
-      <section v-if="isAdmin" class="game-panel">
-        <h2>Catalog editing</h2>
-        <router-link :to="{name:'AdminPanel',query:{review:game.id}}">Review details or compare a duplicate</router-link>
-        <form class="game-state" @submit.prevent="classify">
-          <label><input v-model="editor.classifications" type="checkbox" value="VN"> Visual novel</label><label><input v-model="editor.classifications" type="checkbox" value="AVN"> Adult visual novel</label>
-          <label>Content classification<select v-model="editor.adult"><option value="unknown">Unknown</option><option value="adult">Adult</option><option value="non-adult">Non-adult</option></select></label>
-          <label>Title override<input v-model="editor.title" maxlength="500" placeholder="Use source title"></label>
-          <label>Description override<textarea v-model="editor.description" maxlength="30000" rows="4" placeholder="Use source description"></textarea></label>
-          <p v-if="game.workState === 'details-under-review'">The details flag clears when the entry has a title and description.</p>
-          <button :disabled="locked">Save catalog changes</button>
-        </form>
-        <h3>Pending source suggestions</h3><p v-if="!suggestions.length">No pending suggestions.</p>
-        <ul>
-          <li v-for="suggestion in suggestions" :key="suggestion._id">
-            <a :href="suggestion.url" target="_blank" rel="noopener noreferrer">{{ suggestion.source }} {{ suggestion.externalId }}</a>
-            <span v-if="suggestion.title"> · {{ suggestion.title }}<template v-if="suggestion.developer"> · {{ suggestion.developer }}</template></span>
-            <router-link v-if="suggestion.otherGameId" :to="'/games/' + suggestion.otherGameId">Compare existing page</router-link>
-            <button v-else :disabled="locked" @click="acceptSuggestion(suggestion)">Attach this source</button>
-          </li>
-        </ul>
-      </section>
-      <MediaDiscussions section="discussions" :discussions="discussions" :subject="game.title.userPreferred" :subject-id="game.id" :entity-ref="game.entityRef" media-type="GAME" source="OMNILIST" :is-authenticated="loggedIn" />
-      <MediaReviews section="reviews" :reviews="reviews" :subject="game.title.userPreferred" :subject-id="game.id" :entity-ref="game.entityRef" media-type="GAME" source="OMNILIST" :is-authenticated="loggedIn" />
+  <p v-if="error" role="alert">{{ error }}</p>
+  <p v-if="message" role="status">{{ message }}</p>
+  <p v-if="loading && !game" role="status">Loading game…</p>
+  <MediaComponent v-if="game" :key="game.id" :data="media" :info="info"
+                  :reviews="reviews" :discussions="discussions" :favorite="favorite" :added="saved">
+    <template #actions>
+      <router-link v-if="!loggedIn" class="list-button" to="/login">Log in to add</router-link>
+      <button v-else-if="game.providerPreview" class="list-button" :disabled="locked" @click="enroll">Add to List</button>
+      <template v-else>
+        <button class="list-button" :disabled="locked || stateLoading" @click="$refs.edit.showModal()">
+          {{ saved ? 'Edit my list' : 'Add to List' }}
+          <small v-if="saved">{{ statuses[draft.status] }}{{ draft.rating ? ' · ' + draft.rating + '/10' : '' }}</small>
+        </button>
+        <button class="heart" :aria-pressed="favorite" :aria-label="favorite ? 'Remove favorite' : 'Favorite'"
+                :disabled="locked || stateLoading" @click="toggleFavorite"><i class="fas fa-heart"></i></button>
+      </template>
     </template>
-  </div>
+    <template #tracking>
+      <router-link v-if="isAdmin && !game.providerPreview" class="admin-link"
+                   :to="{name:'AdminPanel',query:{review:game.id}}">Review catalog details</router-link>
+      <p v-if="game.providerPreview">VNDB preview · Add this visual novel to your list to save it on OmniList.</p>
+    </template>
+  </MediaComponent>
+  <dialog v-if="loggedIn && game && !game.providerPreview" ref="edit" :key="game.id" aria-labelledby="edit-game-title"
+          @close="resetDraft" @cancel="busy && $event.preventDefault()">
+    <form @submit.prevent="save">
+      <h2 id="edit-game-title">{{ game.title.userPreferred }}</h2>
+      <p v-if="error" role="alert">{{ error }}</p>
+      <label>Play status
+        <select v-model="draft.status"><option v-for="(label,key) in statuses" :key="key" :value="key">{{ label }}</option></select>
+      </label>
+      <label>Rating out of 10
+        <input v-model.number="draft.rating" type="number" min="0" max="10" step="any" required>
+        <small>0 means unrated</small>
+      </label>
+      <label>Progress (%)
+        <input v-model.number="draft.progress" type="number" min="0" max="100" step="any" required>
+      </label>
+      <label>Played version <input v-model.trim="draft.playedVersion.value" maxlength="120"></label>
+      <label class="wide"><input type="checkbox" v-model="draft.following"> Follow releases</label>
+      <label class="wide">Private note<textarea v-model="draft.notes" rows="3" maxlength="10000"></textarea></label>
+      <div class="wide buttons">
+        <button v-if="saved" type="button" :disabled="locked" @click="remove">Remove from list</button>
+        <button type="button" :disabled="busy" @click="$refs.edit.close()">Cancel</button>
+        <button :disabled="locked || stateLoading">{{ saved ? 'Save changes' : 'Add to List' }}</button>
+      </div>
+    </form>
+  </dialog>
 </template>
 <script>
 import useUser from '../composables/user'
 import GameService, {errorMessage} from '../services/GameService'
 import ThreadService from '../services/ThreadService'
-import MediaDiscussions from '../components/media/MediaDiscussions.vue'
-import MediaReviews from '../components/media/MediaReviews.vue'
-const emptyVersion = () => ({value: '', sourceRecordId: '', channel: '', platform: ''})
-const versionFields = [{key: 'playedVersion', label: 'Played version'}, {key: 'installedVersion', label: 'Installed version'}, {key: 'savedVersion', label: 'Saved game version'}]
-const versionsFrom = (state = {}) => Object.fromEntries(versionFields.map(({key}) => [key, {...emptyVersion(), ...state[key], sourceRecordId: state[key]?.sourceRecordId ?? ''}]))
-const emptyState = () => ({status: 'planning', rating: 0, progress: 0, notes: '', following: false, ...versionsFrom()})
+import MediaComponent from '../components/media/MediaComponent.vue'
+const statuses = {planning:'Plan to play', playing:'Playing', 'caught-up':'Caught up', completed:'Completed', 'on-hold':'On hold', dropped:'Dropped'}
+const emptyState = () => ({status:'planning',rating:0,progress:0,notes:'',following:false,playedVersion:{value:''}})
 export default {
-  components: {MediaDiscussions, MediaReviews},
+  components: {MediaComponent},
   props: {id: String},
   setup() { const {getUser, getIsLoggedIn} = useUser(); return {session: getUser(), loggedIn: getIsLoggedIn()} },
-  data: () => ({game: null, loading: false, busy: false, stale: false, stateLoading: false, error: '', message: '', draft: emptyState(), saved: false, favorite: false, tags: '', discussions: [], reviews: [], suggestions: [], link: {source: 'F95', externalId: ''}, editor: {classifications: [], adult: 'unknown', title: ''}, loadRun: 0, versionFields}),
+  data: () => ({game: null, loading: false, busy: false, stale: false, stateLoading: false, error: '', message: '', draft: emptyState(), saved: false, favorite: false, original: null, discussions: [], reviews: [], suggestions: [], loadRun: 0, statuses}),
   computed: {
+    media() {
+      const cover = this.game.coverImage?.large
+      return {...this.game,mediaType:'GAME',bannerImage:cover, title:{english:this.game.title.userPreferred}}
+    },
+    info() {
+      const game = this.game
+      const rows = []
+      const add = (title,...items) => {
+        const values = items.filter(Boolean).map(value=>({value}))
+        if (values.length) rows.push({title,values})
+      }
+      const sources = game.sources ?? []
+      const metadata = sources.map(s=>s.metadata ?? {})
+      const first = field => metadata.find(m=>m[field])?.[field]
+      const vn = [...(game.classifications || []),game.kind].some(c=>['VN','AVN'].includes(c))
+      add('Format', vn ? 'Visual novel' : 'Game')
+      if (sources.length) rows.push({title:'Sources',values:sources.map(s=>({value:s.source+' · '+s.externalId,url:s.url}))})
+      add('Developer',game.developer || first('developer'))
+      add('Version',first('currentVersion'))
+      add('Status',first('status'))
+      add('Released',first('releaseDate'))
+      add('Engine',game.engine)
+      if (game.communityRating?.count) add('OmniList score',game.communityRating.average.toFixed(1)+' / 10')
+      add('Other titles',...(game.aliases || []))
+      add('Tags',...(first('tags') || []))
+      return rows
+    },
     gameId() { return this.id ?? this.$route.params.id },
     isAdmin() { return this.session?.user?.role === 'ADMIN' },
     viewer() { return this.loggedIn ? this.session?.user?._id ?? true : false },
@@ -110,17 +97,15 @@ export default {
   mounted() { this.load() },
   beforeUnmount() { ++this.loadRun },
   methods: {
-    date(value) { return new Date(value).toLocaleString() },
-    compareVersion(source) {
-      const version = this.draft.installedVersion
-      if (!version.value || version.sourceRecordId !== source.id || version.channel || version.platform) return 'Version comparison unknown'
-      return version.value.trim() === source.metadata.currentVersion.trim() ? 'Matches entered installed version' : 'Different from entered installed version'
+    enroll() {
+      return this.action(id=>GameService.import('VNDB',id,this.game.title.userPreferred),
+        result=>this.$router.replace({name:'Game',params:{id:result.id}}))
     },
     async load() {
       const run = ++this.loadRun, id = this.gameId
-      this.busy = false; this.stale = false; this.message = ''; this.link = {source:'F95',externalId:''}
+      this.busy = false; this.stale = false; this.message = ''
       this.suggestions = []; this.discussions = []; this.reviews = []; this.favorite = false
-      this.loading = true; this.error = ''; this.game = null; this.saved = false; this.draft = emptyState(); this.tags = ''; this.stateLoading = true
+      this.loading = true; this.error = ''; this.game = null; this.saved = false; this.draft = emptyState(); this.original = null; this.stateLoading = true
       try {
         const game = await GameService.detail(id)
         if (run !== this.loadRun || this.gameId !== id) return
@@ -130,29 +115,40 @@ export default {
           if (failure && run === this.loadRun) this.error = 'Could not open the current game page. Reload to try again.'
           return
         }
-        this.game = game; this.editor = {classifications: [...game.classifications], adult: game.adult,
-          title: game.provenance.title.manual ? game.title.userPreferred : '',
-          description: game.provenance.description.manual ? game.description : ''}
+        this.game = game
+        if (game.providerPreview) return
         this.favorite = (this.session?.user?.userProfile?.favorites?.mediaFavorites ?? []).some(item => item.media?.entityRef?.key === game.entityRef.key)
-        const results = await Promise.allSettled([ThreadService.getDiscussionsByMedia('GAME', id), ThreadService.getReviewsByMedia('GAME', id), this.loggedIn ? GameService.state(id) : null, this.isAdmin ? GameService.suggestions(id) : [], this.loggedIn ? GameService.favoriteState(id) : {favorite: false}])
-        if (run !== this.loadRun || this.gameId !== id) return
-        this.discussions = results[0].status === 'fulfilled' ? results[0].value : []
-        this.reviews = results[1].status === 'fulfilled' ? results[1].value : []
-        this.favorite = results[4].status === 'fulfilled' && results[4].value.favorite
-        this.suggestions = results[3].status === 'fulfilled' ? results[3].value : []
-        if (results[2].status === 'rejected') { this.error = errorMessage(results[2].reason); return }
-        const state = results[2].value
-        if (state) this.setState(state)
-        const failure = results.find(result => result.status === 'rejected')
-        if (failure) this.error = errorMessage(failure.reason)
-        this.stateLoading = false
+        // Reviews and moderation can arrive independently of list state.
+        const current=()=>run===this.loadRun && this.gameId===id
+        const populate=async (key,promise)=>{
+          try {
+            const rows=await promise
+            if (current()) this[key]=rows ?? []
+          } catch { /* An unavailable secondary section cannot block the list. */ }
+        }
+        void populate('reviews',ThreadService.getReviewsByMedia('GAME',id))
+        void populate('discussions',ThreadService.getDiscussionsByMedia('GAME',id))
+        if (this.isAdmin) void populate('suggestions',GameService.suggestions(id))
+        if (this.loggedIn) {
+          const [state,favorite] = await Promise.allSettled([GameService.state(id),GameService.favoriteState(id)])
+          if (!current()) return
+          if (state.status==='rejected') throw state.reason
+          this.setState(state.value)
+          if (favorite.status==='fulfilled') this.favorite=favorite.value.favorite
+        }
+        this.stateLoading=false
       } catch (error) { if (run === this.loadRun) this.error = errorMessage(error) }
       finally { if (run === this.loadRun) this.loading = false }
     },
     setState(state) {
-      this.saved = true
-      this.draft = {status: state.status, rating: Math.max(0, state.rating ?? 0), progress: Math.max(0, state.progress ?? 0), notes: state.notes ?? '', following: state.following ?? false, ...versionsFrom(state)}
-      this.tags = (state.personalTags ?? []).join(', ')
+      this.original = state
+      this.saved = !!state
+      this.resetDraft()
+    },
+    resetDraft() {
+      const state = this.original
+      this.draft = state ? {status:state.status,rating:Math.max(0,state.rating ?? 0),progress:Math.max(0,state.progress ?? 0),
+        notes:state.notes ?? '',following:state.following ?? false,playedVersion:{value:state.playedVersion?.value ?? ''}} : emptyState()
     },
     async action(send, apply) {
       if (this.locked) return
@@ -170,31 +166,23 @@ export default {
     },
     save() {
       if (this.stateLoading) return
-      return this.action(id => GameService.save(id, {...this.draft,
-        installedVersion: this.draft.installedVersion.value.trim() ? this.draft.installedVersion : null,
-        personalTags: this.tags.split(',').map(tag => tag.trim()).filter(Boolean)}),
-      state => { this.setState(state); this.message = 'Library saved.' })
+      const {playedVersion,...fields} = this.draft
+      // Do not resend untouched tracking fields or desktop installation data.
+      const patch = Object.fromEntries(Object.entries(fields).filter(([key,value])=>value!==this.original?.[key]))
+      if (playedVersion.value !== (this.original?.playedVersion?.value ?? '')) patch.playedVersion = {...this.original?.playedVersion,...playedVersion}
+      if (!Object.keys(patch).length) return this.$refs?.edit?.close()
+      return this.action(id => GameService.save(id,patch), state => {
+        this.setState(state); this.message = 'List saved.'; this.$refs?.edit?.close()
+      })
     },
     remove() {
       return this.action(id => GameService.remove(id), () => {
-        this.saved = false; this.draft = emptyState(); this.tags = ''; this.message = 'Removed from your library.'
+        this.setState(null); this.message = 'Removed from your list.'; this.$refs?.edit?.close()
       })
     },
     toggleFavorite() {
       return this.action(id => GameService.favorite(id, !this.favorite), result => {
         this.favorite = result.favorite; this.message = this.favorite ? 'Added to favorites.' : 'Removed from favorites.'
-      })
-    },
-    refresh() {
-      return this.action(id => GameService.refresh(id), result => { this.message = result.message })
-    },
-    linkSource() {
-      const admin = this.isAdmin
-      return this.action(id => GameService.link(id, {...this.link}, admin), (result,id) => {
-        if (admin && result.id !== id) return this.load()
-        if (admin) this.game = result
-        this.link.externalId = ''
-        this.message = admin ? 'Source attached.' : 'Source suggestion submitted.'
       })
     },
     acceptSuggestion(suggestion) {
@@ -207,14 +195,30 @@ export default {
           this.suggestions = suggestions; this.message = 'Source attached.'
         })
     },
-    classify() {
-      return this.action(id => GameService.classify(id, this.editor), (game,id) => {
-        if (game.id !== id) return this.load()
-        this.game = game; this.editor.adult = game.adult; this.editor.classifications = [...game.classifications]
-        this.message = 'Catalog changes saved.'
-      })
-    },
   },
 }
 </script>
-<style src="../assets/styles/games.css"></style>
+
+<style scoped>
+.list-button, .heart, dialog button {
+  padding: .4rem .75rem;
+  background: var(--clr-btn-bg);
+  color: var(--clr-btn);
+  border: 1px solid var(--clr-border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.list-button { grid-area: btn; text-align: center; align-self: start; }
+.list-button small { display:block; }
+.heart { grid-area: fav; justify-self: end; align-self: start; color: var(--clr-favorite); }
+.heart[aria-pressed=true] { background: var(--clr-favorite); color: hsl(var(--clr-white-200)); }
+.admin-link { color: var(--clr-primary-400); font-size: var(--txt-small); align-self: flex-start; }
+dialog { margin:auto; padding:1.5rem; border:1px solid var(--clr-border); border-radius:var(--radius-sm); background:var(--clr-bg); color:var(--clr-text); width:min(92vw,32rem); }
+dialog::backdrop { background:hsl(var(--clr-black-800) / .65); }
+form { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem; }
+input:not([type=checkbox]), select, textarea { display:block; width:100%; background:var(--clr-bg); color:inherit; padding:.5rem; border:1px solid var(--clr-border); border-radius:var(--radius-xs); }
+.wide, h2, p { grid-column:1/-1; overflow-wrap:anywhere; }
+.buttons { display:flex; flex-wrap:wrap; gap:.5rem; justify-content:flex-end; }
+button:disabled { opacity:.6; cursor:default; }
+@media(max-width:30rem) {form {grid-template-columns:1fr;}}
+</style>
