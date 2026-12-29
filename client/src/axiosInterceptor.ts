@@ -36,7 +36,15 @@ axiosAuth.interceptors.request.use(
 )
 
 axiosAuth.interceptors.response.use(
-  async (response: AxiosResponse) => response,
+  async (response: AxiosResponse) => {
+    const {method,url}=response.config
+    if (typeof window!=='undefined' && /^(post|patch|put|delete)$/i.test(method||'') &&
+        /^\/api\/(?:library\/|work-tracking\/|catalog\/games\/import|list-transfer\/[^/]+\/apply|tracking\/)/.test(url||'')) {
+      // Signal a change only. The companion must read its own authenticated data.
+      window.dispatchEvent(new Event('omnilist-library-changed'))
+    }
+    return response
+  },
   async (error: AxiosError) => {
     const authConfig = error?.config as AuthAxiosRequestConfig | undefined
     if (authConfig?.skipAuthRefresh) {

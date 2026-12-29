@@ -21,15 +21,16 @@ export default {
     return {
       post: {},
       responses: [],
-      timer: null,
     }
   },
   async created() {
     await this.loadThread()
-    this.timer = setInterval(this.loadThread, 5000)
+  },
+  mounted() {
+    window.addEventListener('focus', this.loadThread)
   },
   beforeUnmount() {
-    this.cancelAutoUpdate()
+    window.removeEventListener('focus', this.loadThread)
   },
   methods: {
     async loadThread() {
@@ -65,9 +66,6 @@ export default {
     },
     async updateReplies() {
       await this.loadThread()
-    },
-    cancelAutoUpdate() {
-      clearInterval(this.timer)
     }
   }
 }

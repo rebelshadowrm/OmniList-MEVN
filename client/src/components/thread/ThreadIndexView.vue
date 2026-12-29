@@ -37,7 +37,6 @@ export default {
     return {
       threads: [],
       toggle: false,
-      timer: null,
     }
   },
   async created() {
@@ -46,7 +45,9 @@ export default {
     }
     this.toggle = this.queryValue(this.$route.query.add) === 'true'
     await this.getData()
-    this.timer = setInterval(this.getData, 20000)
+  },
+  mounted() {
+    window.addEventListener('focus', this.getData)
   },
   computed: {
     pageClass() {
@@ -89,7 +90,7 @@ export default {
     },
   },
   beforeUnmount() {
-    this.cancelAutoUpdate()
+    window.removeEventListener('focus', this.getData)
   },
   methods: {
     queryValue(value) {
@@ -117,9 +118,6 @@ export default {
     },
     toggleForm(val) {
       this.toggle = val
-    },
-    cancelAutoUpdate() {
-      clearInterval(this.timer)
     },
   }
 }

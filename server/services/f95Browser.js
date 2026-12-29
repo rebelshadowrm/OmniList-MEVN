@@ -71,7 +71,7 @@ async function start(ctx,{body}) {
     if (!input.interactive || !await Device.exists(active(ctx,browser))) return unavailable
     room(offers,ctx.id)
     remove(offers,ctx.id)
-    const row = {owner:ctx.owner,desktop:ctx.id,revision:account.revision,id:fresh(),state:'opening'}
+    const row = {owner:ctx.owner,desktop:ctx.id,revision:account.revision,id:fresh(),state:'opening',renew:input.renew}
     offers.set(ctx.id,row)
     expire(offers,ctx.id,row,12000)
     return {state:'open',id:row.id}
@@ -84,11 +84,23 @@ function offer(ctx,body) {
     return row
 }
 async function claim(ctx,{body}) {
-    shape(body,['id'],'browser detection')
+    shape(body,['id','pair'],'browser detection')
     const row = offer(ctx,body)
     const account = await connection.current(ctx.owner)
     if (account.revision !== row.revision || !await Device.exists({...active(ctx,desktop),_id:row.desktop}) ||
         offers.get(row.desktop) !== row || row.state !== 'opening') throw changed()
+    // Resume only a still-valid grant for this exact Desktop and browser.
+    // A different device, explicit renewal or changed member requires approval.
+    if (body.pair && !row.renew) {
+        const existing = await grant(ctx,nonce(body.pair),ctx.id)
+        if (offers.get(row.desktop)!==row || row.state!=='opening') throw changed()
+        if (existing?.desktop===row.desktop && existing.memberId===account.memberId) {
+            Object.assign(row,{browser:ctx.id,pair:existing.pair,memberId:account.memberId,
+                next:account.revision,state:'ready',resuming:true})
+            row.notify?.()
+            return {state:'resuming',memberId:account.memberId}
+        }
+    }
     row.browser = ctx.id
     row.state = 'confirm'
     expire(offers,row.desktop,row,180000)
@@ -135,6 +147,12 @@ async function activate(ctx,{body}) {
         !await Device.exists({...active(ctx,browser),_id:row.browser}) || offers.get(ctx.id)!==row ||
         row.state!=='ready') throw changed()
     row.state = 'authorizing'
+    if (row.resuming) {
+        const current = await grant(ctx,row.pair,row.browser)
+        if (current?.desktop!==ctx.id || current.memberId!==row.memberId || offers.get(ctx.id)!==row) throw changed()
+        remove(offers,ctx.id)
+        return {state:'active'}
+    }
     const ref = {browser:row.browser,revision:row.next,pair:row.pair}
     const result = await Device.updateOne({...active(ctx,desktop),_id:ctx.id},{$set:{f95Browser:ref}})
     if (!result.modifiedCount || offers.get(ctx.id)!==row) {
@@ -187,7 +205,11 @@ async function listen(ctx,{body},res) {
     if (res.destroyed && listeners.get(id)===link) remove(listeners,id)
     if (listeners.get(id)!==link || res.destroyed) return {state:'idle'}
     const job = jobs.get(id)
-    if (!job?.input || job.pair!==pair || job.browser!==ctx.id) return {state:'idle'}
+    if (!job?.input || job.pair!==pair || job.browser!==ctx.id) {
+        // After an empty response the extension may park until the next handoff.
+        remove(listeners,id)
+        return {state:'idle'}
+    }
     const allowed = await grant(ctx,pair,ctx.id)
     if (!allowed || allowed.memberId!==link.memberId || listeners.get(id)!==link ||
         jobs.get(id)!==job || !job.input || res.destroyed) return {state:'idle'}
