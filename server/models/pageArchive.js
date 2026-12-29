@@ -9,7 +9,8 @@ const page = new Schema({
 page.index({nextAttempt:1,leaseUntil:1})
 
 const artwork = new Schema({
-    _id:String,bytes:{type:Buffer,required:true,select:false},mime:String,source:String,
+    _id:String,bytes:{type:Buffer,required:function(){return !this.objectHash},select:false},mime:String,source:String,
+    objectHash:String,previewHash:String,
     general:Boolean,storedAt:Date,
     // The URL identifies the source file. Retain a separate digest of the
     // optimized rendition when its bytes differ from the download.

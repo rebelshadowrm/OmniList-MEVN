@@ -9,7 +9,7 @@
       </p>
       <header class="game-heading"><div><h1>{{ game.title.userPreferred }}</h1><p>{{ game.classifications.join(' · ') || 'Unclassified game' }} · OmniList {{ game.id }}</p></div><button :disabled="loading || busy" @click="load">Reload</button></header>
       <img v-if="game.adult === 'non-adult' && game.coverImage?.large?.startsWith('/api/catalog/artwork/')"
-           class="game-cover" :src="game.coverImage.large" :alt="game.title.userPreferred">
+           class="game-cover" :src="game.coverImage.large + '?w=720'" :alt="game.title.userPreferred">
       <p v-if="game.developer || game.engine">{{ [game.developer,game.engine].filter(Boolean).join(' · ') }}</p>
       <p v-if="game.aliases?.length">Also known as {{ game.aliases.join(' · ') }}</p>
       <p class="game-description">{{ game.description || 'No description has been added yet.' }}</p>

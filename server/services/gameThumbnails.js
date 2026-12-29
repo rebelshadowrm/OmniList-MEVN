@@ -6,6 +6,7 @@ const {Entity,Source,pageCover,repairGameImage}=require('./gameCatalog')
 const {own,prefix,imageType,publicImage}=require('./pageArtwork')
 const {reserveArtwork}=require('./artworkBudget')
 const {thumbnail}=require('./thumbnailImage')
+const store=require('./artworkStore')
 const {verifiedGameSource}=require('./gamePageDetails')
 
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex')
@@ -41,6 +42,7 @@ function canSupply(work,entry,sources) {
 async function savePackage(ownerId,work,entry,jpeg) {
     if (!await reserveArtwork(jpeg.length*2)) return
     const hash=digest(jpeg),path=prefix+hash
+    const insert=await store.prepare({bytes:jpeg,mime:'image/jpeg',storedAt:new Date(),thumbnail:jpeg})
     let committed
     await Entity.db.transaction(async session=>{
         committed=undefined
@@ -51,7 +53,7 @@ async function savePackage(ownerId,work,entry,jpeg) {
             workState:'details-under-review',packageCover:null,
             'vndbLookup.state':work.vndbLookup?.state??null},{$set:{packageCover:path}},{session,timestamps:false})
         if (!saved.modifiedCount) return
-        await Artwork.updateOne({_id:hash},{$setOnInsert:{bytes:jpeg,mime:'image/jpeg',storedAt:new Date(),thumbnail:jpeg}},
+        await Artwork.updateOne({_id:hash},{$setOnInsert:insert},
             {upsert:true,session})
         committed={source:'package',path}
     })
@@ -59,12 +61,15 @@ async function savePackage(ownerId,work,entry,jpeg) {
 }
 
 async function preview(hash) {
-    const record=await Artwork.findById(hash).select('mime +bytes')
-    if (!record || !record.bytes?.length || record.bytes.length>4*1024*1024) return
-    const bytes=Buffer.from(record.bytes)
+    const record=await Artwork.findById(hash).select('mime objectHash previewHash +bytes')
+    if (!record) return
+    if (record.previewHash) return store.read(record.previewHash)
+    const bytes=await store.original(record)
+    if (!bytes.length || bytes.length>4*1024*1024) return
     if (imageType(bytes)!==record.mime) return
     const jpeg=await thumbnail(bytes)
-    if (await reserveArtwork(jpeg.length)) await Artwork.updateOne({_id:hash,thumbnail:null},{$set:{thumbnail:jpeg}})
+    if (await reserveArtwork(jpeg.length)) await Artwork.updateOne({_id:hash,thumbnail:null,previewHash:null},
+        {$set:store.enabled()?{previewHash:await store.write(jpeg)}:{thumbnail:jpeg}})
     return jpeg
 }
 

@@ -1,6 +1,7 @@
 const {createHash} = require('node:crypto')
 const {Artwork} = require('../models/pageArchive')
 const {reserveArtwork} = require('./artworkBudget')
+const store = require('./artworkStore')
 const Entity = require('../models/catalogEntity')
 const Source = require('../models/entitySource')
 const {verifiedGameSource} = require('./gamePageDetails')
@@ -94,7 +95,7 @@ async function storeImage(source,{game=false,refresh=false,signal=AbortSignal.ti
         if (!await reserveArtwork()) return old && prefix+old._id
         const {bytes,mime} = await download(source,signal,game)
         const hash = createHash('sha256').update(bytes).digest('hex')
-        const display = await (game ? gameRendition : pageRendition)(bytes,mime).catch(()=>({bytes,mime}))
+        const display = store.enabled() ? {bytes,mime} : await (game ? gameRendition : pageRendition)(bytes,mime).catch(()=>({bytes,mime}))
         const insert = {...display,source,storedAt:new Date()}
         // Build a companion-sized image at the same time as the provider
         // page. A decoder failure must not discard the archived original.
@@ -102,8 +103,8 @@ async function storeImage(source,{game=false,refresh=false,signal=AbortSignal.ti
             const jpeg=await require('./thumbnailImage').thumbnail(bytes).catch(()=>null)
             if (jpeg) insert.thumbnail=jpeg
         }
-        if (!await reserveArtwork(display.bytes.length+(insert.thumbnail?.length??0))) return old && prefix+old._id
-        await Artwork.updateOne({_id:hash},{$setOnInsert:insert,...(!game && {$set:{general:true}})},{upsert:true})
+        if (!await reserveArtwork(store.enabled()?1:display.bytes.length+(insert.thumbnail?.length??0))) return old && prefix+old._id
+        await Artwork.updateOne({_id:hash},{$setOnInsert:await store.prepare(insert),...(!game && {$set:{general:true}})},{upsert:true})
         return prefix+hash
     } catch {
         if (old) return prefix+old._id
@@ -129,8 +130,10 @@ async function serve(req,res) {
             if (works.every(work=>replaced.has(String(work._id)))) return res.sendStatus(404)
         }
     }
-    res.set({'Content-Type':row.mime,'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'",
-        'Cache-Control':row.general?'public, max-age=31536000, immutable':'private, no-store'}).send(Buffer.from(row.bytes))
+    const image=await store.display(row,req.query?.w).catch(()=>null)
+    if (!image) return res.set('Retry-After','30').sendStatus(503)
+    res.set({'Content-Type':image.mime,'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'",
+        'Cache-Control':row.general?'public, max-age=31536000, immutable':'private, no-store'}).send(image.bytes)
 }
 
 // Traverse only display image slots, never links, descriptions or arbitrary URLs.
