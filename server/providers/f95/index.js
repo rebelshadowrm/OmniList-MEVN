@@ -12,6 +12,20 @@ function tagArray(value) {
     } catch { return [] }
 }
 
+// F95 listings sometimes publish the former title as a standalone field
+// in the overview. Ignore narrative mentions, release notes and filenames.
+function formerTitles(description) {
+    const titles = []
+    for (const line of description.split(/[\r\n]+/)) {
+        const match = /^(?:(?:formerly|previously) known as(?:\s*:)?|(?:former|previous|original) title\s*:)\s+(.{1,200})$/iu.exec(line.trim())
+        if (!match) continue
+        const title = match[1].trim().replace(/^"(.+)"$|^“(.+)”$/u,'$1$2')
+        if (!/[.;]\s|[.;]$|\||\.(?:exe|zip|rar)$/iu.test(title)) titles.push(title)
+        if (titles.length === 8) break
+    }
+    return titles
+}
+
 function normalizeThread(raw, threadId, fetchedVia) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.INDEX_ERROR || typeof raw.name !== 'string' || !raw.name.trim() || typeof raw.version !== 'string') throw new GameError('F95 metadata unavailable or incompatible', 502, raw?.INDEX_ERROR ? 'unavailable' : 'schema_mismatch')
     const date = value => {
@@ -22,6 +36,20 @@ function normalizeThread(raw, threadId, fetchedVia) {
     const statusRaw = String(raw.status ?? '')
     const statuses = {1: 'ongoing', 2: 'completed', 3: 'on-hold', 4: 'abandoned'}
     const indexed = tagArray(raw.tags)
+    const description = typeof raw.description === 'string' ? raw.description.slice(0, 30000) : ''
+    // Some indexers serialize title lists as JSON.
+    const titleKey = name => name.normalize('NFKC').toLowerCase().trim().replace(/\s+/g,' ')
+    const seen = new Set([titleKey(raw.name)])
+    const aliases = []
+    for (const value of [...tagArray(raw.aliases).slice(0,64), ...formerTitles(description)]) {
+        let alias
+        try { alias = publicText(value?.title ?? value,500) } catch { continue }
+        const key = titleKey(alias)
+        if (seen.has(key)) continue
+        seen.add(key)
+        aliases.push(alias)
+        if (aliases.length === 64) break
+    }
     const tagIds = [...new Set(indexed.filter(value => Number.isSafeInteger(value) && value > 0))]
     const tags = [...new Set([...indexed,...tagArray(raw.unknown_tags)].flatMap(value => {
         if (Number.isSafeInteger(value)) return tagNames[value] && tagNames[value]!=='unknown' ? [tagNames[value]] : []
@@ -29,8 +57,9 @@ function normalizeThread(raw, threadId, fetchedVia) {
     }))]
     return {
         metadata: {
-            title: raw.name.slice(0, 500), description: typeof raw.description === 'string' ? raw.description.slice(0, 30000) : '',
+            title: raw.name.slice(0, 500), description,
             tags, tagIds,
+            ...(aliases.length && {aliases}),
             threadId, threadUrl: sourceIdentity('F95', threadId).url,
             currentVersion: typeof raw.version === 'string' ? raw.version.slice(0, 120) : null,
             developer: typeof raw.developer === 'string' ? raw.developer.slice(0, 500) : null,

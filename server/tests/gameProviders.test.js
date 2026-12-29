@@ -5,6 +5,17 @@ const {F95CheckerCacheProvider, SelfHostedF95IndexerProvider, createF95Provider,
 const {createVndbProvider} = require('../utils/vndbProvider')
 const thread = {name: 'Example VN', version: 'Chapter 2 public', status: '3', type: '1', developer: 'Example developer', score: '4.25', votes: '12', last_updated: '1700000000', LAST_CACHED: '1700000010', description: 'Description'}
 
+test('F95 recognizes explicit former-title fields without using story text as a game name', () => {
+    const description = ['A character formerly known as Aster.', 'Formerly known as Rain House',
+        'Previously known as: “Rain Garden”', 'Original title: rain house',
+        'Previous title: https://example.test', 'Former title: Download.zip',
+        'Previously known as Someone. Later changed.', 'Formerly known as Example VN'].join('\r\n')
+    const {metadata} = normalizeThread({...thread,description,aliases:['Original Garden']},'17','test')
+    assert.equal(metadata.title,thread.name)
+    assert.equal(metadata.description,description)
+    assert.deepEqual(metadata.aliases,['Original Garden','Rain House','Rain Garden'])
+})
+
 test('source IDs normalize URLs without accepting arbitrary hosts or credentials', () => {
     for (const [provider, input, expected] of [
         ['VNDB', 'https://vndb.org/v17', 'v17'], ['VNDB', '17', 'v17'],
@@ -38,6 +49,11 @@ test('F95 batches at ten IDs, rejects drift and retains unknown status', async (
     assert.deepEqual(sizes, [10, 10, 1])
     assert.throws(() => normalizeThread({name: 'Title', INDEX_ERROR: 'PARSING_FAILED'}, '1', 'test'))
     assert.throws(() => normalizeThread({version: '1'}, '1', 'test'))
+    const aliases = ['Old Name',{title:'Another Title'},'OLD NAME',thread.name,'https://example.test/',null]
+    for (const values of [aliases,JSON.stringify(aliases)]) {
+        assert.deepEqual(normalizeThread({...thread,aliases:values},'1','test').metadata.aliases,
+            ['Old Name','Another Title'])
+    }
     const unknown = normalizeThread({...thread, status: '999', score: null}, '1', 'test')
     assert.equal(unknown.metadata.status, 'unknown')
     assert.equal(unknown.metadata.statusRaw, '999')
