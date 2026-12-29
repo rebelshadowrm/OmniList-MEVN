@@ -22,7 +22,10 @@ async function authenticate(req, res, next, allowCompanion) {
     try {
         // Pre-upgrade access tokens expire after 15 minutes. Personal mode only accepts scoped tokens.
         if (payload.purpose || process.env.OMNILIST_ENV === 'personal') {
-            const user = await User.findById(payload.user._id).select('role status sessionVersion userName').lean()
+            const fields = 'role status sessionVersion userName'
+            const palette = allowCompanion && req.path === '/sync' && req.query?.palette === '1'
+            const user = await User.findById(payload.user._id)
+                .select(palette ? fields + ' userPreferences.themes.profileTheme' : fields).lean()
             if (!user || (user.status ?? 'OK') !== 'OK' || (!companion && payload.purpose !== 'access')
                 || (user.sessionVersion ?? 0) !== payload.sessionVersion) return forbidden()
             if (companion) {

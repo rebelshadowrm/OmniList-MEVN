@@ -442,7 +442,10 @@ router.get('/sync', wrap(async (req, res) => {
     if (savedWorkRevision) requireRevision()
     const gameLinks = req.query.gameLinks === undefined ? undefined : choice(req.query.gameLinks,['1'],'game links')
     if (gameLinks && !savedWorkRevision) invalid('saved work revision')
-    res.json(await service.sync(owner(req), after, limit, savedWorkRevision, gameLinks))
+    const page = await service.sync(owner(req), after, limit, savedWorkRevision, gameLinks)
+    if (req.query.palette !== '1') return res.json(page)
+    const {profilePalette} = await import('../../../shared/themeControls.mjs')
+    res.json({...page, ownerId:owner(req), palette:profilePalette(req.account.userPreferences?.themes?.profileTheme)})
 }))
 router.get('/export', wrap(async (req, res) => {
     if (req.companionSession) throw new ApiError(403, 'insufficient_scope', 'Account export requires website authentication')

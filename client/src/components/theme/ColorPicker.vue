@@ -318,6 +318,7 @@ export default {
         setUser(savedUser)
         setTheme(colors)
         applyTheme(colors)
+        window.dispatchEvent(new Event('omnilist-library-changed'))
         this.$emit('saved', savedUser)
         this.message = JSON.stringify(colors) === JSON.stringify(data.userPreferences.themes.profileTheme)
             ? 'Theme saved.'

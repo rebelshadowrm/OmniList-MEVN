@@ -29,3 +29,15 @@ test('legacy hex-only records are readable and invalid new saves are rejected', 
         assert.equal(numericProfileTheme({...hexTheme, colorControls: {primaryColor: color}}), null)
     }
 })
+
+test('companion palette resolves the same legacy, derived and explicit channels without other profile fields', async () => {
+    const {profilePalette} = await import('../../shared/themeControls.mjs')
+    assert.deepEqual(profilePalette({...hexTheme, secondaryColor:'#d6a82f'}), {
+        primary:{hue:184,chroma:.111}, secondary:{hue:86,chroma:.14}, accent:{hue:34,chroma:.111},
+    })
+    const controls={primaryColor:{hue:359,chroma:0, extras:123},accentColor:{hue:42,chroma:.24}}
+    assert.deepEqual(profilePalette({mode:'advanced',paletteMode:'triadic',colorControls:controls}), {
+        primary:{hue:359,chroma:0},secondary:{hue:119,chroma:0},accent:{hue:42,chroma:.24},
+    })
+    assert.deepEqual(profilePalette({primaryColor:'invalid'}),profilePalette())
+})

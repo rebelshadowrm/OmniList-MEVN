@@ -1,3 +1,6 @@
+import {DEFAULT_THEME} from '../../../shared/themeControls.mjs'
+export {DEFAULT_THEME}
+
 export const HOME_PREFERENCES_KEY = 'omnilist.homePreferences'
 export const HOME_BANNER_DISMISSED_KEY = 'omnilist.homePreferencesBannerDismissed'
 
@@ -60,12 +63,6 @@ export const HOME_STYLE_PRESETS = [
     description: 'Keeps the dashboard denser with fewer rows per section.',
   },
 ]
-
-export const DEFAULT_THEME = {
-  mode: 'basic',
-  paletteMode: 'original',
-  colorControls: {primaryColor: {hue: 184, chroma: .111}},
-}
 
 export const THEME_PRESETS = [
   {name: 'Default', swatchLightness: 62.8, colors: DEFAULT_THEME},
