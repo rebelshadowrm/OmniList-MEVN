@@ -45,7 +45,7 @@ router.put('/games/:entityId', wrap(async (req, res) => {
     if (!upsert && !clearInstallation) throw new GameError('No game tracking fields supplied')
     patch.updatedAt = new Date()
     const update = {$set: patch, ...(clearInstallation && {$unset: {installedVersion: ''}})}
-    const defaults = {title: game.overrides?.title || game.title, source: 'OMNILIST', mediaType: 'GAME', externalId: String(game._id), sourceId: String(game._id), entityRef: gameRef(game._id), status: 'planning', progress: 0, rating: 0, progressTotal: 100, totalEpisodes: 100, progressUnit: 'percent'}
+    const defaults = {title: game.overrides?.title || game.title, source: 'OMNILIST', mediaType: 'GAME', externalId: String(game._id), sourceId: String(game._id), entityRef: gameRef(game._id), status: 'planning', progress: 0, rating: -1, progressTotal: 100, totalEpisodes: 100, progressUnit: 'percent'}
     for (const key of Object.keys(patch)) delete defaults[key]
     const query = {user: owner(req), catalogEntityId: game._id}
     const save = insert => writeEnrolledGame(game,session =>

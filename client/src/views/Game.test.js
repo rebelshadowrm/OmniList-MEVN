@@ -178,3 +178,18 @@ test('changing a game rating saves only the changed field on the existing accoun
   await view.save()
   expect(GameService.save).toHaveBeenCalledWith(id,{rating:8})
 })
+
+test('clearing a rating preserves unset progress and editing status preserves an unrated game',async()=>{
+  const view=await gameView(id)
+  const prior={status:'playing',rating:8,progress:-1}
+  GameService.state.mockResolvedValueOnce(prior)
+  await view.load()
+  view.draft.rating=0
+  GameService.save.mockResolvedValueOnce({...prior,rating:-1})
+  await view.save()
+  expect(GameService.save).toHaveBeenLastCalledWith(id,{rating:null})
+  view.draft.status='completed'
+  GameService.save.mockResolvedValueOnce({...prior,status:'completed',rating:-1})
+  await view.save()
+  expect(GameService.save).toHaveBeenLastCalledWith(id,{status:'completed'})
+})

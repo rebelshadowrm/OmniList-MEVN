@@ -104,7 +104,9 @@ function libraryPatch(body, sourceIds = []) {
         patch.status = body.status
     }
     for (const [key, max] of [['rating', 10], ['progress', 100]]) {
-        if (body[key] !== undefined) {
+        if (key === 'rating' && body.rating === null) {
+            patch.rating = -1
+        } else if (body[key] !== undefined) {
             if (typeof body[key] !== 'number' || numberOrNull(body[key], 0, max) === null) throw new GameError(`Invalid ${key}`)
             patch[key] = body[key]
         }

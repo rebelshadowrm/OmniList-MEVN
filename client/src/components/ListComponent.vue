@@ -188,7 +188,8 @@ export default {
           const patch = {[key]:key === 'rating' && !value ? null : value}
           await axiosAuth.put(url, {baseRevision:data.binding.trackingRevision, patch})
         } else {
-          const result = await MediaListService.updateMediaListItem(owner,this.mediaType(row),this.mediaId(row),{[key]:value})
+          const clearRating = this.mediaType(row) === 'GAME' && key === 'rating' && !value
+          const result = await MediaListService.updateMediaListItem(owner,this.mediaType(row),this.mediaId(row),{[key]:clearRating ? null : value})
           if (result?.status !== 200) throw new Error('Update failed')
         }
         row[key] = value

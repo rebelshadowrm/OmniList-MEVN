@@ -168,7 +168,12 @@ export default {
       if (this.stateLoading) return
       const {playedVersion,...fields} = this.draft
       // Do not resend untouched tracking fields or desktop installation data.
-      const patch = Object.fromEntries(Object.entries(fields).filter(([key,value])=>value!==this.original?.[key]))
+      const baseline = this.original ? {
+        ...this.original, rating:Math.max(0,this.original.rating ?? 0), progress:Math.max(0,this.original.progress ?? 0),
+        notes:this.original.notes ?? '', following:this.original.following ?? false,
+      } : {}
+      const patch = Object.fromEntries(Object.entries(fields).filter(([key,value])=>value!==baseline[key]))
+      if (patch.rating === 0) patch.rating = null
       if (playedVersion.value !== (this.original?.playedVersion?.value ?? '')) patch.playedVersion = {...this.original?.playedVersion,...playedVersion}
       if (!Object.keys(patch).length) return this.$refs?.edit?.close()
       return this.action(id => GameService.save(id,patch), state => {

@@ -80,6 +80,10 @@ test('game catalog lifecycle, concurrency, ownership and outage recovery', async
         assert.equal(await Item.countDocuments({catalogEntityId: id, user}), 1)
         assert.equal((await request(`/api/library/games/${id}`)).body.notes, 'private note')
         assert.equal((await request(`/api/library/games/${id}`, {as: other})).body, null)
+        const clear = await request(`/api/library/games/${id}`, {method:'PUT',body:{rating:null}})
+        assert.equal(clear.body.rating,-1)
+        assert.equal(clear.body.progress,25)
+        await request(`/api/library/games/${id}`, {method:'PUT',body:{rating:8}})
         const publicRows = (await request(`/api/media-list/${user}?includeAdult=true`, {as: other})).body
         assert.equal((await request(`/api/media-list/${user}`, {as: other})).body.length, 0)
         assert.equal(publicRows[0].notes, undefined)
