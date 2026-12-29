@@ -603,30 +603,44 @@ function slugTitle(links,id) {
 async function matchCatalogGame({owner,session},row,ref,result) {
     const norm=s=>String(s??'').normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ')
     const metadata=result?.metadata
-    const keys=[metadata?.title||slugTitle(row.returnLinks,ref.externalId)]
-        .filter(v=>typeof v==='string'&&v.trim()).map(norm)
-    if (!keys.length) return
-    // Other F95 threads with the same slug cannot compete for this ID.
+    const isF95=ref.provider==='F95'
+    const title=norm(metadata?.title || (isF95 ? slugTitle(row.returnLinks,ref.externalId) : ''))
+    if (!title || !isF95 && !metadata?.title) return
+    // Search both spellings of a trailing number (3D2 / 3D 2), without
+    // dropping the number, joining adjacent numbers or trusting a URL slug.
+    const keys=[title]
+    if (metadata?.title) {
+        const numbered=title.match(/^(.*\p{L}) ?(\d+)$/u)
+        if (numbered) keys.push(numbered[1]+(title.endsWith(' '+numbered[2])?'':' ')+numbered[2])
+    }
+    // Other listings on the same provider cannot compete for this ID.
     // Counting them before filtering blocked every import after the 21st.
     const pages=await Entity.find({kind:{$in:gameKinds},mergedInto:null,provisionalOwner:null,titleKeys:{$in:keys}})
         .select('title aliases developer +workIntakeKey').session(session).lean()
     if (!pages.length) return
     const sources=await Source.find({entityId:{$in:pages.map(p=>p._id)}})
-        .select('entityId source externalId url metadata.title metadata.developer lastSuccessAt').session(session).lean()
+        .select('entityId source externalId url metadata.title metadata.developer metadata.threadId metadata.threadUrl lastSuccessAt').session(session).lean()
     const creator=norm(metadata?.developer)
     const candidates=pages.filter(page=>{
         const refs=sources.filter(s=>String(s.entityId)===String(page._id))
-        if (refs.some(s=>s.source==='F95')) return false
-        const existing=norm(page.developer||refs.find(s=>s.source==='VNDB'&&verifiedGameSource(s))?.metadata?.developer)
+        if (refs.some(s=>s.source===ref.provider)) return false
+        const opposite=refs.filter(s=>s.source===(isF95?'VNDB':'F95') && verifiedGameSource(s))
+        const existing=norm(page.developer||opposite[0]?.metadata?.developer)
         if (creator&&existing&&creator!==existing) return false
+        // A spelling variant or reverse VNDB lookup needs corroboration
+        // from the other connector, even if someone edited the public title.
+        if (!isF95 || ![page.title,...(page.aliases??[]).map(a=>a.title)].some(t=>norm(t)===title)) {
+            if (opposite.length!==1 || norm(opposite[0].metadata.developer)!==creator ||
+                !keys.includes(norm(opposite[0].metadata.title))) return false
+        }
         if (!creator||!existing||creator.length<3||/^(unknown|anonymous|defaultcompany|uncredited)$/.test(creator)||
-            ![page.title,...(page.aliases??[]).map(a=>a.title)].some(t=>norm(t)===norm(metadata?.title))) reviewGameIdentity()
+            ![page.title,...(page.aliases??[]).map(a=>a.title)].some(t=>keys.includes(norm(t))) || !metadata?.title) reviewGameIdentity()
         return true
     })
     if (!candidates.length) return
     if (candidates.length!==1) reviewGameIdentity()
     const [page]=candidates
-    const identity=sourceIdentity('F95',ref.externalId)
+    const identity=sourceIdentity(ref.provider,ref.externalId)
     await Source.create([{...identity,entityId:page._id,linkedBy:owner,...snapshotPatch(result,undefined,identity)}],{session})
     await require('./gameCatalog').refreshGamePage(page._id,{session})
     await Entity.updateOne({_id:page._id},{$inc:{identityRevision:1}},{session})
@@ -695,8 +709,9 @@ async function enrollmentIdentity(context, row, previews, previous, tracking) {
     const [ref] = media.externalRefs ?? []
     const preview = media.externalRefs?.map(ref => previews.get(ref.key)).find(value => value?.resolution === 'identified')
     const discoveredRef = media.externalRefs?.find(ref => previews.get(ref.key) === preview)
-    if (!matches.length && !placeholder && ref?.provider==='F95' && media.externalRefs.length===1 &&
-        tracking && !previous && row.patch.status==='planning' && row.patch.visibility!=='private') {
+    if (!matches.length && !placeholder && media.externalRefs?.length===1 &&
+        (ref.provider==='F95' && row.patch.status==='planning' || ref.provider==='VNDB' && preview?.result) &&
+        tracking && !previous && row.patch.visibility!=='private') {
         const reuse=await matchCatalogGame(context,row,ref,preview?.result)
         if (reuse) return reuse
     }

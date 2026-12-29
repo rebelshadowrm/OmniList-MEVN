@@ -27,6 +27,35 @@ const cache = (id,title,patch={}) => rememberGameEvidence('F95',[{externalId:id,
 const read = item => Item.findById(item.trackingId).select('+notes +installedVersion +savedVersion +companion +mediaIdentityId').lean()
 const result = value => value.results[0].outcome.saved
 
+test('verified F95 and VNDB imports reuse the same game across spacing variants in either order',async()=>{
+    await withSite(async({account,send,restart})=>{
+        const a=await account('connector-pair')
+        await restart(undefined,false,undefined,undefined,true)
+        const add=async(provider,externalId,title,developer='Ocean Works',status='planning')=>{
+            if (provider==='F95') await cache(externalId,title,{developer})
+            else await rememberGameEvidence('VNDB',[{externalId,metadata:{title,developer}}])
+            const row={baseRevision:0,media:{kind:'GAME',title,allowPublicPlaceholder:true,
+                externalRefs:[{domain:'GAME',provider,externalId}]},patch:{status,visibility:'public'}}
+            return result(await send(api+'/imports',provider==='F95'?a.browser:a.desktop,body(row),200,randomUUID()))
+        }
+        const first=await add('VNDB','v7001','Ocean 3D 2','Ocean Works','playing')
+        await restart('',false,'http://127.0.0.1:1')
+        const second=await add('F95','7002','Ocean 3D2')
+        assert.equal(second.mediaId,first.mediaId)
+        assert.equal(second.trackingId,first.trackingId)
+        assert.equal((await read(first)).status,'playing')
+        assert.equal(await Source.countDocuments({entityId:first.mediaId}),2)
+        const base=await add('F95','7003','Harbor 3D2')
+        await restart(undefined,false,undefined,undefined,true)
+        assert.notEqual((await add('VNDB','v7004','Harbor 3D 3')).mediaId,base.mediaId)
+        assert.notEqual((await add('VNDB','v7005','Harbor 3D 2','Another Creator')).mediaId,base.mediaId)
+        const same=await add('VNDB','v7006','Harbor 3D 2')
+        assert.equal(same.mediaId,base.mediaId)
+        assert.equal(same.trackingId,base.trackingId)
+        assert.equal(await Item.countDocuments({user:a.owner}),4)
+    })
+})
+
 test('browser searches existing shared pages across users before creating a Plan to Play entry',async()=>{
     await withSite(async({account,send,restart})=>{
         const a=await account('catalog-owner'),b=await account('catalog-browser')
