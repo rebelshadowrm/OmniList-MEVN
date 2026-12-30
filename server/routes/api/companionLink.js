@@ -88,11 +88,14 @@ router.post('/verification/decision', async (req, res) => {
     if (!validCode.test(code) || !isClient(client_id) || !['approve', 'deny'].includes(decision)) return error(res, 400, 'invalid_request')
     const user = req.websiteUser
     const approved = decision === 'approve'
-    const result = await Device.updateOne({userCodeHash: hash(code), clientId: client_id, state: 'pending', expiresAt: {$gt: new Date()}}, {
+    if (req.body.owner_id !== undefined && req.body.owner_id !== String(user._id)) return error(res, 409, 'account_changed')
+    const result = await Device.findOneAndUpdate({userCodeHash: hash(code), clientId: client_id, state: 'pending', expiresAt: {$gt: new Date()}}, {
         $set: approved ? {state: 'approved', owner: user._id, sessionVersion: user.sessionVersion ?? 0} : {state: 'denied'},
         $unset: {userCodeHash: ''},
-    })
-    if (!result.modifiedCount) return error(res, 404, 'invalid_or_expired_code')
+    }).select('_id').lean()
+    if (!result) return error(res, 404, 'invalid_or_expired_code')
+    // The same public row ID appears in /sessions only after the app collects its grant.
+    if (approved) res.set('X-OmniList-Session', String(result._id))
     res.sendStatus(204)
 })
 
