@@ -26,14 +26,31 @@
         <option v-if="medium === 'all'" value="type-desc">Type Z–A</option>
       </select>
       </label>
-      <label for="profile-list-rating">Rating
-      <select id="profile-list-rating" :value="rating" @change="setFilter('rating', $event.target.value)">
-        <option value="any">Any rating</option>
-        <option value="9-plus">9 and up</option>
-        <option value="unrated">Unrated</option>
-        <option v-for="n in 10" :key="n" :value="String(11-n)">Exactly {{11-n}}</option>
-      </select>
-      </label>
+      <details class="filters">
+        <summary>Filters{{ rating !== 'any' || secondary || withTotal ? ' •' : '' }}</summary>
+        <div>
+          <label>Rating
+            <select :value="rating" @change="setFilter('rating',$event.target.value)">
+              <option value="any">Any rating</option>
+              <option value="unrated">Unrated</option>
+              <option value="rated">Rated</option>
+              <option v-for="n in 10" :key="n" :value="(11-n)+'-plus'">{{ 11-n }} or higher</option>
+              <option v-if="/^\d+$/.test(rating)" :value="rating">Exactly {{ rating }}</option>
+            </select>
+          </label>
+          <label>Then sort by
+            <select v-model="secondary">
+              <option value="">Title A–Z</option>
+              <option value="rating">Highest rating</option>
+              <option value="progress">Most progress</option>
+              <option value="title-desc">Title Z–A</option>
+            </select>
+          </label>
+          <label v-if="['manga','anime','tv','book'].includes(medium)" class="known">
+            <input v-model="withTotal" type="checkbox"> Has a known total
+          </label>
+        </div>
+      </details>
       <GenreFilterSelect v-if="medium !== 'all' && genreOptions.length" :key="medium"
                          label="Tags and genres" placeholder="Search visible tags and genres"
                          :options="genreOptions" :included="genres"
@@ -71,7 +88,7 @@ const statusGroups = [
 ]
 const alternateSort = {title: 'title-desc', type: 'type-desc', progress: 'progress-asc', rating: 'rating-asc'}
 const allowedSorts = [...Object.keys(alternateSort), ...Object.values(alternateSort)]
-const allowedRatings = ['any', '9-plus', 'unrated', ...Array.from({length:10},(_,i)=>String(i+1))]
+const allowedRatings = ['any','rated','unrated',...Array.from({length:10},(_,i)=>(i+1)+'-plus'), ...Array.from({length:10},(_,i)=>String(i+1))]
 const mangaKinds = new Set(['MANGA', 'MANHWA', 'MANHUA', 'WEBCOMIC'])
 const titles = new Intl.Collator(undefined, {sensitivity: 'base', numeric: true})
 
@@ -79,6 +96,7 @@ function matchesMedium(row, medium) {
   if (medium === 'all') return true
   if (medium === 'manga') return mangaKinds.has(row.mediaType)
   if (medium === 'vn') return row.classifications?.some(kind => ['VN','AVN'].includes(kind))
+  if (medium==='game' && matchesMedium(row,'vn')) return false
   return row.mediaType.toLowerCase() === medium
 }
 
@@ -113,7 +131,7 @@ export default {
     failed: Boolean,
     compact: Boolean,
   },
-  data: () => ({query:'',genres:[],limit:100}),
+  data: () => ({query:'',genres:[],limit:100,secondary:'',withTotal:false}),
   computed: {
     medium() {
       const value = this.$route.query.medium
@@ -158,7 +176,10 @@ export default {
       const tags = this.genres.filter(tag => this.genreOptions.includes(tag))
       return this.scopedRows.filter(row => {
         const score = Number(row.rating)
-        const ratingMatches = this.rating === 'any' || (this.rating === 'unrated' ? !(score > 0) : this.rating === '9-plus' ? score >= 9 && score <= 10 : score === Number(this.rating))
+        if(this.withTotal && !(row.progressTotal>0))return false
+        const ratingMatches = this.rating==='any' || (this.rating==='unrated' ? !(score>0) :
+          this.rating==='rated' ? score>0 : this.rating.endsWith('-plus') ?
+            score>=parseInt(this.rating,10) && score<=10 : score===Number(this.rating))
         return ratingMatches && tags.every(tag => row.genres?.includes(tag))
       })
     },
@@ -188,7 +209,11 @@ export default {
           const byType = titles.compare(a.mediaType, b.mediaType)
           if (byType) return direction === 'desc' ? -byType : byType
         }
-        return titles.compare(a.title, b.title) * (this.sort === 'title-desc' ? -1 : 1)
+        if(key!=='title' && this.secondary && key!==this.secondary && this.secondary!=='title-desc'){
+          const difference=(sortValue(b,this.secondary) ?? -1)-(sortValue(a,this.secondary) ?? -1)
+          if(difference)return difference
+        }
+        return titles.compare(a.title, b.title) * ((key==='title'?this.sort:this.secondary) === 'title-desc' ? -1 : 1)
       })
     },
   },
@@ -200,7 +225,9 @@ export default {
     links() { this.limit = 100 },
     source() { this.limit = 100 },
     genres() { this.limit = 100 },
-    medium() { this.genres = [] },
+    medium() { this.genres = []; this.withTotal=false },
+    secondary(){this.limit=100},
+    withTotal(){this.limit=100},
     rows() { this.genres = [] },
   },
   methods: {
@@ -237,6 +264,11 @@ export default {
   margin-top: 2rem;
 }
 
+.filters {min-width:0}
+.filters summary {cursor:pointer;padding:.65rem;border:1px solid var(--clr-border);border-radius:var(--radius-sm);font-size:var(--txt-small)}
+.filters[open] {order:5;flex-basis:100%}
+.filters[open] div {display:flex;align-items:end;gap:1rem;flex-wrap:wrap;padding-block:.65rem}
+.list-tools .known {display:flex;align-items:center}
 .list-tools {display:flex; align-items:end; flex-wrap:wrap; gap:.9rem; padding-block:1rem}
 .list-tools label {display:grid; gap:.35rem; font-size:var(--txt-small); min-width:0}
 .find {flex:1 1 15rem}
@@ -248,6 +280,7 @@ export default {
   place-items: center;
 }
 .loaded > * {
+  min-width:0;
   width: min(100%, 70rem);
 }
 </style>

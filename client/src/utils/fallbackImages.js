@@ -113,9 +113,9 @@ export function fallbackImage(typeOrOptions = 'poster', label) {
 }
 
 export function imageOrFallback(src, typeOrOptions = 'poster', label) {
-  if (typeof src === 'string' && /^\/api\/catalog\/artwork\/[a-f0-9]{64}$/.test(src)) {
+  if (typeof src === 'string' && /^\/api\/catalog\/artwork\/[a-f0-9]{64}(?:\?includeAdult=true)?$/.test(src)) {
     const type = typeof typeOrOptions === 'string' ? typeOrOptions : typeOrOptions?.type
-    return src + '?w=' + (type === 'avatar' ? 160 : type === 'banner' ? 1440 : 360)
+    return src + (src.includes('?') ? '&w=' : '?w=') + (type === 'avatar' ? 160 : type === 'banner' ? 1440 : 360)
   }
   return typeof src === 'string' && src.trim().length > 0
     ? src

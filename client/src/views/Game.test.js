@@ -95,7 +95,7 @@ test('a save from the previous game cannot replace another draft or unlock its p
   const removing = view.remove()
   finishSave({notes:'Old draft',rating:10})
   await pending
-  expect(view.draft.notes).toBe('')
+  expect(view.draft).toEqual({status:'planning',rating:''})
   expect(view.message).toBe('')
   expect(view.busy).toBe(true)
   finishRemove()

@@ -57,10 +57,16 @@
                   @remove-from-list="removeFromList(item)"
       />
     </div>
+    <template v-if="data.length && !loading && !isRefreshing && !errorMessage && !ended">
+      <p v-if="pageError" role="alert">Could not load more titles.</p>
+      <BrowseMore :busy="paging" :retry="pageError" @load="nextPage" />
+    </template>
   </section>
 </template>
 
 <script>
+import {axiosAuth} from "../../axiosInterceptor"
+import BrowseMore from "./BrowseMore.vue"
 import BrowseItem from "../BrowseItem.vue"
 import MediaBrowseControls from "./MediaBrowseControls.vue"
 import CatalogService from "../../services/CatalogService"
@@ -73,7 +79,7 @@ import {buildLibraryEntryPayload, libraryEntryKey, mediaExternalId} from "../../
 export default {
   name: "MediaBrowseView",
   components: {
-    BrowseItem,
+    BrowseItem, BrowseMore,
     MediaBrowseControls,
   },
   props: {
@@ -84,7 +90,7 @@ export default {
   },
   data() {
     return {
-      data: [],
+      data: [], pageKey:null, page:1, paging:false, ended:false, pageError:false, pageRun:0,
       genres: [],
       search: undefined,
       filterYear: undefined,
@@ -473,7 +479,33 @@ export default {
 
       return `${episode}${total}${airDateLabel}`
     },
+    resetPages(){
+      this.pageRun++
+      this.pageKey=this.cacheKey()
+      this.page=1
+      this.paging=false
+      this.ended=false
+      this.pageError=false
+    },
+    async nextPage(){
+      if(this.paging || this.ended || this.isRefreshing || this.loading)return
+      const run=this.pageRun, key=this.pageKey
+      if(key!==this.cacheKey())return
+      this.paging=true
+      this.pageError=false
+      try{
+        const rows=await this.requestMedia({page:this.page+1})
+        if(run!==this.pageRun || key!==this.cacheKey())return
+        const next=this.mergeResults(this.data,rows)
+        this.ended=next.length===this.data.length
+        this.data=next
+        this.page++
+      }catch{
+        if(run===this.pageRun)this.pageError=true
+      }finally{if(run===this.pageRun)this.paging=false}
+    },
     async requestMedia({
+      page=1,
       search = this.activeSearch(),
       genres = this.activeGenres(),
       excludedGenres = this.activeExcludedGenres(),
@@ -483,7 +515,7 @@ export default {
       this.errorMessage = ''
 
       try {
-        const params = {search, genre:genres, exclude:excludedGenres, sort, year}
+        const params = {page,search, genre:genres, exclude:excludedGenres, sort, year}
         const domain = this.media.catalogPath
         // Trending and new releases include titles nobody has saved yet.
         if (!search) {
@@ -494,10 +526,23 @@ export default {
         }
         return await CatalogService.search(domain, params)
       } catch(err) {
+        if(page>1)throw err
         console.log(err.message)
         this.errorMessage = err.message
         return []
       }
+    },
+    // A native or alternate-source page has no AniList ID. Use its OmniList
+    // binding and revision, just as the detail page does.
+    async addSavedWork(item, values, owner) {
+      const path='/api/work-tracking/'+item.workId
+      const {data}=await axiosAuth.get(path,{params:{summary:1}})
+      if(data.ownerId!==owner || this.currentUser()?._id!==owner)return
+      const binding=data.binding ?? (await axiosAuth.put(path,{
+        baseRevision:0,patch:{status:values.status ?? this.media.activeStatus,progress:values.progress ?? 0},
+      },{headers:{'X-OmniList-Owner':owner}})).data.binding
+      if(this.currentUser()?._id===owner)this.libraryStore().setItem(this.itemKey(item),
+        {...binding.tracking,_id:binding.trackingId,workId:item.workId})
     },
     async quickAddToList(item, values = {}) {
       const user = this.currentUser()
@@ -507,6 +552,7 @@ export default {
 
       this.setAdding(item, true)
       try {
+        if(item.workId && item.workId===item.id)return await this.addSavedWork(item, values, user._id)
         const payload = {
           ...buildLibraryEntryPayload({
             userId: user._id,
@@ -545,6 +591,14 @@ export default {
       }
 
       try {
+        if(item.workId && item.workId===item.id){
+          const path='/api/work-tracking/'+item.workId
+          const {data:state}=await axiosAuth.get(path,{params:{summary:1}})
+          if(state.ownerId!==user._id || state.binding?.trackingId!==listItem._id)return
+          await axiosAuth.put(path,{baseRevision:state.binding.trackingRevision,patch:data},{headers:{'X-OmniList-Owner':user._id}})
+          this.libraryStore().setItem(this.itemKey(item),{...listItem,...data})
+          return
+        }
         const res = await MediaListService.updateMediaListItem(user._id, this.media.type, externalId, data)
         if (res?.status === 200) {
           this.setLibraryItem({...listItem, ...data})
@@ -562,7 +616,7 @@ export default {
       try {
         const res = await MediaListService.deleteMediaListItem(listItem._id)
         if (res?.status === 204) {
-          const key = libraryEntryKey(listItem, this.media.type)
+          const key = this.itemKey(item)
           if (key) {
             this.libraryStore().removeItem(key)
           }
@@ -572,6 +626,7 @@ export default {
       }
     },
     async fetchData({useCache = true, quiet = false} = {}) {
+      this.resetPages()
       const fetchRequestId = this.fetchRequestId + 1
       this.fetchRequestId = fetchRequestId
       const key = this.cacheKey()
@@ -612,6 +667,7 @@ export default {
       }
     },
     async refreshResults(key = this.cacheKey(), priorityResults = []) {
+      this.resetPages()
       const refreshId = this.refreshId + 1
       const mediaType = this.media.type
       this.refreshId = refreshId

@@ -2,7 +2,7 @@ const mongoose = require('mongoose')
 const Entity = require('../models/catalogEntity')
 const Source = require('../models/entitySource')
 const Job = require('../models/gameRefreshJob')
-const ListItem = require('../models/mediaListItem')
+const {gameFacets,communityRatings} = require('./gameBrowse')
 const {GameError, sourceIdentity, gameRef, objectId} = require('../utils/gameInput')
 const {createVndbProvider} = require('../utils/vndbProvider')
 const {createF95Provider} = require('../providers/f95')
@@ -62,6 +62,7 @@ async function cachedF95Titles(threads) {
 
 async function fetchSource(identity, {allAges=false} = {}) {
     const request = (...args) => budgeted(identity.source, () => requestJson(...args))
+    if (identity.source === 'STEAM') return require('../providers/steam').detail(identity.externalId,{allAges})
     if (identity.source === 'VNDB') {
         const provider = createVndbProvider(request)
         return allAges ? provider.publicDetail(identity.externalId) : provider.detail(identity.externalId)
@@ -88,13 +89,13 @@ async function searchVndb(search, page = 1) {
     return data
 }
 
-async function browseVndb(search, page, includeAdult) {
+async function browseVndb(search, page, includeAdult, options = {}) {
     // This filter changes the candidate set. Keep it out of the matching
     // cache used by desktop ingestion and administrator review.
-    const key = JSON.stringify(['browse',search.toLowerCase(),page,includeAdult])
+    const key = JSON.stringify(['browse',search.toLowerCase(),page,includeAdult,options])
     const cached = await SearchCache.findOne({_id:key,expiresAt:{$gt:new Date()}}).select('result').lean()
     if (cached) return cached.result
-    const data = await budgeted('VNDB', () => createVndbProvider().browse(search,page,includeAdult))
+    const data = await budgeted('VNDB', () => createVndbProvider().browse(search,page,includeAdult,options))
     await SearchCache.updateOne({_id:key},{$set:{result:data,expiresAt:new Date(Date.now()+15*60_000)}},{upsert:true})
     return data
 }
@@ -189,7 +190,7 @@ async function materializeSource(identity, result, user, {session, title} = {}) 
         createdAt:now,updatedAt:now,
         title:details.title,titleKeys:details.titleKeys,aliases:details.aliases,
         ...(details.developer && {developer:details.developer}),
-        classifications:details.classifications,adult:result?.allAges && identity.source==='VNDB' ? 'non-adult' : 'unknown',kind:'GAME',workState:details.workState,
+        classifications:details.classifications,adult:result?.allAges && ['VNDB','STEAM'].includes(identity.source) ? 'non-adult' : 'unknown',kind:'GAME',workState:details.workState,
     }}, {upsert:true,runValidators:true,session,timestamps:false})
     if (saved.matchedCount) await refreshGamePage(source.entityId,{session})
     return source.entityId
@@ -197,9 +198,9 @@ async function materializeSource(identity, result, user, {session, title} = {}) 
 
 async function importGame(provider, input, user, {title,allAges=false} = {}) {
     const identity = sourceIdentity(provider, input)
-    if (!['VNDB', 'F95'].includes(identity.source)) throw new GameError('Start a game with VNDB or an F95 thread; attach storefronts afterwards')
+    if (!['VNDB', 'F95','STEAM'].includes(identity.source)) throw new GameError('Choose a VNDB, Steam or F95 listing')
     const existing = await Source.findOne({source: identity.source, externalId: identity.externalId})
-    if (existing) {
+    if (existing && (identity.source !== 'STEAM' || verifiedGameSource(existing))) {
         await materializeSource(identity, null, user)
         return {id:existing.entityId, resolution:verifiedGameSource(existing) ? 'identified' : 'incomplete'}
     }
@@ -210,6 +211,7 @@ async function importGame(provider, input, user, {title,allAges=false} = {}) {
             result = await gameArtwork(await fetchSource(identity,{allAges}))
             resolution = 'identified'
         } catch (error) {
+            if (identity.source === 'STEAM') throw error
             resolution = error.status === 401 ? 'authentication-required' : error.status === 404 ? 'no-match' : 'retryable'
         }
     }
@@ -239,7 +241,7 @@ async function requireCurrentGame(id) {
 function pageCover(game, sources) {
     const verified = sources.filter(row=>verifiedGameSource(row) &&
         (!game._id || String(row.entityId)===String(game._id)))
-    for (const source of ['F95','VNDB']) {
+    for (const source of ['F95','VNDB','STEAM']) {
         const record = verified.find(row=>row.source===source && own.test(row.metadata.image))
         if (record) return {source,path:record.metadata.image}
     }
@@ -254,14 +256,20 @@ function pageCover(game, sources) {
     }
 }
 
-function summarize(game, sources = [], {includeAdult = false} = {}) {
+function coverPath(game, sources, includeAdult) {
+    if (!includeAdult && game.adult !== 'non-adult') return ''
+    const path = pageCover(game,sources)?.path
+    return path && game.adult !== 'non-adult' ? path+'?includeAdult=true' : path || ''
+}
+
+function summarize(game, sources = [], {includeAdult = false, rating} = {}) {
     const page = gamePageDetails(game,sources)
-    const image = pageCover(game,sources)
+    const facets = gameFacets(game,sources,rating)
     return {id: String(game._id), catalogEntityId: String(game._id), mediaType: 'GAME', source: 'OMNILIST', entityRef: gameRef(game._id),
         title: {english:page.title,userPreferred:page.title}, description:page.description,
         // Covers with unknown content classification are withheld from general UI.
-        coverImage: {large: game.adult === 'non-adult' || includeAdult ? image?.path ?? '' : ''},
-        classifications:page.classifications,adult:game.adult,workState:page.workState,missing:page.missing,
+        coverImage: {large: coverPath(game,sources,includeAdult)},
+        ...facets,adult:game.adult,workState:page.workState,missing:page.missing,
         ...(game.gameEngine && {engine:game.gameEngine}),
         ...(page.developer && {developer:page.developer}),
         ...(page.aliases.length && {aliases:page.aliases.map(alias => alias?.title).filter(Boolean)}),
@@ -300,18 +308,14 @@ async function gameDetail(id, {refresh = false, includeAdult = false} = {}) {
     const sources = await Source.find({entityId: game._id}).lean()
     await Promise.all(sources.map(row=>repairGameImage(row).catch(()=>{})))
     if (refresh) await Promise.all(sources.map(source => enqueueRefresh(source)))
-    const ratings = await ListItem.aggregate([
-        {$match: {catalogEntityId: game._id, rating: {$gte: 1, $lte: 10}, companionPrivate: {$ne: true}}},
-        {$group: {_id: '$user', rating: {$max: '$rating'}}},
-        {$group: {_id: null, average: {$avg: '$rating'}, count: {$sum: 1}}},
-    ])
-    const summary=summarize(game,sources,{includeAdult})
+    const ratings = await communityRatings([game._id])
+    const summary=summarize(game,sources,{includeAdult,rating:ratings.get(String(game._id))})
     const credits=require('./installationEvidence').credits(game,sources)
     if (credits.length) {
         summary.installationCredits=credits
         summary.aliases=[...new Set([...(summary.aliases || []),...credits.map(e=>e.title).filter(t=>t && t!==summary.title.userPreferred)])]
     }
-    return {...summary, communityRating: {average: ratings[0]?.average ?? null, count: ratings[0]?.count ?? 0, scale: 10, source: 'OMNILIST'}}
+    return summary
 }
 
 // Serialize personal writes with a possible reviewed redirect. A standalone
@@ -375,4 +379,4 @@ async function resolveGamePayload(payload,{write = false} = {}) {
     if (!source) throw new GameError('Import this source before using it in your library or discussions', 404, 'not_found')
     return resolve(source.entityId)
 }
-module.exports = {browseVndb, Entity, Source, Job, writeEnrolledGame, fetchSource, snapshotPatch, saveGameSnapshot, refreshGamePage, materializeSource, importGame, requireGame, requireCurrentGame, summarize, gameDetail, enqueueRefresh, attachSource, searchVndb, cachedVndb, resolveGamePayload, enabledGameProviders, rememberGameEvidence, readGameEvidence, cachedF95Titles, pageCover, repairGameImage}
+module.exports = {coverPath, browseVndb, Entity, Source, Job, writeEnrolledGame, fetchSource, snapshotPatch, saveGameSnapshot, refreshGamePage, materializeSource, importGame, requireGame, requireCurrentGame, summarize, gameDetail, enqueueRefresh, attachSource, searchVndb, cachedVndb, resolveGamePayload, enabledGameProviders, rememberGameEvidence, readGameEvidence, cachedF95Titles, pageCover, repairGameImage}

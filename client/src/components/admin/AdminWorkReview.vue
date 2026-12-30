@@ -1,6 +1,25 @@
 <template>
   <section class="work-review" aria-labelledby="work-review-title">
     <h2 id="work-review-title">Saved work review</h2>
+    <details>
+      <summary>Incomplete comics</summary>
+      <p>Check saved covers and synopses, including titles already matched to a source.</p>
+      <button type="button" :disabled="scanning || busy" @click="scanComics()">
+        {{ scanning ? 'Checking…' : 'Check comics' }}
+      </button>
+      <p v-if="checked" role="status">{{ checked }} checked · {{ issues.length }} missing details</p>
+      <p v-if="scanError" role="alert">{{ scanError }}</p>
+      <ul>
+        <li v-for="row in issues" :key="row.id">
+          <button type="button" :disabled="busy" @click="open(row.id)">{{ row.title }}</button>
+          · Missing {{ row.readingMetadata.missing.join(' and ') }}
+          <button v-if="row.providers.length" type="button" :disabled="scanning || row.pending || row.queued"
+                  @click="repair(row)">{{ row.queued ? 'Queued' : 'Retry linked sources' }}</button>
+          <span v-else> · No linked connector available</span>
+        </li>
+      </ul>
+      <button v-if="cursor" type="button" :disabled="scanning || busy" @click="scanComics(cursor)">Check more</button>
+    </details>
     <form class="lookup" @submit.prevent="open(lookupId)">
       <label>OmniList ID
         <input v-model.trim="lookupId" required pattern="[a-fA-F0-9]{24}" maxlength="24" :disabled="busy">
@@ -29,6 +48,7 @@
           </label>
           <button type="submit" :disabled="busy || !canSave">Save details</button>
         </form>
+        <p v-else-if="work.readingMetadata?.missing.length">Missing {{ work.readingMetadata.missing.join(' and ') }}</p>
         <p v-else>Catalog details complete.</p>
 
         <section v-if="canCompare" aria-labelledby="review-duplicate">
@@ -49,7 +69,7 @@
                 <p>OmniList <code>{{ entry.id }}</code> · Revision {{ entry.revision }}</p>
                 <p v-if="entry.mergedInto">Points to {{ entry.mergedInto }}</p>
                 <p>{{ [entry.kind,entry.adult,entry.developer].filter(Boolean).join(' · ') }}</p>
-                <p>{{ entry.workState === 'identified' ? 'Details complete' : 'Details needed' }}</p>
+                <p>{{ entry.workState === 'identified' && !entry.readingMetadata?.missing.length ? 'Details complete' : 'Details needed' }}</p>
                 <ul v-if="entry.externalRefs?.length" aria-label="Provider IDs">
                   <li v-for="ref in entry.externalRefs" :key="ref.provider + ':' + ref.externalId">
                     {{ ref.provider }} · {{ ref.externalId }}
@@ -86,13 +106,44 @@
 </template>
 
 <script setup>
-import {onMounted} from 'vue'
+import {onMounted,ref} from 'vue'
+import {axiosAuth} from '../../axiosInterceptor'
 import {isGame,pagePath,useWorkReview} from './useWorkReview'
 
 const props = defineProps({reviewId:String})
 const {rows,next,queueError,loading,work,lookupId,title,synopsis,targetId,target,confirmed,
   busy,error,message,stale,editable,canCompare,changed,canSave,conflict,canMerge,
   load,open,enrich,compare,merge} = useWorkReview()
+
+const issues = ref([]), checked = ref(0), scanning = ref(false), cursor = ref(), scanError = ref('')
+const route = '/api/admin/work-review/reading'
+async function scanComics(after) {
+  scanning.value = true
+  scanError.value = ''
+  if (!after) {
+    issues.value = []
+    checked.value = 0
+    cursor.value = undefined
+  }
+  try {
+    const {data} = await axiosAuth.get(route+'/coverage',{params:{after}})
+    issues.value.push(...data.rows)
+    checked.value += data.checked
+    cursor.value = data.next
+  } catch {
+    scanError.value = 'Could not check saved comic pages. Try again.'
+  } finally { scanning.value = false }
+}
+async function repair(row) {
+  row.pending = true
+  scanError.value = ''
+  try {
+    await axiosAuth.post(route+'/'+row.id+'/repair',{})
+    row.queued = true
+  } catch {
+    scanError.value = 'Could not queue this title. Check the latest saved details.'
+  } finally { row.pending = false }
+}
 
 onMounted(() => {
   if (props.reviewId) open(props.reviewId)

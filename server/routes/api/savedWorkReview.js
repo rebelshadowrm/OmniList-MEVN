@@ -3,6 +3,12 @@ const {createHash} = require('node:crypto')
 const mongoose = require('mongoose')
 const User = require('../../models/user/user')
 const Entity = require('../../models/catalogEntity')
+const {Page} = require('../../models/pageArchive')
+const {queue} = require('../../services/pageArchive')
+const {savedProjection, detailReference} = require('../../services/savedWork')
+const {canonicalEntityRef} = require('../../utils/entityRef')
+const {comics} = require('../../utils/readingTitle')
+const {configuredProviders} = require('../../services/readingBatchProviders')
 const ReadingReview = require('../../models/readingMaintainerReview')
 const Item = require('../../models/mediaListItem')
 const Source = require('../../models/entitySource')
@@ -36,6 +42,10 @@ async function details(work, session) {
     if (!work || work.provisionalOwner) throw missing()
     const media = await Catalog.serialize(work, session)
     if (work.mergedInto) media.mergedInto = String(work.mergedInto)
+    if (comics.includes(work.kind)) {
+        const [row] = await readingCoverage([work],session)
+        return {...media,snapshot:work.snapshot ?? {},readingMetadata:row.readingMetadata}
+    }
     if (!isGame(work)) return {...media,snapshot:work.snapshot ?? {}}
     const page = gamePageDetails(work,await Source.find({entityId:work._id}).session(session).lean())
     const result = {...media,adult:work.adult ?? 'unknown',missing:page.missing,description:page.description,
@@ -65,6 +75,59 @@ router.get('/', async (req,res) => {
     ])
     const page = rows.slice(0,30).map(row => ({id:String(row._id), kind:row.kind, title:row.title, revision:row.identityRevision ?? 0}))
     res.json({rows:page, ...(rows.length > 30 && {next:page.at(-1).id})})
+})
+
+// Evaluate archived data on demand, including pages that have already
+// passed identity review. Do not crawl providers or load any tracking rows.
+async function readingCoverage(works,session=null) {
+    const described = await Catalog.describeAll(works,session)
+    const pages = await Page.find({mediaId:{$in:works.map(work=>work._id)}})
+        .select('mediaId reference savedAt detail.description detail.coverImage detail.title')
+        .sort({savedAt:-1}).session(session).lean()
+    const enabled = configuredProviders()
+    return works.map(work=>{
+        const identity = described.get(String(work._id))
+        const view = savedProjection(work,identity,detailReference(identity),pages)
+        const providers = identity.externalRefs.filter(ref=>ref.provider === 'ANILIST' ||
+            (['MANGAUPDATES','KITSU'].includes(ref.provider) && enabled.includes(ref.provider)))
+        return {id:identity.id,title:identity.title,kind:identity.kind,workState:identity.workState,
+            readingMetadata:view.readingMetadata,providers}
+    })
+}
+
+router.get('/reading/coverage',async (req,res)=>{
+    const after = req.query.after === undefined ? undefined : id(req.query.after,'cursor')
+    const works = await Entity.find({kind:{$in:comics},mergedInto:null,provisionalOwner:null,
+        ...(after && {_id:{$gt:after}})}).sort({_id:1}).limit(151)
+        .select('kind title workState overrides snapshot.description snapshot.coverImage publication.editionDetails.description').lean()
+    const batch = await readingCoverage(works.slice(0,150))
+    const rows = batch.filter(row=>row.readingMetadata.missing.length)
+    res.json({checked:batch.length,rows,...(works.length>150 && {next:batch.at(-1).id})})
+})
+
+// No user-provided URLs, titles or source IDs. Schedule only an already
+// attached connector, with the normal worker rechecking ownership and budgets.
+router.post('/reading/:id/repair',async (req,res)=>{
+    const work = await Entity.findOne({_id:id(req.params.id),kind:{$in:comics},mergedInto:null,provisionalOwner:null}).lean()
+    if (!work) throw missing()
+    const [row] = await readingCoverage([work])
+    if (!row.readingMetadata.missing.length || !row.providers.length) {
+        throw conflict('no_repair','No missing details with a linked connector.')
+    }
+    let queued = 0
+    for (const source of row.providers) {
+        const ref = canonicalEntityRef(source)
+        await queue(ref,work._id)
+        // Preserve a scheduled retry and its backoff. Promote an artwork-only
+        // job to a full refresh, but never trample a running lease.
+        const result = await Page.updateOne({_id:ref.key,mediaId:work._id,
+            $or:[{leaseUntil:null},{leaseUntil:{$lt:new Date()}}]},
+            [{$set:{enrich:true,nextAttempt:{$ifNull:['$nextAttempt','$$NOW']},
+                attempts:{$cond:[{$eq:[{$type:'$nextAttempt'},'date']},'$attempts',0]}}}])
+        if (result.matchedCount) queued++
+    }
+    if (!queued) throw conflict('no_repair','Source unavailable or already being refreshed.')
+    res.json({queued})
 })
 
 router.get('/:id', async (req,res) => {

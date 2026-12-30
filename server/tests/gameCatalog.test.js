@@ -31,6 +31,7 @@ before(async () => {
     ])
     const app = express(); app.use(express.json())
     app.use('/api/catalog', require('../routes/api/games').router)
+    app.get('/api/catalog/artwork/:hash',require('../services/pageArtwork').serve)
     app.use('/api/library', require('../routes/api/gameLibrary'))
     app.use('/api/media-list', require('../routes/api/mediaList'))
     app.use('/api/reviews', require('../routes/api/reviews'))
@@ -166,4 +167,69 @@ test('game catalog lifecycle, concurrency, ownership and outage recovery', async
         assert.equal((await gameDetail(id, {refresh: false})).sources.length, 2)
         assert.equal((await Job.findById(f95._id)).state, 'pending')
     })
+})
+
+test('saved game discovery separates visual novels, ranks before paging and respects cover visibility',async()=>{
+    const games=await Entity.insertMany(Array.from({length:23},(_,i)=>({
+        title:'Discovery '+i,kind:i===21?'AVN':'GAME',adult:i<21?'non-adult':'adult',
+        createdAt:new Date(Date.UTC(2018,0,1+i)),updatedAt:new Date(Date.UTC(2026,0,31-i)),
+    })))
+    const {Artwork}=require('../models/pageArchive')
+    const {prefix}=require('../services/pageArtwork')
+    const image=await require('sharp')({create:{width:64,height:64,channels:3,background:'#224466'}}).jpeg().toBuffer()
+    const hash=require('node:crypto').createHash('sha256').update(image).digest('hex')
+    const path=prefix+hash
+    await Artwork.create({_id:hash,mime:'image/jpeg',bytes:image,storedAt:new Date()})
+    const rows=games.map((game,i)=>{
+        const ref=sourceIdentity('F95',String(35141+i))
+        return {...ref,entityId:game._id,lastSuccessAt:new Date(),metadata:{
+            title:game.title,threadId:ref.externalId,threadUrl:ref.url,sourceType:'14',
+            tags:i===22?['visual novel','Hidden']:i===21?['Drama']:i===20?['Drama','Comedy']:['Drama'],
+            rating:{average:i===0?4.9:3,count:3,scale:5,source:'F95'},...(i===22 && {image:path}),
+        }}
+    })
+    await Source.insertMany(rows)
+    await Item.create({user,catalogEntityId:games[0]._id,title:'Discovery 0',mediaType:'GAME',rating:1})
+    await Item.create({user,catalogEntityId:games[1]._id,title:'Discovery 1',mediaType:'GAME',rating:9.5})
+    await Item.create({user:other,catalogEntityId:games[2]._id,title:'Discovery 2',mediaType:'GAME',rating:10,companionPrivate:true})
+    const browse=async params=>{
+        const response=await request('/api/catalog/games/search?paginated=true&search=Discovery&'+params)
+        assert.equal(response.status,200)
+        return response.body
+    }
+    const recent=await browse('classification=GAME')
+    assert.equal(recent.results.length,20)
+    assert.equal(recent.more,true)
+    assert.deepEqual(recent.genres,['Comedy','Drama'])
+    assert.equal(recent.results[0].id,String(games[20]._id))
+    const scores=await browse('classification=GAME&sort=score&includeAdult=true')
+    assert.equal(scores.results[0].id,String(games[1]._id))
+    assert.equal(scores.results[0].averageScore,95)
+    const last=await browse('classification=GAME&sort=score&page=2&includeAdult=true')
+    assert.deepEqual(last.results.map(row=>row.averageScore),[10])
+    assert.equal(last.results[0].providerRating.average,4.9)
+    assert.equal(last.more,false)
+    const tagged=await browse('classification=GAME&genre=drama&exclude=Comedy')
+    assert.equal(tagged.results.length,20)
+    assert.equal(tagged.more,false)
+    // A warmed results page must not pin old ratings or provider details.
+    await Item.updateOne({catalogEntityId:games[0]._id},{$set:{rating:10}})
+    assert.equal((await browse('classification=GAME&sort=score')).results[0].id,String(games[0]._id))
+    await Source.updateOne({entityId:games[0]._id},{$set:{'metadata.tags':['Adventure']}})
+    assert.equal((await browse('classification=GAME&genre=adventure')).results.length,1)
+    await Entity.updateOne({_id:games[0]._id},{$set:{adult:'adult'}})
+    assert.ok(!(await browse('classification=GAME')).genres.includes('Adventure'))
+    const visual=await browse('classification=VN&includeAdult=true')
+    assert.equal(visual.results.length,2)
+    assert.equal(visual.results[0].coverImage.large,path+'?includeAdult=true')
+    const cover=async(url,status)=>{
+        const response=await fetch(base+url)
+        assert.equal(response.status,status)
+        await response.arrayBuffer()
+        return response
+    }
+    await cover(path,404)
+    assert.equal((await cover(path+'?includeAdult=true&w=160',200)).headers.get('cache-control'),'private, no-store')
+    await Entity.updateOne({_id:games[22]._id},{$set:{provisionalOwner:user}})
+    await cover(path+'?includeAdult=true',404)
 })

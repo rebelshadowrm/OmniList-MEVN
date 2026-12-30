@@ -10,7 +10,7 @@ const prefix = '/api/catalog/artwork/'
 const own = /^\/api\/catalog\/artwork\/[0-9a-f]{64}$/
 const approved = new Set(['s3.anilist.co','s4.anilist.co','image.tmdb.org','covers.openlibrary.org',
     'media.kitsu.io','media.kitsu.app','images.mangaupdates.com','cdn.mangaupdates.com','cdn.myanimelist.net','t.vndb.org','s2.vndb.org',
-    'cdn.mangabaka.dev','img.itch.zone','preview.f95zone.to'])
+    'cdn.mangabaka.dev','img.itch.zone','preview.f95zone.to','shared.akamai.steamstatic.com'])
 const maxBytes = 4 * 1024 * 1024
 
 function publicImage(value) {
@@ -118,7 +118,10 @@ async function serve(req,res) {
     if (!row.general) {
         // Respect the same cover-visibility boundary as the normal game page.
         const ids = await Source.distinct('entityId',{'metadata.image':prefix+row.id})
-        const visible={adult:'non-adult',provisionalOwner:null,mergedInto:null}
+        // The explicit opt-in is carried on this image URL only. A hash
+        // remains inaccessible without a current public entity reference.
+        const visible={kind:{$in:['GAME','VN','AVN',null]},provisionalOwner:null,mergedInto:null,
+            ...(req.query?.includeAdult !== 'true' && {adult:'non-adult'})}
         if (!await Entity.exists({...visible,_id:{$in:ids}})) {
             const works=await Entity.find({...visible,kind:'GAME',
                 packageCover:prefix+row.id}).select('_id').lean()

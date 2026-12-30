@@ -28,3 +28,25 @@ test('game display preference stays with its owner',()=>{
     assert.equal(ownerAccount(user).showAdultGames,true)
     assert.equal(publicProfile(user).showAdultGames,undefined)
 })
+
+test('discovery resolves exact content tags, uses remote ordering and hides spoilers',async()=>{
+    const requests=[]
+    const provider=createVndbProvider(async (url,options)=>{
+        const body=JSON.parse(options.body)
+        requests.push(body)
+        if (url.endsWith('/tag')) return {results:[
+            {id:'g100',name:'Mystery',category:'cont'},{id:'g200',name:'Comedy',category:'cont'},
+        ]}
+        return {results:[{title:'Sample',id:'v11',tags:[
+            {name:'Mystery',category:'cont',spoiler:0,rating:2},
+            {name:'Twist',category:'cont',spoiler:2,rating:1},
+            {name:'Hidden',category:'ero',spoiler:0,rating:3},
+        ]}]}
+    })
+    const result=await provider.browse('',1,false,{genre:['mystery'],exclude:['comedy'],sort:'score'})
+    assert.deepEqual(result.results[0].metadata.tags,['Mystery'])
+    assert.equal(requests[1].sort,'rating')
+    assert.equal(requests[1].reverse,true)
+    assert.deepEqual(requests[1].filters.slice(-2),[['tag','=','g100'],['tag','!=','g200']])
+    assert.deepEqual(await provider.browse('',1,true,{genre:['mys']}),{results:[],more:false})
+})

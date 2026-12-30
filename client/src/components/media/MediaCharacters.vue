@@ -1,7 +1,7 @@
 <template>
   <div class="credit-section-header">
     <h2>{{ heading }}</h2>
-    <label v-if="languages.length" class="voice-language">Voice language
+    <label v-if="section === 'characters' && languages.length" class="voice-language">Voice language
       <select v-model="voiceLanguage"><option value="">Default voice</option><option v-for="language in languages" :key="language" :value="language">{{ language }}</option></select>
     </label>
   </div>
@@ -25,7 +25,7 @@
                @error="setFallbackImage($event, 'avatar', voices[0].name?.userPreferred)">
         </router-link>
       </div>
-      <details v-if="voices.length > 1" class="alternates">
+      <details v-if="voices.length > 1 && (section === 'characters' || !character.node?.profilePath)" class="alternates">
         <summary>{{ voices.length - 1 }} more {{ voices.length === 2 ? 'voice' : 'voices' }}</summary>
         <router-link v-for="actor in voices.slice(1)" :key="actor.id" class="voice-actor" :to="actor.profilePath">
           <img :src="imageSrc(actor.image?.medium, 'avatar', actor.name?.userPreferred)" :alt="actor.name?.userPreferred" loading="lazy" @error="setFallbackImage($event, 'avatar', actor.name?.userPreferred)">
@@ -62,7 +62,7 @@ export default {
   },
   methods: {
     voicesFor(character) {
-      const language = this.languages.includes(this.voiceLanguage) ? this.voiceLanguage : ''
+      const language = this.section==='characters' && this.languages.includes(this.voiceLanguage) ? this.voiceLanguage : ''
       return (character.voiceActors ?? []).filter(actor => actor.profilePath && (!language || actor.languageV2 === language))
     },
     imageSrc(src, type, label) {
@@ -105,7 +105,7 @@ a { color: inherit; text-decoration: none; } a:hover { text-decoration: underlin
 .voice-actors {grid-area:actor}
 .voice-actor {display:flex; align-items:center; justify-content:end; gap:.65rem; text-align:right; font-size:.9rem}
 .voice-actor small {display:block; margin-top:.4rem}
-.alternates {grid-area:more; border-top:1px solid var(--clr-border);font-size:var(--txt-small)}
+.alternates {max-height:14rem;overflow-y:auto;grid-area:more; border-top:1px solid var(--clr-border);font-size:var(--txt-small)}
 summary {cursor:pointer;padding:.5rem .8rem;text-align:right}
 .alternates .voice-actor {justify-content:start;text-align:left;padding:.4rem .8rem}
 .alternates img {width:2.25rem;height:3rem;border-radius:var(--radius-xs)}

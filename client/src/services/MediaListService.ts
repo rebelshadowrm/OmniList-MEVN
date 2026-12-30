@@ -17,13 +17,13 @@ function normalizeEntryDates<T extends TimestampedRecord>(record: T): T {
 }
 
 class MediaListService {
-  static async getUserMediaList(id: string, mediaType: string | null = 'ANIME'): Promise<LibraryEntryRecord[]> {
+  static async getUserMediaList(id: string, mediaType: string | null = 'ANIME', includeAdult = includeAdultGames()): Promise<LibraryEntryRecord[]> {
     const options = mediaType
       ? {
           params: {
             mediaType: mediaConfig(mediaType).type,
             source: mediaConfig(mediaType).source,
-            includeAdult: includeAdultGames(),
+            includeAdult,
           },
         }
       : {params: {includeAdult: includeAdultGames()}}

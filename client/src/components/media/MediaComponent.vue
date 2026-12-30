@@ -211,7 +211,7 @@ export default {
   grid-template-areas:
       'img img'
       'btn fav';
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) 2.5rem;
   gap: .6rem;
 }
 
@@ -228,6 +228,7 @@ export default {
 
 .btn-container {
   grid-area: btn;
+  grid-column-end:-1;
   min-width: 0;
   align-self: baseline;
 }
@@ -253,6 +254,7 @@ i {
 
 .favorite {
   grid-area: fav;
+  z-index:2;
   background-color: var(--clr-favorite);
   width: max-content;
   padding: .25rem .5rem;
@@ -329,7 +331,7 @@ button {
   }
 
   .favorite {
-    place-self: end;
+    place-self: start end;
   }
 
   .text {
@@ -372,7 +374,7 @@ button {
 
   .btn-container {
     max-width: 100%;
-    align-self: end;
+    align-self: start;
   }
 
   .card-img {

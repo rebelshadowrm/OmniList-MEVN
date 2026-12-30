@@ -110,7 +110,7 @@ test('uses verified detail routes without making private imports editable', asyn
   expect(page).toContain('href="/anime/shared"')
   expect(page).not.toContain('/anime/alternate')
   expect(page).not.toMatch(/\/anime\/(13|14)/)
-  expect(page).toMatch(/<select[^>]*disabled[^>]*aria-label="Rating for Native"/)
+  expect(page).toMatch(/<input[^>]*step="0.1"[^>]*disabled[^>]*aria-label="Rating for Native"/)
 })
 
 test('long reading queues stay bounded and respect the active medium', async () => {
@@ -137,4 +137,11 @@ test('column toggles preserve list filters and a medium change clears the previo
   expect(query.sort).toBe('rating-asc')
   list.setFilter('medium','anime')
   expect(query).toEqual({section:'list', medium:'anime', sort:'rating', rating:'9-plus'})
+})
+
+test('game and visual novel filters are disjoint, and a decimal score qualifies for minimum ratings',async()=>{
+  const rows=[{_id:'1',title:'First',mediaType:'GAME',rating:8.5,classifications:['AVN'],status:'planning'},
+    {_id:'2',title:'Second',mediaType:'GAME',rating:7,status:'playing'}]
+  expect(titles(await listPage({rows},{medium:'vn',rating:'8-plus'}))).toEqual(['First'])
+  expect(titles(await listPage({rows},{medium:'game'}))).toEqual(['Second'])
 })

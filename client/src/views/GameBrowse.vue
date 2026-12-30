@@ -1,136 +1,176 @@
 <template>
-  <section class="games">
+  <section>
     <header>
-      <h1>{{ classification ? 'Visual novels' : 'Games' }}</h1>
-      <label>
-        <input type="checkbox" v-model="includeAdult" @change="changeVisibility">
-        Include adult and unrated games (18+)
-      </label>
+      <h1>{{ classification === 'VN' ? 'Visual novels' : 'Games' }}</h1>
+      <label><input type="checkbox" v-model="includeAdult" @change="changeVisibility"> Include adult and unrated games (18+)</label>
     </header>
     <MediaBrowseControls :search="query" :sort-types="sortTypes" :sort-value="sort"
-      :is-refreshing="loading" @search-change="query=$event" @sort-change="sort=$event" @apply-filters="applyFilters" />
-    <p v-if="loading" role="status">Loading…</p>
-    <p v-else-if="error" role="alert">{{ error }}</p>
-    <template v-else>
-      <p v-if="hidden">Matching games are hidden by your age filter. You can change it above or set a default in your profile settings.</p>
-      <p v-else-if="!results.length && !candidates.length && !discovering">No matches in this catalog.</p>
-      <div v-if="results.length" class="browse-items">
-        <BrowseItem v-for="game in results" :key="game.id" :id="game.id" :title="game.title.userPreferred"
-          :work-id="game.id" :entity-ref="game.entityRef" media-path="games" :img="game.coverImage?.large"
-          :description="game.description" :is-logged-in="loggedIn" :score="score(game)"
-          :progress-label="version(game) ? 'Version' : 'Developer'" :progress-value="version(game) || game.developer" />
-      </div>
-      <nav v-if="page>1 || more" aria-label="Catalog pages">
-        <button :disabled="page===1" @click="searchCatalog(page-1)">Previous</button>
-        <span>Page {{ page }}</span>
-        <button :disabled="!more" @click="searchCatalog(page+1)">Next</button>
-      </nav>
-      <template v-if="!more">
-        <h2 v-if="candidates.length">More visual novels from VNDB</h2>
-        <p v-if="discovering" role="status">Searching VNDB…</p>
-        <p v-if="discoveryError" role="alert">{{ discoveryError }}</p>
-        <div v-if="candidates.length" class="browse-items">
-          <BrowseItem v-for="row in candidates" :id="row.externalId" :key="row.externalId" :work-id="row.externalId"
-            :title="row.metadata.title" :description="row.metadata.description" :is-logged-in="loggedIn"
-            media-path="games" :img="row.metadata.image" :score="row.metadata.rating?.average" progress-label="Developer" :progress-value="row.metadata.developer" />
-        </div>
-        <nav v-if="discoveryPage>1 || discoveryMore" aria-label="VNDB pages">
-          <button :disabled="discovering || discoveryPage===1" @click="discover(discoveryPage-1)">Previous</button>
-          <span>VNDB · {{ discoveryPage }}</span>
-          <button :disabled="discovering || !discoveryMore" @click="discover(discoveryPage+1)">Next</button>
-        </nav>
+      :is-refreshing="loading" @search-change="query=$event" @sort-change="sort=$event" @apply-filters="applyFilters"
+      supports-genre-filters :genres="genres" :included-genres="included" :excluded-genres="excluded"
+      @cycle-genre="cycle" @isolate-genre="filter([$event],[])" @clear-genre-filters="filter([],[])" />
+    <p v-if="saveError" role="alert">{{ saveError }}</p>
+    <div v-if="results.length" class="browse-items">
+      <template v-for="(game,index) in results" :key="game.id">
+      <h2 v-if="game.preview && !results[index-1]?.preview">{{ provider === 'STEAM' ? 'Steam' : 'VNDB' }}</h2>
+      <BrowseItem :id="game.id" :title="game.title.userPreferred"
+        :entity-ref="game.entityRef" media-path="games" :img="game.coverImage?.large" :description="game.description"
+        :score="game.averageScore" :genres="game.genres" :selected-genres="included" :excluded-genres="excluded"
+        :progress-label="version(game) ? 'Version' : 'Developer'" :progress-value="version(game) || game.developer"
+        active-status="playing" active-status-label="Playing" :is-logged-in="loggedIn" :list-item="library[game.id]"
+        :is-adding="pending || saving.has(game.id)" @genre-clicked="cycle" @genre-isolated="filter([$event],[])"
+        @quick-add="save(game,$event,true)" @list-entry-change="save(game,$event)" @remove-from-list="remove(game)" />
       </template>
-    </template>
+    </div>
+    <p v-if="error" role="alert">{{ error }}</p>
+    <p v-else-if="!results.length && !loading && done">No matches found.</p>
+    <BrowseMore v-if="!done" :busy="loading" :automatic="!paused" :retry="!!error" @load="loadMore" />
   </section>
 </template>
-
 <script>
 import useUser from '../composables/user'
 import GameService, {errorMessage} from '../services/GameService'
+import MediaListService from '../services/MediaListService'
 import {includeAdultGames,browseAdultGames,setBrowseAdultGames} from '../utils/gameVisibility'
 import BrowseItem from '../components/BrowseItem.vue'
 import MediaBrowseControls from '../components/media/MediaBrowseControls.vue'
+import BrowseMore from '../components/media/BrowseMore.vue'
 
+function preview(row) {
+  const m=row.metadata
+  const id=row.source==='STEAM' ? 'steam-'+row.externalId : row.externalId
+  return {id,preview:row,title:{userPreferred:m.title},developer:m.developer,description:m.description,
+    coverImage:{large:m.image},genres:[...new Set([...(m.genres || []),...(m.tags || [])])],
+    averageScore:m.rating?.average!=null ? Math.round(100*m.rating.average/(m.rating.scale||100)) : null}
+}
 export default {
-  components:{BrowseItem,MediaBrowseControls},
-  props:{classification:String},
+  components:{BrowseItem,MediaBrowseControls,BrowseMore},
+  props:{classification:{type:String,default:'GAME'}},
   setup() {
     const {getUser,getIsLoggedIn}=useUser()
     return {session:getUser(),loggedIn:getIsLoggedIn()}
   },
   data:()=>({
-    includeAdult:browseAdultGames() ?? includeAdultGames(), query:'',term:'',sort:'recent',lastSort:'',
-    sortTypes:[{name:'Recently updated',value:'recent'},{name:'Title',value:'title'}],
-    results:[],hidden:false,page:1,more:false,loading:false,error:'',searchRun:0,
-    candidates:[],discovering:false,discoveryPage:1,discoveryMore:false,discoveryError:'',
+    includeAdult:browseAdultGames() ?? includeAdultGames(),query:'',term:'',sort:'added',lastSort:'',
+    sortTypes:[{name:'Recently added',value:'added'},{name:'Score',value:'score'},{name:'Title',value:'title'}],
+    results:[],genres:[],included:[],excluded:[],page:1,paused:false,external:false,done:false,loading:false,error:'',searchRun:0,
+    pending:false,library:{},saving:new Set(),listRun:0,saveError:'',
   }),
   computed:{
     viewer(){return [this.session?.user?._id,this.session?.user?.showAdultGames].join(':')},
+    provider(){return this.classification==='VN'?'VNDB':'STEAM'},
   },
   watch:{
     viewer(){
       setBrowseAdultGames()
       this.includeAdult=includeAdultGames()
-      this.searchCatalog(1)
+      this.changeVisibility()
     },
-    classification(){this.searchCatalog(1)},
-    '$route.query.search'(value){
-      this.query=typeof value==='string' ? value : ''
-      this.applyFilters()
-    },
+    classification(){this.genres=[];this.filter([],[])},
+    '$route.query.search'(value){this.query=typeof value==='string'?value:'';this.applyFilters()},
   },
   mounted(){
     if(typeof this.$route.query.search==='string') this.query=this.$route.query.search
-    this.searchCatalog(1)
+    this.readLibrary()
+    this.reset()
   },
-  beforeUnmount(){this.searchRun++},
+  beforeUnmount(){this.searchRun++;this.listRun++},
   methods:{
     changeVisibility(){
       setBrowseAdultGames(this.includeAdult)
-      this.searchCatalog(1)
+      this.genres=[]
+      this.readLibrary()
+      this.filter([],[])
     },
     version(game){return game.sources?.find(row=>row.metadata?.currentVersion)?.metadata.currentVersion},
-    score(game){
-      const rating=game.sources?.find(row=>row.metadata?.rating?.average!=null)?.metadata.rating
-      return rating?.scale ? Math.round(100*rating.average/rating.scale) : undefined
-    },
     applyFilters(){
-      if(this.query.trim()===this.term && this.lastSort===this.sort && !this.error) return
-      this.searchCatalog(1)
+      if(this.query.trim()!==this.term || this.lastSort!==this.sort || this.error) this.reset()
     },
-    async searchCatalog(page){
-      const run=++this.searchRun
+    cycle(genre){
+      const positive=this.included.filter(g=>g!==genre), negative=this.excluded.filter(g=>g!==genre)
+      if(this.included.includes(genre)) negative.push(genre)
+      else if(!this.excluded.includes(genre)) positive.push(genre)
+      this.filter(positive,negative)
+    },
+    filter(positive,negative){this.included=positive;this.excluded=negative;this.reset()},
+    reset(){
+      this.searchRun++
       this.term=this.query.trim()
       this.lastSort=this.sort
-      this.results=[];this.candidates=[];this.hidden=false;this.discoveryMore=false;this.discoveryPage=1
-      this.loading=true;this.error='';this.discovering=false;this.discoveryError=''
+      this.results=[];this.paused=false;this.external=false;this.done=false;this.page=1;this.loading=false
+      return this.loadMore()
+    },
+    async loadMore(){
+      if(this.loading || this.done)return
+      const run=this.searchRun
+      this.loading=true;this.error=''
       try{
-        const data=await GameService.search({search:this.term,classification:this.classification || undefined,includeAdult:this.includeAdult,page,sort:this.sort})
+        const params={search:this.term,includeAdult:this.includeAdult,page:this.page,sort:this.lastSort,genre:this.included,exclude:this.excluded}
+        const data=this.external ? await GameService.discoverGames(this.provider,params)
+          : await GameService.search({...params,classification:this.classification})
         if(run!==this.searchRun)return
-        this.page=page;this.more=data.more;this.results=data.results;this.hidden=data.hidden
-        if(!this.more && (this.term || !this.results.length)) void this.discover(1)
-      }catch(e){if(run===this.searchRun)this.error=errorMessage(e)}
+        const known=new Set(this.results.flatMap(g=>(g.sources||[]).map(s=>s.source+':'+s.externalId)))
+        const items=this.external ? data.results.filter(r=>!known.has(r.source+':'+r.externalId)).map(preview) : data.results
+        const priorCount=this.results.length
+        const ids=new Set(this.results.map(g=>g.id))
+        for(const item of items) if(!ids.has(item.id)){this.results.push(item);ids.add(item.id)}
+        this.genres=[...new Set([...this.genres,...(data.genres||[]),...items.flatMap(i=>i.genres||[])])].sort()
+        this.paused=this.external && this.results.length===priorCount && !!data.more
+        if(data.more) this.page++
+        else if(!this.external){this.external=true;this.page=1}
+        else this.done=true
+      }catch(e){if(run===this.searchRun)this.error=this.external ? 'Could not load more games from '+this.provider+'.' : errorMessage(e)}
       finally{if(run===this.searchRun)this.loading=false}
     },
-    async discover(page){
-      const run=this.searchRun
-      this.discovering=true;this.discoveryError=''
+    async readLibrary(){
+      const run=++this.listRun
+      this.library={};this.saveError='';this.pending=false
+      if(!this.loggedIn || !this.session.user?._id)return
+      this.pending=true
       try{
-        const data=await GameService.browseVndb(this.term,page,this.includeAdult)
-        if(run!==this.searchRun)return
-        const existing=new Set(this.results.flatMap(g=>g.sources.filter(s=>s.source==='VNDB').map(s=>s.externalId)))
-        this.candidates=data.results.filter(row=>!existing.has(row.externalId))
-        this.discoveryPage=page;this.discoveryMore=data.more
-      }catch{if(run===this.searchRun)this.discoveryError='VNDB is unavailable. OmniList results are still shown.'}
-      finally{if(run===this.searchRun)this.discovering=false}
+        const rows=await MediaListService.getUserMediaList(this.session.user._id,'GAME',this.includeAdult)
+        if(run===this.listRun)this.library=Object.fromEntries(rows.map(r=>[r.catalogEntityId||r.externalId,r]))
+      }catch{if(run===this.listRun)this.saveError='List status unavailable. Existing entries will be checked before adding.'}
+      finally{if(run===this.listRun)this.pending=false}
+    },
+    async save(game,patch,add=false){
+      const run=this.listRun, key=game.id
+      if(this.pending || this.saving.has(key))return
+      this.saving.add(key);this.saveError=''
+      try{
+        let id=key
+        if(game.preview){
+          const {source,externalId,metadata}=game.preview
+          const result=await GameService.import(source,externalId,metadata.title)
+          if(run!==this.listRun)return
+          id=result.id
+          this.saving.add(id)
+          Object.assign(game,{id,preview:null,sources:[{source,externalId}]})
+        }
+        let current=add ? await GameService.state(id) : null
+        if(run!==this.listRun)return
+        if(!current || (id!==key && current.status==='planning' && patch.status!=='planning')){
+          current=await GameService.save(id,{status:patch.status})
+        }
+        if(run===this.listRun)this.library[id]=current
+      }catch(e){if(run===this.listRun)this.saveError=errorMessage(e)}
+      finally{this.saving.delete(key);this.saving.delete(game.id)}
+    },
+    async remove(game){
+      if(!this.library[game.id] || this.saving.has(game.id))return
+      const run=this.listRun
+      this.saving.add(game.id)
+      try{
+        await GameService.remove(game.id)
+        if(run===this.listRun)delete this.library[game.id]
+      }catch(e){if(run===this.listRun)this.saveError=errorMessage(e)}
+      finally{this.saving.delete(game.id)}
     },
   },
 }
 </script>
 <style scoped>
-header, nav, .browse-items { display:flex; flex-wrap:wrap; align-items:center; gap:1.5rem; justify-content:center; margin:2rem; }
-header { justify-content:space-between; margin-bottom:0; }
-.games > p, h2 { text-align:center; margin:1rem 2rem; }
-nav button { background:var(--clr-btn-bg); color:var(--clr-btn); border:1px solid var(--clr-border); border-radius:var(--radius-sm); padding:.5rem 1rem; cursor:pointer; }
-nav button:disabled { opacity:.5; cursor:default; }
+header, .browse-items { display:flex; flex-wrap:wrap; gap:1.5rem; justify-content:center; margin:2rem; }
+header { align-items:center; justify-content:space-between; margin-bottom:0; }
+h2 {flex: 1 0 100%; text-align:center; font-size:var(--txt-med)}
+p { text-align:center; margin:1rem 2rem; }
 </style>

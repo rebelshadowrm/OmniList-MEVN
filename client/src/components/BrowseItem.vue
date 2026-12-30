@@ -3,8 +3,9 @@
   <router-link class="title-link" :to="detailPath" :title="title">
     <h2>{{title}}</h2>
   </router-link>
-  <router-link v-if="isLoggedIn && workId && workId === id" class="library-toggle" :to="detailPath">Open title</router-link>
-  <button v-else-if="isLoggedIn"
+  <button v-if="isLoggedIn"
+          :disabled="isAdding"
+          :aria-expanded="libraryControlsOpen"
           type="button"
           class="library-toggle"
           :class="statusClass"
@@ -13,14 +14,16 @@
     {{ libraryToggleText }}
   </button>
   <div v-if="isLoggedIn && libraryControlsOpen" class="library-controls">
-    <select v-model="draftStatus" class="library-status" :disabled="isAdding">
+    <select aria-label="List status" v-model="draftStatus" class="library-status" :disabled="isAdding">
+      <option v-if="game" value="planning">Plan to play</option>
+      <option v-if="game" value="caught-up">Up to date</option>
       <option :value="activeStatus">{{ activeStatusLabel }}</option>
       <option value="completed">Completed</option>
       <option value="on-hold">On-Hold</option>
       <option value="dropped">Dropped</option>
       <option v-if="hasListItem" value="remove">Remove</option>
     </select>
-    <label class="library-progress">
+    <label v-if="!game" class="library-progress">
       <span>{{ progressLabel }}</span>
       <input v-model.number="draftProgress"
              :disabled="isAdding || draftStatus === 'remove'"
@@ -116,11 +119,12 @@ export default {
     return {
       genreClickTimer: null,
       libraryControlsOpen: false,
-      draftStatus: this.listItem?.status ?? this.activeStatus,
+      draftStatus: this.listItem?.status ?? (this.mediaPath === 'games' ? 'planning' : this.activeStatus),
       draftProgress: this.listItem?.progress ?? 0,
     }
   },
   computed: {
+    game() { return this.mediaPath === 'games' },
     synopsis() {
       return catalogSynopsis(this.description)
     },
@@ -160,6 +164,8 @@ export default {
         dropped: 'D',
         watching: '▶',
         reading: '▶',
+        'caught-up': '✓',
+        planning: 'P',
         playing: '▶',
       }
 
@@ -202,7 +208,7 @@ export default {
     listItem: {
       immediate: true,
       handler(value) {
-        this.draftStatus = value?.status ?? this.activeStatus
+        this.draftStatus = value?.status ?? (this.game ? 'planning' : this.activeStatus)
         this.draftProgress = value?.progress ?? 0
       },
     },
@@ -254,7 +260,7 @@ export default {
       if (!this.hasListItem) {
         this.$emit('quick-add', {
           status: this.draftStatus,
-          progress: this.draftProgress,
+          ...(!this.game && {progress: this.draftProgress}),
         })
         this.libraryControlsOpen = false
         return
@@ -262,7 +268,7 @@ export default {
 
       this.$emit('list-entry-change', {
         status: this.draftStatus,
-        progress: this.draftProgress,
+        ...(!this.game && {progress: this.draftProgress}),
       })
       this.libraryControlsOpen = false
     },
@@ -275,7 +281,7 @@ export default {
 
 <style scoped>
 .browse-item {
-  /*--rowHeight: 13rem;*/
+  min-width: 0;
   flex: 0 0 60ch;
   border-width: 1px;
   border-style: solid;
@@ -285,10 +291,9 @@ export default {
       'title title action'
       'controls controls controls'
       'img info info'
-      'img . .';
-  grid-template-columns: 3fr 5fr max-content;
-  grid-template-rows: max-content max-content 3fr 1fr;
-  max-height: min-content;
+      'ribbon ribbon ribbon';
+  grid-template-columns: minmax(0, 3fr) minmax(0, 5fr) max-content;
+  grid-template-rows: max-content max-content minmax(0, 1fr) max-content;
   gap: .5rem 1rem;
   padding: .15rem;
   background-color: var(--clr-secondary-800-5);
@@ -296,7 +301,7 @@ export default {
   font-size: var(--txt-xsm);
   max-width: 100%;
   position: relative;
-  max-height: 20rem;
+  height: 20rem;
 }
 .title-link,
 .img-link {
@@ -385,13 +390,16 @@ export default {
   font-size: var(--txt-xsm);
   font-weight: 700;
 }
+.img-link { min-height:0; min-width:0; padding-left:.25rem; }
 img {
-  height: 100%;
-  max-height: var(--rowHeight);
+  display:block;
+  width:100%;
+  height:100%;
+  min-height: 0;
   aspect-ratio: 1 / 1.5;
   object-fit: cover;
   border-radius: var(--radius-sm);
-  margin-left: .25rem;
+
 }
 h2 {
   font-size: var(--txt-med);
@@ -401,9 +409,10 @@ h2 {
   padding: .25rem .5rem 0 .5rem;
 }
 .sub {
+  overflow-wrap:anywhere;
   white-space: pre-line;
   grid-area: info;
-  max-height: var(--rowHeight);
+  min-height: 0;
   overflow-y: auto;
   scrollbar-color: transparent transparent;
 }
@@ -441,8 +450,8 @@ h2 {
 
 
 .ribbon {
-  grid-column: 1 / span 3;
-  grid-row: 4/5;
+  grid-area:ribbon;
+  min-width:0;
   background: var(--clr-ribbon-bg);
   display: flex;
   flex-direction: column;
@@ -454,6 +463,7 @@ h2 {
 .sub div {
   padding-right: .5rem;
 }
+.info p:last-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-left:.5rem; }
 .info {
   font-size: var(--txt-small);
   display: flex;
@@ -462,6 +472,7 @@ h2 {
   justify-content: space-between;
 }
 .score {
+  flex:none;
   --score-h: var(--score-neutral-h);
   display: inline-flex;
   align-items: baseline;
@@ -493,6 +504,7 @@ h2 {
   --score-h: var(--score-bad-h);
 }
 .genres {
+  min-width:0;
   display: flex;
   flex-direction: row;
   gap: .4rem;
@@ -541,6 +553,7 @@ h2 {
   border-radius: 50vw;
   padding: .15rem .35rem;
   cursor: pointer;
+  flex-shrink:0;
   white-space: nowrap;
 }
 .genre-chip.included {

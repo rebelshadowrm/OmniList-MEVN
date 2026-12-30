@@ -8,10 +8,11 @@
       <router-link v-if="!loggedIn" class="list-button" to="/login">Log in to add</router-link>
       <button v-else-if="game.providerPreview" class="list-button" :disabled="locked" @click="enroll">Add to List</button>
       <template v-else>
-        <button class="list-button" :disabled="locked || stateLoading" @click="$refs.edit.showModal()">
-          {{ saved ? 'Edit my list' : 'Add to List' }}
-          <small v-if="saved">{{ statuses[draft.status] }}{{ draft.rating ? ' · ' + draft.rating + '/10' : '' }}</small>
-        </button>
+        <TrackingControls class="game-tracking" :media="gameConfig" :entry="saved" :draft="draft"
+          :saving="locked" :loading="stateLoading && !error" :load-error="stateLoading && !!error" :dirty="dirty"
+          @save="save" @remove="remove" @reset="resetDraft">
+          <button v-if="stateLoading && error" type="button" @click="load">Check list again</button>
+        </TrackingControls>
         <button class="heart" :aria-pressed="favorite" :aria-label="favorite ? 'Remove favorite' : 'Favorite'"
                 :disabled="locked || stateLoading" @click="toggleFavorite"><i class="fas fa-heart"></i></button>
       </template>
@@ -19,48 +20,26 @@
     <template #tracking>
       <router-link v-if="isAdmin && !game.providerPreview" class="admin-link"
                    :to="{name:'AdminPanel',query:{review:game.id}}">Review catalog details</router-link>
-      <p v-if="game.providerPreview">VNDB preview · Add this visual novel to your list to save it on OmniList.</p>
+      <p v-if="game.providerPreview">{{ game.source }} preview · Add this game to your list to save it on OmniList.</p>
     </template>
   </MediaComponent>
-  <dialog v-if="loggedIn && game && !game.providerPreview" ref="edit" :key="game.id" aria-labelledby="edit-game-title"
-          @close="resetDraft" @cancel="busy && $event.preventDefault()">
-    <form @submit.prevent="save">
-      <h2 id="edit-game-title">{{ game.title.userPreferred }}</h2>
-      <p v-if="error" role="alert">{{ error }}</p>
-      <label>Play status
-        <select v-model="draft.status"><option v-for="(label,key) in statuses" :key="key" :value="key">{{ label }}</option></select>
-      </label>
-      <label>Rating out of 10
-        <input v-model.number="draft.rating" type="number" min="0" max="10" step="any" required>
-        <small>0 means unrated</small>
-      </label>
-      <label>Progress (%)
-        <input v-model.number="draft.progress" type="number" min="0" max="100" step="any" required>
-      </label>
-      <label>Played version <input v-model.trim="draft.playedVersion.value" maxlength="120"></label>
-      <label class="wide"><input type="checkbox" v-model="draft.following"> Follow releases</label>
-      <label class="wide">Private note<textarea v-model="draft.notes" rows="3" maxlength="10000"></textarea></label>
-      <div class="wide buttons">
-        <button v-if="saved" type="button" :disabled="locked" @click="remove">Remove from list</button>
-        <button type="button" :disabled="busy" @click="$refs.edit.close()">Cancel</button>
-        <button :disabled="locked || stateLoading">{{ saved ? 'Save changes' : 'Add to List' }}</button>
-      </div>
-    </form>
-  </dialog>
 </template>
 <script>
 import useUser from '../composables/user'
 import GameService, {errorMessage} from '../services/GameService'
 import ThreadService from '../services/ThreadService'
 import MediaComponent from '../components/media/MediaComponent.vue'
-const statuses = {planning:'Plan to play', playing:'Playing', 'caught-up':'Caught up', completed:'Completed', 'on-hold':'On hold', dropped:'Dropped'}
-const emptyState = () => ({status:'planning',rating:0,progress:0,notes:'',following:false,playedVersion:{value:''}})
+import {mediaConfig} from '../config/mediaTypes'
+import TrackingControls from '../components/media/TrackingControls.vue'
+const emptyState = () => ({status:'planning',rating:''})
 export default {
-  components: {MediaComponent},
+  components: {MediaComponent,TrackingControls},
   props: {id: String},
   setup() { const {getUser, getIsLoggedIn} = useUser(); return {session: getUser(), loggedIn: getIsLoggedIn()} },
-  data: () => ({game: null, loading: false, busy: false, stale: false, stateLoading: false, error: '', message: '', draft: emptyState(), saved: false, favorite: false, original: null, discussions: [], reviews: [], suggestions: [], loadRun: 0, statuses}),
+  data: () => ({game: null, loading: false, busy: false, stale: false, stateLoading: false, error: '', message: '', draft: emptyState(), saved: false, favorite: false, original: null, discussions: [], reviews: [], suggestions: [], loadRun: 0}),
   computed: {
+    gameConfig(){return mediaConfig('GAME')},
+    dirty(){return this.draft.status!==this.original?.status || this.draft.rating!==(this.original?.rating>0?this.original.rating:'')},
     media() {
       const cover = this.game.coverImage?.large
       return {...this.game,mediaType:'GAME',bannerImage:cover, title:{english:this.game.title.userPreferred}}
@@ -84,8 +63,12 @@ export default {
       add('Released',first('releaseDate'))
       add('Engine',game.engine)
       if (game.communityRating?.count) add('OmniList score',game.communityRating.average.toFixed(1)+' / 10')
+      for (const source of sources) {
+        const rating=source.metadata?.rating
+        if (rating?.average!=null && rating.scale) add(source.source+' score',rating.average+' / '+rating.scale)
+      }
       add('Other titles',...(game.aliases || []))
-      add('Tags',...(first('tags') || []))
+      add('Tags',...new Set([...(game.genres||[]),...metadata.flatMap(m=>[...(m.tags||[]),...(m.genres||[])])]))
       return rows
     },
     gameId() { return this.id ?? this.$route.params.id },
@@ -98,7 +81,7 @@ export default {
   beforeUnmount() { ++this.loadRun },
   methods: {
     enroll() {
-      return this.action(id=>GameService.import('VNDB',id,this.game.title.userPreferred),
+      return this.action(id=>GameService.import(this.game.source,id.replace(/^steam-/,''),this.game.title.userPreferred),
         result=>this.$router.replace({name:'Game',params:{id:result.id}}))
     },
     async load() {
@@ -147,8 +130,7 @@ export default {
     },
     resetDraft() {
       const state = this.original
-      this.draft = state ? {status:state.status,rating:Math.max(0,state.rating ?? 0),progress:Math.max(0,state.progress ?? 0),
-        notes:state.notes ?? '',following:state.following ?? false,playedVersion:{value:state.playedVersion?.value ?? ''}} : emptyState()
+      this.draft = state ? {status:state.status,rating:state.rating>0?state.rating:''} : emptyState()
     },
     async action(send, apply) {
       if (this.locked) return
@@ -165,24 +147,18 @@ export default {
       } finally { if (run === this.loadRun) this.busy = false }
     },
     save() {
-      if (this.stateLoading) return
-      const {playedVersion,...fields} = this.draft
-      // Do not resend untouched tracking fields or desktop installation data.
-      const baseline = this.original ? {
-        ...this.original, rating:Math.max(0,this.original.rating ?? 0), progress:Math.max(0,this.original.progress ?? 0),
-        notes:this.original.notes ?? '', following:this.original.following ?? false,
-      } : {}
-      const patch = Object.fromEntries(Object.entries(fields).filter(([key,value])=>value!==baseline[key]))
-      if (patch.rating === 0) patch.rating = null
-      if (playedVersion.value !== (this.original?.playedVersion?.value ?? '')) patch.playedVersion = {...this.original?.playedVersion,...playedVersion}
-      if (!Object.keys(patch).length) return this.$refs?.edit?.close()
+      if (this.stateLoading || this.draft.status==='remove') return
+      const patch={}
+      if(this.original?.status!==this.draft.status)patch.status=this.draft.status
+      if((this.original?.rating>0?this.original.rating:'')!==this.draft.rating)patch.rating=this.draft.rating || null
+      if(!Object.keys(patch).length)return
       return this.action(id => GameService.save(id,patch), state => {
-        this.setState(state); this.message = 'List saved.'; this.$refs?.edit?.close()
+        this.setState(state); this.message = 'List saved.'
       })
     },
     remove() {
       return this.action(id => GameService.remove(id), () => {
-        this.setState(null); this.message = 'Removed from your list.'; this.$refs?.edit?.close()
+        this.setState(null); this.message = 'Removed from your list.'
       })
     },
     toggleFavorite() {
@@ -205,7 +181,7 @@ export default {
 </script>
 
 <style scoped>
-.list-button, .heart, dialog button {
+.list-button, .heart {
   padding: .4rem .75rem;
   background: var(--clr-btn-bg);
   color: var(--clr-btn);
@@ -218,12 +194,6 @@ export default {
 .heart { grid-area: fav; justify-self: end; align-self: start; color: var(--clr-favorite); }
 .heart[aria-pressed=true] { background: var(--clr-favorite); color: hsl(var(--clr-white-200)); }
 .admin-link { color: var(--clr-primary-400); font-size: var(--txt-small); align-self: flex-start; }
-dialog { margin:auto; padding:1.5rem; border:1px solid var(--clr-border); border-radius:var(--radius-sm); background:var(--clr-bg); color:var(--clr-text); width:min(92vw,32rem); }
-dialog::backdrop { background:hsl(var(--clr-black-800) / .65); }
-form { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem; }
-input:not([type=checkbox]), select, textarea { display:block; width:100%; background:var(--clr-bg); color:inherit; padding:.5rem; border:1px solid var(--clr-border); border-radius:var(--radius-xs); }
-.wide, h2, p { grid-column:1/-1; overflow-wrap:anywhere; }
-.buttons { display:flex; flex-wrap:wrap; gap:.5rem; justify-content:flex-end; }
-button:disabled { opacity:.6; cursor:default; }
-@media(max-width:30rem) {form {grid-template-columns:1fr;}}
+.game-tracking {grid-area:btn;grid-column-end:-1;align-self:start}
+.heart {z-index:1;padding:.35rem .5rem}
 </style>

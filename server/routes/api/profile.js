@@ -3,7 +3,8 @@ const User = require('../../models/user/user')
 const {listProgress, publicListProgress} = require('../../utils/readingPosition')
 const {Page} = require('../../models/pageArchive')
 const {own} = require('../../services/pageArtwork')
-const {pageCover} = require('../../services/gameCatalog')
+const {coverPath} = require('../../services/gameCatalog')
+const {gameFacets} = require('../../services/gameBrowse')
 const Item = require('../../models/mediaListItem')
 const Source = require('../../models/entitySource')
 const Entity = require('../../models/catalogEntity')
@@ -12,7 +13,8 @@ const {visibleGameRecords} = require('../../utils/gameVisibility')
 const {gamePageDetails,gameDescriptionProjection,reviewedDescriptionExpression,verifiedGameSource} = require('../../services/gamePageDetails')
 
 const router = express.Router()
-const imageHosts = new Set(['s4.anilist.co', 's3.anilist.co', 'image.tmdb.org', 'covers.openlibrary.org'])
+const imageHosts = new Set(['s4.anilist.co', 's3.anilist.co', 'image.tmdb.org', 'covers.openlibrary.org',
+    'media.kitsu.io','media.kitsu.app','images.mangaupdates.com','cdn.mangaupdates.com','cdn.myanimelist.net','cdn.mangabaka.dev'])
 const publicFields = 'title mediaType source externalId mediaId sourceId animeId entityRef catalogEntityId status rating progress progressTotal totalEpisodes progressUnit image genres companionPrivate'
 
 function publicImage(value, catalogOnly = true) {
@@ -102,25 +104,27 @@ router.get('/:username', async (req, res) => {
             if (!verified.has(id)) verified.set(id,new Set())
             verified.get(id).add(source.source)
         }
-        const tags = ['genres', 'tags'].flatMap(key => Array.isArray(source.metadata?.[key]) ? source.metadata[key] : [])
-        gameTags.set(id, [...(gameTags.get(id) ?? []), ...facets(tags)])
     }
     const byId = new Map(editions.map(edition => {
         const id = String(edition._id)
-        const {title,workState,classifications} = gamePageDetails(edition,sourcesByGame.get(id))
-        const image = includeAdult || edition.adult === 'non-adult'
-            ? pageCover(edition,sourcesByGame.get(id) ?? [])?.path : undefined
+        const records = sourcesByGame.get(id) ?? []
+        const {title,workState} = gamePageDetails(edition,records)
+        const {genres,classifications} = gameFacets(edition,records)
+        gameTags.set(id,facets(genres))
+        const image = coverPath(edition,records,includeAdult) || undefined
         return [id,{kind:edition.kind,title,workState,classifications,image}]
     }))
     // Resolve covers in one narrow query, without loading saved locations or full pages.
     const pageIds = rows.filter(row => !['GAME','VN','AVN'].includes(row.mediaType))
         .map(row => row.catalogEntityId ?? (sharedKinds.has(String(row.mediaIdentityId)) && row.mediaIdentityId)).filter(Boolean)
     const pages = pageIds.length ? await Page.find({mediaId:{$in:pageIds}})
-        .select('mediaId detail.coverImage.large detail.coverImage.medium').lean() : []
+        .select('mediaId detail.coverImage.large detail.coverImage.extraLarge detail.coverImage.medium').lean() : []
     const covers = new Map()
     for (const page of pages) {
-        const image = publicImage(page.detail?.coverImage?.large) || publicImage(page.detail?.coverImage?.medium)
-        if (image) covers.set(String(page.mediaId), image)
+        const cover = page.detail?.coverImage
+        const image = publicImage(cover?.large) || publicImage(cover?.extraLarge) || publicImage(cover?.medium)
+        const key = String(page.mediaId)
+        if (image && (!covers.has(key) || own.test(image))) covers.set(key, image)
     }
     const gameRows = new Set(games)
     const entries = rows.flatMap(row => {

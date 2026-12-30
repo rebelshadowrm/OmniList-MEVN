@@ -42,27 +42,15 @@
           {{ mediaLabel(row) }}
         </td>
         <td class="table-rating-row">
-          <select @change="updateRating(row, $event)"
-                  :disabled="!canEdit(row) || saving.has(row)"
-                  :aria-label="'Rating for ' + row.title"
-                  name="rating"
-                  class="rating-dropdown"
-                  :value="ratingValue(row)">
-            <option value="0">-</option>
-            <option v-if="ratingValue(row) > 0 && !Number.isInteger(ratingValue(row))" :value="ratingValue(row)">{{ ratingValue(row) }}</option>
-            <option value="1">1</option>
-            <option value="2">2</option>
-            <option value="3">3</option>
-            <option value="4">4</option>
-            <option value="5">5</option>
-            <option value="6">6</option>
-            <option value="7">7</option>
-            <option value="8">8</option>
-            <option value="9">9</option>
-            <option value="10">10</option>
-          </select>
+          <input type="number" min="0" max="10" step="0.1" inputmode="decimal" placeholder="—"
+                 @change="updateRating(row, $event)" @keydown.enter.prevent="$event.target.blur()"
+                 :disabled="!canEdit(row) || saving.has(row)"
+                 :aria-label="'Rating for ' + row.title" name="rating" class="rating-dropdown"
+                 :value="ratingValue(row) || ''">
         </td>
         <td v-if="!compact" class="table-progress-row">
+          <span v-if="row.mediaType === 'GAME'">{{ gameProgress(row) }}</span>
+          <template v-else>
           <input @change="progressChange(row, $event)"
                  @keydown.enter.prevent="$event.target.blur()"
                  :disabled="!canEdit(row) || saving.has(row)"
@@ -75,6 +63,7 @@
           <span class="slash">&nbsp;/&nbsp;</span>
           <span class="totalEps">{{ progressTotal(row) ?? '-' }}</span>
           <i v-if="canEdit(row)" @click="increase(row)" class="fas fa-plus addIcon"></i>
+          </template>
         </td>
       </tr>
     </template>
@@ -152,10 +141,16 @@ export default {
     titleParts(title) {
       return this.profileList ? String(title ?? '').split(/(\S{18})(?=\S)/u).filter(Boolean) : [title]
     },
+    gameProgress(row) {
+      if(row.status==='caught-up')return 'Up to date'
+      if(row.status==='completed')return 'Completed'
+      if(row.progress>0)return row.progress+'%'
+      return row.status==='playing'?'In progress':'—'
+    },
     rowSummary(row) {
       const status = {planning:'Planning', watching:'Watching', reading:'Reading', playing:'Playing',
-        repeating:'Repeating', 'caught-up':'Caught up', completed:'Completed', 'on-hold':'On Hold', paused:'On Hold', dropped:'Dropped'}[row.status]
-      const progress = row.progressUnit === 'percent' ? this.progressValue(row) + '%' :
+        repeating:'Repeating', 'caught-up':'Up to date', completed:'Completed', 'on-hold':'On Hold', paused:'On Hold', dropped:'Dropped'}[row.status]
+      const progress = row.mediaType === 'GAME' ? null :
         this.progressTotal(row) ? this.progressValue(row) + '/' + this.progressTotal(row) : this.progressValue(row) || null
       return [this.compact && this.mediaLabel(row), this.showStatus && status, this.compact && progress].filter(Boolean).join(' · ')
     },
@@ -200,8 +195,9 @@ export default {
       }
     },
     async updateRating(row, e) {
-      await this.saveField(row,'rating',Number(e.target.value) || 0)
-      e.target.value = String(this.ratingValue(row))
+      const input=e.target
+      if (input.checkValidity()) await this.saveField(row,'rating',Number(input.value) || 0)
+      input.value=String(this.ratingValue(row) || '')
     },
     async increase(row) {
       const next = this.progressValue(row) + 1
@@ -250,15 +246,22 @@ export default {
 </script>
 
 <style scoped>
-.omni-table {width:100%;border-collapse:collapse;font-size:var(--txt-med)}
+.omni-table {width:100%;table-layout:fixed;border-collapse:collapse;font-size:var(--txt-med)}
 th {font-size:var(--txt-small);color:var(--clr-text)}
 tr {border-bottom:1px solid var(--clr-border)}
 tbody tr:hover {background:var(--clr-secondary-800-5)}
 td,th {padding:.45rem .75rem;vertical-align:middle}
+.table-img-head {width:4.4rem}
+.table-rating-head {width:7rem}
+.table-progress-head {width:14rem}
+.table-type-head {width:8rem}
+.compact .table-img-head {width:3rem}
+.compact .table-rating-head {width:5.75rem}
 .table-img-row {width:3.5rem;padding-left:0}
 .table-img-row img {display:block;width:3.25rem;height:4.6rem;object-fit:cover;border-radius:var(--radius-sm)}
 .table-title-row,.table-title-head {text-align:left;overflow-wrap:anywhere}
 .table-title-row a {font-weight:600}
+@media (hover:hover) { .table-img-row:is(:hover,:focus-within) img {position:relative;z-index:2;transform:scale(2);transform-origin:left center;object-fit:contain} }
 .table-title-row a:hover {text-decoration:underline}
 .table-title-row small {display:block;font-size:var(--txt-small);margin-top:.35rem}
 .table-rating-row,.table-progress-row {width:1%;white-space:nowrap;text-align:center}
@@ -289,6 +292,7 @@ input:disabled {border:0;padding:0;text-align:right;width:3rem}
 }
 
 .rating-dropdown {
+  width:5rem;max-width:100%;box-sizing:border-box;font:inherit;text-align:center;font-variant-numeric:tabular-nums;
   color: var(--clr-text);
   cursor: pointer;
   padding: .25rem;
@@ -297,14 +301,14 @@ input:disabled {border:0;padding:0;text-align:right;width:3rem}
   outline: none;
 }
 
-.table-type-head,
 .table-type-row {
   width: 1%;
   white-space: nowrap;
   text-align: center;
 }
 
-select[disabled] {
+input.rating-dropdown:disabled {
+  width:5rem;text-align:center;
   border: none;
 }
 

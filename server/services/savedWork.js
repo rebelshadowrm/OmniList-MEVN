@@ -4,6 +4,7 @@ const Entity = require('../models/catalogEntity')
 const Item = require('../models/mediaListItem')
 const {Page} = require('../models/pageArchive')
 const pages = require('./pageArchive')
+const {own,publicImage} = require('./pageArtwork')
 const {ApiError, invalid} = require('../utils/companionInput')
 const {canonicalEntityRef} = require('../utils/entityRef')
 const {comics, catalogTitleLimit, publicAliases, publicText, titleKey} = require('../utils/readingTitle')
@@ -117,7 +118,7 @@ async function loadSnapshot(media,work,ref,{full=false,refresh=false}={}) {
     const page = archived.find(row=>row._id===ref.key)
     if (!refresh && page?.nextAttempt>Date.now()) return saved
     const repair = pages.repair(ref,work.id,{refresh,base:saved}).then(
-        updated => savedProjection(media,work,ref,[updated]),
+        updated => savedProjection(media,work,ref,[updated,...archived.filter(row=>row._id!==ref.key)]),
         async () => {
             if (!page?.savedAt) await pages.queue(ref,work.id).catch(()=>{})
             if (refresh) throw new ApiError(503,'refresh_unavailable','Refresh unavailable. The last saved page is still available.')
@@ -144,13 +145,60 @@ function savedProjection(media,work,ref,archived) {
     const candidates = archived.filter(row=>row?.detail && String(row.mediaId)===work.id)
     const page = candidates.find(row=>row._id===ref?.key) ??
         candidates.find(row=>keys.has(row._id) && row.reference?.key===row._id)
-    if (!page) return applyOverrides(media,base)
+    if (!page) return withReadingCoverage(applyOverrides(media,base))
     const detail = pages.project({...base,entityRef:page.reference},page)
     if (page._id!==ref?.key) {
         Object.assign(detail,{id:base.id,source:base.source,mediaType:base.mediaType,entityRef:base.entityRef,
             linkedSources:[page.reference,base.entityRef]})
     }
-    return applyOverrides(media,detail)
+    if (comics.includes(work.kind)) {
+        // A sparse preferred source must not hide useful fields on another
+        // verified edition record. Never substitute another ID or chapter count.
+        for (const alternate of candidates) {
+            if (alternate === page || alternate.reference?.key !== alternate._id || !keys.has(alternate._id)) continue
+            const extra = alternate.detail
+            const poster = coverPath(extra)
+            let used = false
+            if (!coverPath(detail) && poster) {
+                detail.coverImage = {large:poster}
+                used = true
+            }
+            if (!hasSynopsis(detail) && hasSynopsis(extra)) {
+                detail.description = extra.description
+                used = true
+            }
+            if (used) {
+                detail.linkedSources ??= [base.entityRef]
+                detail.linkedSources.push(alternate.reference)
+                if (extra.requiresAgeGate) detail.requiresAgeGate = true
+            }
+        }
+    }
+    return withReadingCoverage(applyOverrides(media,detail))
+}
+
+const hasSynopsis = detail => typeof detail.description === 'string' &&
+    !/^(?:unknown|no synopsis available(?: yet)?[.]?|n[\/]a)?$/i.test(detail.description.replace(/<[^>]*>/g,'').trim())
+
+function coverPath(detail) {
+    for (const size of ['large','extraLarge','medium']) {
+        const value = detail.coverImage?.[size]
+        const path = own.test(value) ? value : publicImage(value)
+        if (path) return path
+    }
+}
+
+// Identity controls tracking and conflict resolution. Missing descriptive
+// metadata never invalidates a known provider association or changes progress.
+function withReadingCoverage(detail) {
+    if (!comics.includes(detail.kind)) return detail
+    const poster = coverPath(detail)
+    if (poster) detail.coverImage = {...detail.coverImage,large:poster}
+    const missing = []
+    if (!poster) missing.push('cover')
+    if (!hasSynopsis(detail)) missing.push('synopsis')
+    detail.readingMetadata = {missing,coverArchived:own.test(poster)}
+    return detail
 }
 
 function applyOverrides(media,detail) {
@@ -249,4 +297,4 @@ async function workSnapshot(media,work,{full=false,refresh=false}={}) {
     return loadSnapshot(media,work,detailReference(work),{full,refresh})
 }
 
-module.exports = {supported, websiteRef, saveWebsiteWork, websiteSnapshot, searchWebsiteSnapshots,workSnapshot}
+module.exports = {supported, websiteRef, saveWebsiteWork, websiteSnapshot, searchWebsiteSnapshots,workSnapshot,savedProjection,detailReference}

@@ -6,12 +6,13 @@ const root = '/api/catalog/games'
 export const errorMessage = error => error?.response?.data?.message ?? error?.message ?? 'Request failed'
 export default {
   async search(params) { return (await axios.get(`${root}/search`, {params: {...params, paginated: true}})).data },
-  async browseVndb(search, page, includeAdult) {
-    return (await axios.get('/api/catalog/sources/vndb/search', {params: {browse:true,search,page,includeAdult}})).data
+  async discoverGames(source, params) {
+    const provider = source === 'STEAM' ? 'steam' : 'vndb'
+    return (await axios.get('/api/catalog/sources/'+provider+'/search', {params:{browse:true,...params}})).data
   },
   async discover(search, page = 1) { return (await axios.get('/api/catalog/sources/vndb/search', {params: {search, page}})).data },
   async import(source, externalId, title) {
-    const allAges = source==='VNDB' && !(browseAdultGames() ?? includeAdultGames())
+    const allAges = ['STEAM','VNDB'].includes(source) && !(browseAdultGames() ?? includeAdultGames())
     return (await axios.post(`${root}/import`, {source, externalId, title, allAges})).data },
   async create(media, requestKey) {
     const {data} = await axios.post('/api/companion/v1/mutations', {type: 'identity', baseRevision: 0, media}, {headers: {'Idempotency-Key': requestKey}})
