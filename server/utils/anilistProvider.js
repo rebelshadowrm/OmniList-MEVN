@@ -171,6 +171,7 @@ async function searchAniListMedia(mediaType, {search, genres, excludedGenres, so
           Page(page: $page, perPage: $perPage) {
             media(type: $type, search: $search, genre_in: $genre, genre_not_in: $genreNot, sort: $sort) {
               id
+              isAdult
               title {
                 english
                 romaji
@@ -218,6 +219,7 @@ async function aniListDetail(mediaType, id) {
     const query = `
         query ($id: Int, $type: MediaType) {
           Media(type: $type, id: $id) {
+            isAdult
             characters {
               edges {
                 role

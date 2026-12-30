@@ -142,16 +142,19 @@ async function loadSnapshot(media,work,ref,{full=false,refresh=false}={}) {
 function savedProjection(media,work,ref,archived) {
     const base = projectSnapshot(media,work,ref)
     const keys = new Set((work.externalRefs??[]).map(row=>canonicalEntityRef(row).key))
+    // Reviewed editorial records are keyed to this exact OmniList work. They
+    // supply metadata without claiming an external ID or joining list rows.
+    keys.add(canonicalEntityRef({provider:'OMNILIST',domain:work.kind,externalId:work.id}).key)
     const candidates = archived.filter(row=>row?.detail && String(row.mediaId)===work.id)
     const page = candidates.find(row=>row._id===ref?.key) ??
         candidates.find(row=>keys.has(row._id) && row.reference?.key===row._id)
     if (!page) return withReadingCoverage(applyOverrides(media,base))
     const detail = pages.project({...base,entityRef:page.reference},page)
-    if (page._id!==ref?.key) {
+    if (page._id!==base.entityRef.key) {
         Object.assign(detail,{id:base.id,source:base.source,mediaType:base.mediaType,entityRef:base.entityRef,
             linkedSources:[page.reference,base.entityRef]})
     }
-    if (comics.includes(work.kind)) {
+    if (comics.includes(work.kind) || work.kind==='ANIME') {
         // A sparse preferred source must not hide useful fields on another
         // verified edition record. Never substitute another ID or chapter count.
         for (const alternate of candidates) {
@@ -159,13 +162,19 @@ function savedProjection(media,work,ref,archived) {
             const extra = alternate.detail
             const poster = coverPath(extra)
             let used = false
-            if (!coverPath(detail) && poster) {
+            if (poster && (!coverPath(detail) || (own.test(poster) && !own.test(coverPath(detail))))) {
                 detail.coverImage = {large:poster}
                 used = true
             }
             if (!hasSynopsis(detail) && hasSynopsis(extra)) {
                 detail.description = extra.description
                 used = true
+            }
+            for (const field of ['bannerImage','genres','tags','creators','synonyms','externalLinks']) {
+                if (!detail[field]?.length && extra[field]?.length) {
+                    detail[field] = extra[field]
+                    used = true
+                }
             }
             if (used) {
                 detail.linkedSources ??= [base.entityRef]
@@ -280,7 +289,8 @@ async function searchWebsiteSnapshots(domain,term,options={}) {
 
 function detailReference(work) {
     const ref=work.externalRefs.find(row=>row.provider===supported[row.domain]) ??
-        work.externalRefs.find(row=>require('./readingPage').supported(row.provider))
+        work.externalRefs.find(row=>require('./readingPage').supported(row.provider)) ??
+        work.externalRefs.find(row=>row.provider==='MAL' && ['ANIME','MANGA'].includes(row.domain))
     return ref && canonicalEntityRef(ref)
 }
 

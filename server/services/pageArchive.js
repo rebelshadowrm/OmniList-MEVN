@@ -1,6 +1,6 @@
 const {randomUUID} = require('node:crypto')
 const {Page} = require('../models/pageArchive')
-const {archiveArtwork,retainedArtwork,own} = require('./pageArtwork')
+const {archiveArtwork,retainedArtwork,own,publicImage} = require('./pageArtwork')
 const {reserveArtwork} = require('./artworkBudget')
 const {budgeted,cooldown} = require('../providers/budget')
 const {aniListDetail} = require('../utils/anilistProvider')
@@ -10,7 +10,7 @@ const readingPage = require('./readingPage')
 
 const recent = new Map()
 const inFlight = new Map()
-const connectors = {ANILIST:(domain,id)=>aniListDetail(domain,id),OPENLIBRARY:(_,id)=>bookDetail(id),
+const connectors = {ANILIST:(domain,id)=>aniListDetail(domain,id),MAL:require('../utils/malDetail').lookup,OPENLIBRARY:(_,id)=>bookDetail(id),
     TMDB:(domain,id)=>domain==='MOVIE'?movieDetail(id):tvDetail(id)}
 const fields = new Set(('id mediaType source entityRef title description format coverImage bannerImage genres tags '+
     'requiresAgeGate averageScore popularity progressTotal progressDisplay progressUnit nextAiringEpisode chapters volumes '+
@@ -27,9 +27,21 @@ function normalized(ref,value) {
     }
     const result = Object.fromEntries(Object.entries(value).filter(([key])=>fields.has(key)))
     result.entityRef = ref
-    if (!result.title.english && result.title.romaji) result.title={...result.title,english:result.title.romaji}
-    if (JSON.stringify(result).length>1500000) throw Error('Catalog detail is too large')
-    return JSON.parse(JSON.stringify(result))
+    // A just-viewed detail may be committed before the artwork worker runs.
+    // Apply its image URL policy to the initial snapshot as well.
+    const json = JSON.stringify(result,(key,value)=>{
+        if (typeof value==='string' && ['large','medium','extraLarge','bannerImage'].includes(key)) {
+            return own.test(value) ? value : publicImage(value) || ''
+        }
+        return value
+    })
+    if (json.length>1500000) throw Error('Catalog detail is too large')
+    return JSON.parse(json)
+}
+
+function hasDescription(value) {
+    return typeof value==='string' && !/^(?:unknown|no synopsis available(?: yet)?[.]?|n\/a|---)?$/i.test(
+        value.replace(/<[^>]*>/g,'').trim())
 }
 
 function keyFor(row,index) {
@@ -41,7 +53,9 @@ function mergeGood(previous,latest,field='') {
     if (previous==null || previous==='') return latest
     if (latest==null || typeof latest==='string' && (!latest.trim() || ['---','unknown','Untitled'].includes(latest))) return previous
     if (field==='requiresAgeGate') return previous || latest
-    if (field==='progressTotal' && latest===0 && previous>0) return previous
+    if (field==='description' && !hasDescription(latest)) return previous
+    if (['progressTotal','chapters','volumes','numberOfEpisodes','numberOfSeasons'].includes(field) &&
+        latest===0 && previous>0) return previous
     if (field==='format' && ['MANGA','ANIME'].includes(latest) && previous) return previous
     if (typeof previous==='string' && own.test(previous) && typeof latest==='string' && !own.test(latest)) return previous
     if (Array.isArray(latest)) {
@@ -62,18 +76,24 @@ function mergeGood(previous,latest,field='') {
         for (const [key,value] of Object.entries(latest)) {
             if (key!=='__proto__' && key!=='constructor' && key!=='prototype') result[key]=mergeGood(previous[key],value,key)
         }
+        // A partial AniList response falls back to romaji for display. It
+        // shouldn't erase a previously returned English title or its spelling.
+        if (field==='title' && !latest.english && previous.english && latest.userPreferred===latest.romaji) {
+            result.userPreferred=previous.english
+        }
         return result
     }
     return latest
 }
 
-async function lookup(ref) {
+async function lookup(ref,{forArchive=false}={}) {
     const get = connectors[ref.provider]
     if (!get && !readingPage.supported(ref.provider)) throw Error('Unsupported provider')
     const detail = normalized(ref,get ? await get(ref.domain,ref.externalId) : await readingPage.load(ref))
     recent.delete(ref.key)
-    recent.set(ref.key,{detail,expires:Date.now()+600000})
+    recent.set(ref.key,{detail:structuredClone(detail),expires:Date.now()+600000})
     if (recent.size>80) recent.delete(recent.keys().next().value)
+    if (!forArchive && !detail.title.english && detail.title.romaji) detail.title.english=detail.title.romaji
     return detail
 }
 
@@ -84,8 +104,11 @@ function project(base,page) {
     result.workState = base.workState
     result.entityRef = base.entityRef
     const next = page.detail.title
-    if (!next?.english && next?.romaji) result.title.english=next.romaji
-    result.archive = {provider:base.entityRef.provider,externalId:base.entityRef.externalId,
+    if (!next?.english && next?.romaji) {
+        result.title.english=next.romaji
+        result.title.userPreferred=next.userPreferred || next.romaji
+    }
+    if (page.savedAt) result.archive = {provider:base.entityRef.provider,externalId:base.entityRef.externalId,
         savedAt:page.savedAt,revision:page.revision,artworkPending:page.artwork?.filter(a=>!a.path).length??0}
     return result
 }
@@ -93,6 +116,7 @@ function project(base,page) {
 async function queueWork(work,session) {
     if (work.provisional) return
     for (const reference of work.externalRefs) {
+        if (reference.provider==='MAL' && work.externalRefs.some(row=>row.provider==='ANILIST')) continue
         const ref = require('../utils/entityRef').catalogRef(reference)
         await queue(ref,work.id,session)
     }
@@ -100,17 +124,33 @@ async function queueWork(work,session) {
 
 async function queue(ref,mediaId,session) {
     if (!connectors[ref.provider] && !readingPage.supported(ref.provider)) return
-    await Page.updateOne({_id:ref.key},{$setOnInsert:{mediaId,domain:ref.domain,reference:ref,
-        attempts:0,nextAttempt:new Date(),revision:0}},{upsert:true,session})
+    const warmed = recent.get(ref.key)
+    // Commit the trusted preview in the same transaction as the binding.
+    // A crash after the receipt can now resume without another provider call.
+    const previous = await Page.findOneAndUpdate({_id:ref.key},{$setOnInsert:{mediaId,domain:ref.domain,reference:ref,
+        ...(warmed?.expires>Date.now() && {detail:warmed.detail}),
+        attempts:0,nextAttempt:new Date(),revision:0}},{upsert:true,session,new:false})
+        .select('mediaId savedAt nextAttempt attempts revision detail.coverImage detail.description detail.startDate detail.status')
+        .lean()
+    // A saved search result is not necessarily a complete page. Revisit old
+    // gaps on a real save, at most once a week, without disturbing backoff.
+    if (!previous?.savedAt || previous.nextAttempt || previous.attempts>=6 ||
+        String(previous.mediaId)!==String(mediaId) || Date.now()-previous.savedAt<7*86400000) return
+    const detail=previous.detail
+    const cover=Object.values(detail?.coverImage??{}).some(value=>own.test(value)||publicImage(value))
+    if (cover && hasDescription(detail.description) && (ref.provider!=='ANILIST' || detail.startDate && detail.status)) return
+    await Page.updateOne({_id:ref.key,mediaId,revision:previous.revision,nextAttempt:null,leaseUntil:null},
+        {$set:{enrich:true,nextAttempt:new Date()}},{session})
 }
 
 async function persist(ref,mediaId,{detail,refresh=false,artOnly=false,base}={}) {
     const before = await Page.findById(ref.key).lean()
     if (before && String(before.mediaId)!==String(mediaId)) throw Error('Catalog association changed')
-    if (!refresh && !artOnly && before?.savedAt) return before
+    if (!refresh && !artOnly && before?.savedAt && !before.enrich) return before
+    if (!refresh && !before?.savedAt && !before?.enrich) detail ??= before?.detail
     const provider = 'PAGE:'+ref.provider
     if (!detail && !artOnly) {
-        try { detail = await budgeted(provider,()=>lookup(ref)) }
+        try { detail = await budgeted(provider,()=>lookup(ref,{forArchive:true})) }
         catch (error) {
             if (error.status===429 && error.code!=='rate_limited') await cooldown(provider,60)
             throw error
