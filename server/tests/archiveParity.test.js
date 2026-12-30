@@ -73,3 +73,28 @@ test('partial responses retain translated titles, usable synopsis, counts and ca
         chapters:0,volumes:0,characters:{edges:[]},popularity:21}
     assert.deepEqual(pages.mergeGood(saved,partial),{...saved,popularity:21})
 })
+
+test('a stale MangaUpdates poster renews via the attached ID on the third retry',t=>withSite(async()=>{
+    const ref=canonicalEntityRef({provider:'MANGAUPDATES',domain:'MANGA',externalId:'1234567'})
+    const work=await Entity.create({kind:'MANGA',title:'Edition'})
+    await Reference.create({...ref,owner:null,mediaId:work._id})
+    const old='https://cdn.mangaupdates.com/image/old.jpg',newUrl='https://cdn.mangaupdates.com/image/new.jpg'
+    await Page.create({_id:ref.key,mediaId:work._id,reference:ref,savedAt:new Date(),nextAttempt:new Date(0),
+        attempts:3,detail:{title:{english:'Edition'},coverImage:{large:old},description:'Saved'},
+        artwork:[{source:old,path:null}]})
+    t.mock.method(require('../services/readingPage'),'load',async value=>{
+        assert.equal(value.key,ref.key)
+        return {id:ref.externalId,source:ref.provider,mediaType:'MANGA',title:{english:'Edition'},coverImage:{large:newUrl}}
+    })
+    const bytes=await require('sharp')({create:{width:8,height:8,channels:3,background:'white'}}).jpeg().toBuffer()
+    t.mock.method(global,'fetch',async url=>{
+        assert.equal(url,newUrl)
+        return new Response(bytes,{headers:{'content-type':'image/jpeg'}})
+    })
+    await pages.repairNext()
+    const result=await Page.findById(ref.key).lean()
+    assert.match(result.detail.coverImage.large,/^\/api\/catalog\/artwork\//)
+    assert.equal(result.detail.description,'Saved')
+    assert.equal(result.nextAttempt,null)
+    assert.equal(result.artwork[0].source,newUrl)
+}))

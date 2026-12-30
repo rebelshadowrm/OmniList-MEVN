@@ -202,7 +202,12 @@ async function repairNext() {
             await Page.updateOne({_id:job._id,lease},{$set:{nextAttempt:null},$unset:{lease:1,leaseUntil:1}})
             return true
         }
-        await repair(job.reference,job.mediaId,{refresh:job.enrich,artOnly:!job.enrich&&Boolean(job.savedAt),base:exact[0].snapshot})
+        // MangaUpdates replaces its cover URL when the art changes. Spend
+        // one retry on the exact record instead of retrying a dead URL forever.
+        const renewCover = job.reference.provider==='MANGAUPDATES' && job.attempts===3 &&
+            job.artwork?.some(image=>!image.path && image.source===job.detail?.coverImage?.large)
+        const refresh = Boolean(job.enrich || renewCover)
+        await repair(job.reference,job.mediaId,{refresh,artOnly:!refresh&&Boolean(job.savedAt),base:exact[0].snapshot})
     } catch (error) {
         // A failed detail lookup must not strand artwork already in the snapshot.
         if (job.enrich && job.detail && job.attempts>=2) {

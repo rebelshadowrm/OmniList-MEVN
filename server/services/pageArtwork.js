@@ -56,8 +56,19 @@ async function download(source,signal,game) {
         chunks.push(chunk)
     }
     const bytes = Buffer.concat(chunks)
-    if (imageType(bytes)!==expected) throw Error('Unexpected artwork type')
-    return {bytes,mime:expected}
+    const mime = imageType(bytes)
+    if (mime!==expected) {
+        // Some legacy AniList portraits are PNG files served as .jpg. Verify
+        // the decoded raster before accepting an incorrect HTTP label.
+        const raster = new Set(['image/jpeg','image/png','image/webp'])
+        if (!raster.has(mime) || !raster.has(expected) ||
+            !['s3.anilist.co','s4.anilist.co'].includes(new URL(source).hostname)) throw Error('Unexpected artwork type')
+        const image = require('sharp')(bytes,{limitInputPixels:24000000,failOn:'warning'}).timeout({seconds:4})
+        const meta = await image.metadata()
+        if ('image/'+meta.format!==mime || meta.pages>1) throw Error('Unexpected artwork type')
+        await image.resize(1,1).toBuffer()
+    }
+    return {bytes,mime}
 }
 
 // Large, still provider banners are often 4K captures. Preserve aspect
