@@ -1,7 +1,9 @@
 const {randomUUID} = require('node:crypto')
 const {Job, Source, fetchSource, saveGameSnapshot, refreshGamePage} = require('./gameCatalog')
 const {available, lastGood, recentRunLimit} = require('./gameRefreshQueue')
-const {providerWaits} = require('../providers/budget')
+const {verifiedGameSource} = require('./gamePageDetails')
+const {createF95Provider} = require('../providers/f95')
+const {budgeted, providerWaits} = require('../providers/budget')
 const {gameArtwork} = require('./pageArtwork')
 const {runPageLookup} = require('./gamePageLookup')
 
@@ -19,6 +21,62 @@ async function finish(ownership, outcome, source, error = null) {
     await Job.updateOne(ownsLease(ownership),update)
 }
 
+// Only reuse a complete snapshot from the same indexer. F95Checker accepts
+// ten thread IDs per timestamp request. Changed records still use /full.
+function reusable(row, provider) {
+    return row.source === 'F95' && row.fetchedVia === provider.fetchedVia &&
+        row.schemaVersion === 1 && /^[1-9][0-9]*$/.test(row.changeToken) &&
+        !row.error?.code && row.metadata?.currentVersion?.trim?.() && verifiedGameSource(row)
+}
+
+async function confirmUnchanged(source, ownership) {
+    const now = new Date()
+    const {_id,entityId,externalId,url,changeToken,updatedAt} = source
+    if (!await Job.exists(ownsLease(ownership))) return
+    const current = await Source.findOneAndUpdate({_id,entityId,externalId,url,source:'F95',changeToken,updatedAt},
+        {$set:{lastAttemptAt:now,lastSuccessAt:now,freshUntil:new Date(+now + 6*3600000)}},{new:true}).lean()
+    if (current) await finish(ownership,'refreshed',current)
+    else await Job.updateOne(ownsLease(ownership),{$set:{state:'pending',nextAt:now},
+        $inc:{attempts:-1},$unset:{leaseToken:1,leaseUntil:1}})
+}
+
+async function checkVersions(source, ownership) {
+    const provider = createF95Provider()
+    if (!reusable(source,provider)) return fetchSource(source)
+    return budgeted('F95', async () => {
+        const queued = await Job.find({state:'pending',retryMode:'explicit',nextAt:{$lte:new Date()}})
+            .sort({nextAt:1}).limit(12).select('runId').lean()
+        const peers = (await Source.find({_id:{$in:queued.map(j=>j._id)},source:'F95'}).lean())
+            .filter(row=>reusable(row,provider)).slice(0,9)
+        let changes
+        try {
+            changes = await provider.checkChanges([source,...peers].map(row=>row.externalId))
+        } catch (error) {
+            // One removed thread can invalidate a whole timestamp response.
+            // Leave peers queued and check this thread alone.
+            if (error.code !== 'schema_mismatch' || !peers.length) throw error
+            changes = await provider.checkChanges([source.externalId])
+        }
+        const tokens = new Map(changes.map(c=>[c.threadId,c.changeToken]))
+        // Peers may have been claimed, cancelled or replaced while awaiting the
+        // indexer. Claim only the exact run whose token we just validated.
+        await Promise.all(peers.map(async row=>{
+            if (tokens.get(row.externalId) !== row.changeToken) return
+            const ref = queued.find(j=>String(j._id)===String(row._id))
+            if (!ref?.runId) return
+            const lease = {_id:row._id,leaseToken:randomUUID()}
+            const now = new Date()
+            const result = await Job.updateOne({_id:row._id,runId:ref.runId,state:'pending',nextAt:{$lte:now}},
+                {$set:{state:'running',leaseToken:lease.leaseToken,leaseUntil:new Date(+now+120000)},$inc:{attempts:1}})
+            if (result.matchedCount) await confirmUnchanged(row,lease)
+        }))
+        const changeToken = tokens.get(source.externalId)
+        if (changeToken !== source.changeToken) return provider.getThread(source.externalId,{changeToken})
+        await confirmUnchanged(source,ownership)
+        return null
+    })
+}
+
 async function runRefreshJob() {
     const now = new Date(), leaseToken = randomUUID()
     const job = await Job.findOneAndUpdate({$or: [
@@ -33,7 +91,10 @@ async function runRefreshJob() {
         return true
     }
     try {
-        const result = await gameArtwork(await fetchSource(source),true)
+        const data = source.source === 'F95' && job.retryMode === 'explicit'
+            ? await checkVersions(source,ownership) : await fetchSource(source)
+        if (!data) return true
+        const result = await gameArtwork(data,true)
         if (!await Job.exists(ownsLease(ownership))) return true
         const current = await saveGameSnapshot(source,result)
         if (!current) {
