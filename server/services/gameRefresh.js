@@ -108,7 +108,11 @@ async function runRefreshJob() {
         const code = error.code ?? 'unavailable'
         if (code === 'rate_limited') {
             const wait = (await providerWaits([source.source])).get(source.source)
-            const nextAt = new Date(Math.max(+wait || 0,Date.now() + Math.max(error.retryAfter ?? 0,1) * 1000))
+            // The F95 budget records both the shared slot and upstream 429
+            // cooldown. Rounding each job separately scatters the next batch.
+            const nextAt = source.source === 'F95' && +wait > Date.now()
+                ? wait
+                : new Date(Math.max(+wait || 0,Date.now() + Math.max(error.retryAfter ?? 0,1) * 1000))
             await Job.updateOne(ownsLease(ownership),{$set:{state:'pending',error:code,nextAt},
                 $inc:{attempts:-1},$unset:{leaseToken:1,leaseUntil:1}})
             return true

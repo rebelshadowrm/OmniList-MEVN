@@ -45,4 +45,12 @@ test('explicit F95 checks share one timestamp lookup and preserve changed, incom
     assert.equal(await Job.countDocuments({state:'done','recentRuns.outcome':'refreshed'}),8)
     assert.equal(await Job.countDocuments({state:'pending',_id:{$in:rows.slice(8).map(r=>r._id)}}),3)
     assert.equal(await Source.countDocuments({freshUntil:{$gt:new Date()},'metadata.currentVersion':'1.0'}),8)
+
+    // Pending peers share the exact quota boundary even when the worker
+    // ticks several times before the next provider slot opens.
+    const boundary = new Date(Date.now()+7543)
+    await mongoose.connection.collection('gameProviderBudgets').updateOne({_id:'F95'},{$set:{nextAt:boundary}})
+    for (let i=0;i<3;i++) await runRefreshJob()
+    assert.equal(requests.length,1)
+    assert.equal(await Job.countDocuments({state:'pending',nextAt:boundary,attempts:0}),3)
 })
