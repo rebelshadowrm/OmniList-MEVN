@@ -46,6 +46,45 @@ test('new filters discard stale results and load external previews after saved p
   expect(GameService.discoverGames).toHaveBeenCalledWith('STEAM',expect.objectContaining({search:'Portal',page:1}))
 })
 
+test('a blank local catalog immediately discovers Steam games, and IGDB can return existing OmniList pages',async()=>{
+  const view=browse()
+  vi.spyOn(GameService,'search').mockResolvedValue({results:[],more:false,igdb:true})
+  const discover=vi.spyOn(GameService,'discoverGames').mockResolvedValueOnce({results:[
+    {source:'STEAM',externalId:'620',metadata:{title:'Portal 2'}}],more:false})
+  await view.reset()
+  expect(view.hasIgdb).toBe(true)
+  expect(view.results[0].id).toBe('steam-620')
+  view.catalog=view.provider='IGDB'
+  discover.mockResolvedValueOnce({results:[{id,catalogEntityId:id},
+    {source:'IGDB',externalId:'13',metadata:{title:'Console'}}],more:false})
+  await view.reset()
+  expect(discover).toHaveBeenLastCalledWith('IGDB',expect.objectContaining({direct:true}))
+  expect(view.results.map(g=>g.id)).toEqual([id,'igdb-13'])
+  view.catalog='saved'
+  await view.reset()
+  expect(discover).toHaveBeenCalledTimes(2)
+})
+
+test('short provider cooldowns retry once and abandon stale searches',async()=>{
+  vi.useFakeTimers()
+  try{
+    const view=browse()
+    view.catalog='STEAM'
+    const error={response:{status:429,headers:{'retry-after':'2'}}}
+    const call=vi.spyOn(GameService,'discoverGames').mockRejectedValueOnce(error)
+      .mockResolvedValueOnce({results:[],more:false}).mockRejectedValueOnce(error)
+    const done=view.reset()
+    await vi.advanceTimersByTimeAsync(2000)
+    await done
+    expect(call).toHaveBeenCalledTimes(2)
+    const abandoned=view.reset()
+    view.searchRun++
+    await vi.advanceTimersByTimeAsync(2000)
+    await abandoned
+    expect(call).toHaveBeenCalledTimes(3)
+  }finally{vi.useRealTimers()}
+})
+
 test('game quick add checks existing status and never resets played progress',async()=>{
   const view=browse()
   const current={_id:'abc',status:'playing',progress:72}

@@ -195,7 +195,11 @@ function normalizeBookSummary(doc = {}, communityRating = emptyCommunityRating()
         },
         bannerImage: coverUrl(doc.cover_i),
         description: authorNames.length ? `By ${authorNames.slice(0, 3).join(', ')}` : '',
-        genres: doc.subject?.slice(0, 8) ?? [],
+        genres: [...new Set([
+            ...((doc.subject ?? []).some(subject=>comicSubject(subject)) ? ['Comics'] : []),
+            ...((doc.subject ?? []).some(subject=>/graphic novels?/i.test(subject)) ? ['Graphic Novels'] : []),
+            ...(doc.subject ?? []),
+        ])].slice(0,8),
         averageScore: averageScoreFromRating(rating),
         rating,
         providerRating,
@@ -219,7 +223,11 @@ function normalizeList(value) {
     return `${value ?? ''}`.split(',').map(item => item.trim()).filter(Boolean)
 }
 
+const comicGenre = name => /^(comics|graphic novels)$/i.test(name)
+const comicSubject = subject => /\b(?:comics?|graphic novels?)\b/i.test(subject)
+
 function subjectQuery(genre) {
+    if (comicGenre(genre)) return '(subject:"comics" OR subject:"comic books" OR subject:"graphic novels" OR subject:"comic books, strips, etc")'
     return `subject:"${genre}"`
 }
 
@@ -231,6 +239,7 @@ function matchesSubjects(doc, genres = []) {
     const subjects = (doc?.subject ?? []).map(subject => `${subject}`.toLowerCase())
 
     return genres.every(genre => {
+        if (comicGenre(genre)) return subjects.some(comicSubject)
         const normalizedGenre = `${genre}`.toLowerCase()
 
         return subjects.some(subject => subject.includes(normalizedGenre) || normalizedGenre.includes(subject))
@@ -245,6 +254,7 @@ function excludesSubjects(doc, excludedGenres = []) {
     const subjects = (doc?.subject ?? []).map(subject => `${subject}`.toLowerCase())
 
     return excludedGenres.some(genre => {
+        if (comicGenre(genre)) return subjects.some(comicSubject)
         const normalizedGenre = `${genre}`.toLowerCase()
 
         return subjects.some(subject => subject.includes(normalizedGenre) || normalizedGenre.includes(subject))
@@ -318,8 +328,11 @@ function bookSearchPath({search, genres = [], sort, page = 1, limit = 20} = {}) 
     ].join(','))
 
     if (search?.trim()) {
-        queryParts.push(search.trim())
-    } else {
+        if (includedGenres.some(comicGenre)) {
+            const title = search.trim().replace(/["\\\p{Cc}]/gu,' ').trim()
+            if (title) queryParts.push('title:"'+title+'"')
+        } else queryParts.push(search.trim())
+    } else if (!includedGenres.some(comicGenre)) {
         queryParts.push('fiction')
     }
 
@@ -460,6 +473,8 @@ module.exports = {
     bookDetail,
     bookGenres,
     bookSearchPath,
+    matchesSubjects,
+    excludesSubjects,
     normalizeBookSummary,
     normalizeOpenLibrarySort,
     omniDiscoveryScore,

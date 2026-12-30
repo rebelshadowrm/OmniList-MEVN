@@ -1,6 +1,6 @@
 <template>
   <nav :class="{'profile-nav': !wrap}" :aria-label="label">
-    <template v-for="[value, text] in sections" :key="value">
+    <template v-for="[value, text] in navigation" :key="value">
       <button type="button" :class="{active: active === value}" :aria-pressed="active === value"
               @click="$emit('active', value)">{{ text }}</button><wbr v-if="wrap">
     </template>
@@ -13,12 +13,21 @@ export default {
   emits: ['active'],
   props: {
     active: String,
+    compare: Boolean,
     wrap: Boolean,
     label: {type: String, default: 'Profile'},
     sections: {type: Array, default: () => [
       ['overview', 'Overview'], ['mediaList', 'List'], ['favorites', 'Favorites'],
       ['socials', 'Socials'], ['reviews', 'Reviews'], ['discussions', 'Discussions'],
     ]},
+  },
+  computed: {
+    navigation() {
+      if (!this.compare) return this.sections
+      const links = [...this.sections]
+      links.splice(2, 0, ['compare', 'Compare'])
+      return links
+    }
   }
 }
 </script>

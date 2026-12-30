@@ -10,7 +10,7 @@ const prefix = '/api/catalog/artwork/'
 const own = /^\/api\/catalog\/artwork\/[0-9a-f]{64}$/
 const approved = new Set(['s3.anilist.co','s4.anilist.co','image.tmdb.org','covers.openlibrary.org',
     'media.kitsu.io','media.kitsu.app','images.mangaupdates.com','cdn.mangaupdates.com','cdn.myanimelist.net','t.vndb.org','s2.vndb.org',
-    'cdn.mangabaka.dev','img.itch.zone','preview.f95zone.to','shared.akamai.steamstatic.com'])
+    'cdn.mangabaka.dev','img.itch.zone','preview.f95zone.to','shared.akamai.steamstatic.com','images.igdb.com'])
 const maxBytes = 4 * 1024 * 1024
 
 function publicImage(value) {

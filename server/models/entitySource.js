@@ -1,7 +1,7 @@
 const mongoose = require('mongoose')
 const schema = new mongoose.Schema({
     entityId: {type: mongoose.Schema.Types.ObjectId, required: true, index: true},
-    source: {type: String, required: true, enum: ['VNDB', 'F95', 'STEAM', 'ITCHIO']},
+    source: {type: String, required: true, enum: ['VNDB', 'F95', 'STEAM', 'IGDB', 'ITCHIO']},
     externalId: {type: String, required: true},
     url: {type: String, required: true},
     relation: String,

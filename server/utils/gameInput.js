@@ -63,6 +63,10 @@ function sourceIdentity(provider, input) {
         id = `v${id.replace(/^v/i, '')}`
         return {source, externalId: id, url: `https://vndb.org/${id}`, relation: 'work'}
     }
+    // The numeric ID is permanent. The human-readable slug may change on a rename.
+    if (source === 'IGDB' && /^[1-9]\d{0,9}$/.test(id) && Number(id)<=4294967295) {
+        return {source,externalId:id,url:'https://api.igdb.com/v4/games/'+id,relation:'work'}
+    }
     if (['F95', 'STEAM'].includes(source) && /^[1-9]\d{0,14}$/.test(id)) {
         return {source, externalId: id, url: source === 'F95' ? `https://f95zone.to/threads/${id}/` : `https://store.steampowered.com/app/${id}/`, relation: source === 'F95' ? 'release' : 'storefront'}
     }

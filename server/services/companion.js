@@ -773,7 +773,7 @@ async function saveGameHistory(owner, trackingId, events, session) {
 
 async function saveGameSourceClaims(owner, trackingId, refs, session) {
     const claims = new Map((refs ?? []).filter(ref => ref.domain === 'GAME' &&
-        ['F95','VNDB','STEAM','ITCHIO'].includes(ref.provider)).map(ref => [ref.key,ref]))
+        ['F95','VNDB','STEAM','IGDB','ITCHIO'].includes(ref.provider)).map(ref => [ref.key,ref]))
     if (!claims.size) return
     await GameSourceClaim.bulkWrite([...claims.values()].map(({key,provider,domain,externalId}) => ({updateOne:{
         filter:{owner,trackingId,key}, update:{$setOnInsert:{provider,domain,externalId}}, upsert:true,

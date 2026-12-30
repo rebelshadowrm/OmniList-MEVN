@@ -62,6 +62,7 @@ async function cachedF95Titles(threads) {
 
 async function fetchSource(identity, {allAges=false} = {}) {
     const request = (...args) => budgeted(identity.source, () => requestJson(...args))
+    if (identity.source === 'IGDB') return require('../providers/igdb').detail(identity.externalId,{allAges})
     if (identity.source === 'STEAM') return require('../providers/steam').detail(identity.externalId,{allAges})
     if (identity.source === 'VNDB') {
         const provider = createVndbProvider(request)
@@ -190,7 +191,7 @@ async function materializeSource(identity, result, user, {session, title} = {}) 
         createdAt:now,updatedAt:now,
         title:details.title,titleKeys:details.titleKeys,aliases:details.aliases,
         ...(details.developer && {developer:details.developer}),
-        classifications:details.classifications,adult:result?.allAges && ['VNDB','STEAM'].includes(identity.source) ? 'non-adult' : 'unknown',kind:'GAME',workState:details.workState,
+        classifications:details.classifications,adult:result?.allAges && ['VNDB','STEAM','IGDB'].includes(identity.source) ? 'non-adult' : 'unknown',kind:'GAME',workState:details.workState,
     }}, {upsert:true,runValidators:true,session,timestamps:false})
     if (saved.matchedCount) await refreshGamePage(source.entityId,{session})
     return source.entityId
@@ -198,9 +199,9 @@ async function materializeSource(identity, result, user, {session, title} = {}) 
 
 async function importGame(provider, input, user, {title,allAges=false} = {}) {
     const identity = sourceIdentity(provider, input)
-    if (!['VNDB', 'F95','STEAM'].includes(identity.source)) throw new GameError('Choose a VNDB, Steam or F95 listing')
+    if (!['VNDB', 'F95','STEAM','IGDB'].includes(identity.source)) throw new GameError('Choose a VNDB, Steam, IGDB or F95 listing')
     const existing = await Source.findOne({source: identity.source, externalId: identity.externalId})
-    if (existing && (identity.source !== 'STEAM' || verifiedGameSource(existing))) {
+    if (existing && (!['STEAM','IGDB'].includes(identity.source) || verifiedGameSource(existing))) {
         await materializeSource(identity, null, user)
         return {id:existing.entityId, resolution:verifiedGameSource(existing) ? 'identified' : 'incomplete'}
     }
@@ -211,8 +212,17 @@ async function importGame(provider, input, user, {title,allAges=false} = {}) {
             result = await gameArtwork(await fetchSource(identity,{allAges}))
             resolution = 'identified'
         } catch (error) {
-            if (identity.source === 'STEAM') throw error
+            if (['STEAM','IGDB'].includes(identity.source)) throw error
             resolution = error.status === 401 ? 'authentication-required' : error.status === 404 ? 'no-match' : 'retryable'
+        }
+    }
+    if (result && (identity.source==='STEAM' || identity.source==='IGDB' && result.metadata.steamAppId)) {
+        const matches=await require('./gameStoreLinks').storeLinks(identity.source,[result])
+        const id=matches.get(identity.externalId)
+        if(id && !existing){
+            const game=await requireGame(id)
+            if(allAges && game.adult!=='non-adult')throw new GameError('Game unavailable for this filter',404,'not_found')
+            return {id:game._id,resolution:'identified'}
         }
     }
     const id = await materializeSource(identity, result, user, {title})
@@ -241,7 +251,7 @@ async function requireCurrentGame(id) {
 function pageCover(game, sources) {
     const verified = sources.filter(row=>verifiedGameSource(row) &&
         (!game._id || String(row.entityId)===String(game._id)))
-    for (const source of ['F95','VNDB','STEAM']) {
+    for (const source of ['F95','VNDB','STEAM','IGDB']) {
         const record = verified.find(row=>row.source===source && own.test(row.metadata.image))
         if (record) return {source,path:record.metadata.image}
     }
@@ -275,7 +285,7 @@ function summarize(game, sources = [], {includeAdult = false, rating} = {}) {
         ...(page.aliases.length && {aliases:page.aliases.map(alias => alias?.title).filter(Boolean)}),
         provenance:page.provenance,
         progressTotal: 100, progressUnit: 'percent', format: 'GAME', sources: sources.map(item => ({
-            id: String(item._id), source: item.source, externalId: item.externalId, url: item.url, relation: item.relation,
+            id: String(item._id), source: item.source, externalId: item.externalId, url: require('../providers/igdb').publicUrl(item), relation: item.relation,
             metadata: {...item.metadata, image: undefined}, fetchedVia: item.fetchedVia, lastSuccessAt: item.lastSuccessAt,
             lastAttemptAt: item.lastAttemptAt, upstreamCachedAt: item.upstreamCachedAt,
             stale: !item.freshUntil || +new Date(item.freshUntil) <= Date.now(), error: item.error?.code ? item.error : null,

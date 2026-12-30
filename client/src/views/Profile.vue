@@ -7,11 +7,13 @@
           :img-alt="imgAlt"
           :background-image="bgImg"
       />
-      <ProfileNav :active="section" :wrap="compact" v-bind="signedIn ? {} : {sections: [['mediaList', 'List']]}"
+      <ProfileNav :active="section" :wrap="compact" :compare="canCompare" v-bind="signedIn ? {} : {sections: [['mediaList', 'List']]}"
                   @active="activeSection"/>
     </header>
     <div class="content">
-      <ProfileOverview v-if="section === 'overview'"/>
+      <p v-if="loading && $route.query.section === 'compare'" role="status">Loading profile…</p>
+      <ProfileOverview v-else-if="section === 'overview'"/>
+      <ProfileCompare v-if="section === 'compare'" :key="username" :username="username"/>
       <ProfileMediaList v-if="section === 'mediaList'" :rows="mediaList" :owner-id="ownerId"
                         :loading="loading" :failed="failed" :compact="compact"/>
       <ProfileFavorites v-if="section === 'favorites'"/>
@@ -28,6 +30,7 @@ import ProfileHeader from "../components/profile/ProfileHeader.vue"
 import ProfileNav from "../components/profile/ProfileNav.vue"
 import ProfileOverview from "../components/profile/ProfileOverview.vue";
 import ProfileMediaList from "../components/profile/ProfileMediaList.vue";
+import ProfileCompare from "../components/profile/ProfileCompare.vue";
 import ProfileFavorites from "../components/profile/ProfileFavorites.vue";
 import ProfileDiscussions from "../components/profile/ProfileDiscussions.vue";
 import ProfileSocials from "../components/profile/ProfileSocials.vue";
@@ -45,6 +48,7 @@ export default {
     ProfileSocials,
     ProfileFavorites,
     ProfileMediaList,
+    ProfileCompare,
     ProfileOverview,
     ProfileHeader,
     ProfileNav,
@@ -71,7 +75,9 @@ export default {
   computed: {
     sessionOwner() { return useUser().getUser().value.user?._id },
     signedIn() { return useUser().getIsLoggedIn().value },
+    canCompare() { return this.signedIn && !this.ownerId && !this.loading && !this.failed },
     section() {
+      if (this.canCompare && this.$route.query.section === 'compare') return 'compare'
       return !this.signedIn || this.$route.query.section === 'list' ? 'mediaList' : this.activeTab
     },
   },
@@ -93,10 +99,11 @@ export default {
   methods: {
     updateViewport(media) { this.compact = media.matches },
     activeSection(section) {
-      this.activeTab = section === 'mediaList' ? 'overview' : section
-      if (section === 'mediaList' && this.$route.query.section !== 'list') {
-        this.$router.replace({query: {section: 'list'}})
-      } else if (section !== 'mediaList' && this.$route.query.section === 'list') {
+      const query = section === 'mediaList' ? 'list' : section === 'compare' ? 'compare' : null
+      this.activeTab = query ? 'overview' : section
+      if (query && this.$route.query.section !== query) {
+        this.$router.replace({query: {section: query}})
+      } else if (!query && this.$route.query.section) {
         this.$router.replace({query: {}})
       }
     },

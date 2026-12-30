@@ -10,6 +10,7 @@ const Source = require('../../models/entitySource')
 const Entity = require('../../models/catalogEntity')
 const authenticate = require('../../security/authenticateToken')
 const {visibleGameRecords} = require('../../utils/gameVisibility')
+const {compareProfiles} = require('../../services/profileComparison')
 const {gamePageDetails,gameDescriptionProjection,reviewedDescriptionExpression,verifiedGameSource} = require('../../services/gamePageDetails')
 
 const router = express.Router()
@@ -52,6 +53,23 @@ router.use((req, res, next) => {
     res.set('Cache-Control', 'private, no-store')
     if (req.get('Authorization')) return authenticate(req, res, next)
     next()
+})
+
+router.get('/:username/compare', async (req, res, next) => {
+    if (!req.user) return res.status(401).json({message:'Sign in to compare profiles'})
+    try {
+        const {username} = req.params
+        const viewer = req.user.user._id
+        const [account, profile] = await Promise.all([
+            User.findById(viewer).select('status showAdultGames').lean(),
+            username.length <= 128 && User.findOne({userName:username,profilePrivate:{$ne:true}}).select('status').lean(),
+        ])
+        if (!account || (account.status ?? 'OK') !== 'OK') return res.status(403).json({message:'Account unavailable'})
+        if (!profile || (profile.status ?? 'OK') !== 'OK') return res.status(404).json({message:'Profile unavailable'})
+        if (String(profile._id) === viewer) return res.status(400).json({message:'Choose another profile to compare'})
+        const includeAdult = account.showAdultGames === true && req.query.includeAdult === 'true'
+        res.set('Cache-Control','private, no-store').json(await compareProfiles(account._id,profile._id,includeAdult))
+    } catch (error) { next(error) }
 })
 
 router.get('/:username', async (req, res) => {

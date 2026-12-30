@@ -93,7 +93,7 @@ function externalRef(value) {
     if (provider === 'OMNILIST' || !/^[A-Z][A-Z0-9_-]*$/.test(provider)) invalid('provider')
     const domain = choice(value.domain, kinds, 'domain')
     const externalId = string(value.externalId, 180, 'externalId')
-    if (gameKinds.includes(domain) && ['VNDB', 'F95', 'STEAM', 'ITCHIO'].includes(provider)) {
+    if (gameKinds.includes(domain) && ['VNDB', 'F95', 'STEAM', 'IGDB', 'ITCHIO'].includes(provider)) {
         try {
             return canonicalEntityRef({provider, domain: 'GAME', externalId: sourceIdentity(provider, externalId).externalId})
         } catch { invalid('game externalId') }

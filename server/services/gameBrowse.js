@@ -7,7 +7,7 @@ const {GameError, text} = require('../utils/gameInput')
 const normalize = value => value.trim().normalize('NFKC').toLowerCase()
 const array = value => Array.isArray(value) ? value : []
 const typeTags = new Set(['vn','visual novel','visual novels','avn','adult visual novel'])
-const priority = ['F95','VNDB','STEAM']
+const priority = ['F95','VNDB','STEAM','IGDB']
 
 function browseOptions(query) {
     function terms(key) {

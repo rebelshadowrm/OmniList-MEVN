@@ -55,7 +55,7 @@ router.get('/games/search', wrap(async (req, res) => {
         // Older pages can have searchable names only in their verified
         // source snapshot. Resolve them before pagination and visibility filters.
         const legacy = await catalog.Source.aggregate([
-            {$match:{source:{$in:['F95','VNDB','STEAM']},$or:[{'metadata.title':contains},
+            {$match:{source:{$in:['F95','VNDB','STEAM','IGDB']},$or:[{'metadata.title':contains},
                 ...(threads.length ? [{source:'F95',externalId:{$in:threads}}] : []),
                 {previousTitles:contains},{'metadata.aliases':contains},{'metadata.aliases.title':contains}]}},
             {$match:{$expr:gameEvidenceProjection().title}},{$group:{_id:'$entityId'}},
@@ -74,7 +74,7 @@ router.get('/games/search', wrap(async (req, res) => {
     // exposing titles or artwork to viewers who haven't opted in.
     const hidden = !!(query.adult && !games.length && page === 1 &&
         await catalog.Entity.exists({...query,adult:{$ne:'non-adult'}}))
-    res.json({results,more,genres,hidden})
+    res.json({results,more,genres,hidden,igdb:require('../../providers/igdb').enabled()})
 }))
 router.post('/games/import', authenticateToken, wrap(async (req, res) => {
     await require('../../providers/budget').reserve(`GAME_WRITE:${owner(req)}`)

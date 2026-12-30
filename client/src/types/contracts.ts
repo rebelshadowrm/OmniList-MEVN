@@ -146,7 +146,7 @@ export interface GameVersion {
 
 export interface GameSource {
   id: string
-  source: 'VNDB' | 'F95' | 'STEAM' | 'ITCHIO'
+  source: 'VNDB' | 'F95' | 'STEAM' | 'IGDB' | 'ITCHIO'
   externalId: string
   url: string
   metadata: {

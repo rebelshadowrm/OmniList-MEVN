@@ -2,6 +2,8 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const {
     bookSearchPath,
+    matchesSubjects,
+    excludesSubjects,
     normalizeBookSummary,
     normalizeOpenLibrarySort,
     selectedRating,
@@ -83,4 +85,14 @@ test('search with relevance keeps relevance behavior', () => {
 
     assert.equal(url.searchParams.get('q'), 'left hand of darkness')
     assert.equal(url.searchParams.get('sort'), null)
+})
+test('comics searches target the title and recognize alternate graphic novel subject names', () => {
+    const url=new URL(bookSearchPath({search:'Superman',genres:['Comics']}),'https://openlibrary.org')
+    assert.match(url.searchParams.get('q'),/^title:"Superman" .*subject:"graphic novels"/)
+    assert.ok(!bookSearchPath({genres:['Comics']}).includes('fiction'))
+    for (const name of ['Comic books, strips, etc.', 'Comics & graphic novels', 'Graphic novels']) {
+        assert.ok(matchesSubjects({subject:[name]},['Comics']))
+        assert.ok(excludesSubjects({subject:[name]},['Comics']))
+    }
+    assert.ok(!matchesSubjects({subject:['Comedy']},['Comics']))
 })

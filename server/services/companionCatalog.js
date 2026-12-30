@@ -7,7 +7,7 @@ const {gameDescriptionProjection,gamePageDetails,gameEvidenceProjection} = requi
 const ReadingTitle = require('../utils/readingTitle')
 const {ApiError, invalid, gameKinds, kinds, readingKinds} = require('../utils/companionInput')
 
-const gameProviders = ['VNDB', 'F95', 'STEAM', 'ITCHIO']
+const gameProviders = ['VNDB', 'F95', 'STEAM', 'IGDB', 'ITCHIO']
 const titleKey = title => title.normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ')
 function catalogTitleKeys(kind,title,aliases=[]) {
     const names=[title,...aliases.map(alias=>alias.title)]

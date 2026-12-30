@@ -14,7 +14,7 @@ const POOL_LIMIT = 24
 const RESULT_LIMIT = 8
 const QUERY_LIMIT_MS = 400
 const REQUEST_LIMIT_MS = 4000
-const providers = new Set(['F95', 'VNDB', 'ITCHIO', 'STEAM'])
+const providers = new Set(['F95', 'VNDB', 'ITCHIO', 'STEAM', 'IGDB'])
 
 function parseItems(body) {
     shape(body, ['items','allowProviders'], 'catalog resolution request')

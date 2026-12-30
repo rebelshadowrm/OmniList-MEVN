@@ -241,7 +241,7 @@ function checkLibrary(library) {
     for (const row of library.claims) {
         shape(row,['trackingId','ref'],'claim')
         if (!gameKinds.includes(items.get(row.trackingId)?.kind) || row.ref.domain !== 'GAME' ||
-            !['F95','STEAM','ITCHIO','VNDB'].includes(row.ref.provider)) invalid('source claim')
+            !['F95','STEAM','IGDB','ITCHIO','VNDB'].includes(row.ref.provider)) invalid('source claim')
         identity({externalRefs:[row.ref]})
     }
     distinct(library.claims,row=>[row.trackingId,row.ref.provider,row.ref.externalId].join(':'))

@@ -58,6 +58,7 @@ export default {
       add('Format', vn ? 'Visual novel' : 'Game')
       if (sources.length) rows.push({title:'Sources',values:sources.map(s=>({value:s.source+' · '+s.externalId,url:s.url}))})
       add('Developer',game.developer || first('developer'))
+      add('Platforms',...new Set(metadata.flatMap(m=>m.platforms || [])))
       add('Version',first('currentVersion'))
       add('Status',first('status'))
       add('Released',first('releaseDate'))
@@ -81,7 +82,7 @@ export default {
   beforeUnmount() { ++this.loadRun },
   methods: {
     enroll() {
-      return this.action(id=>GameService.import(this.game.source,id.replace(/^steam-/,''),this.game.title.userPreferred),
+      return this.action(id=>GameService.import(this.game.source,id.replace(/^(steam|igdb)-/,''),this.game.title.userPreferred),
         result=>this.$router.replace({name:'Game',params:{id:result.id}}))
     },
     async load() {

@@ -145,7 +145,7 @@ function readMal(text) {
 
 const portableKinds = new Set(['ANIME', 'MANGA', 'GAME', 'VN', 'AVN'])
 const portableStatuses = new Set(['planning', 'watching', 'reading', 'playing', 'completed', 'paused', 'dropped', 'on-hold', 'repeating'])
-const gameProviders = new Set(['F95', 'VNDB', 'ITCHIO', 'STEAM'])
+const gameProviders = new Set(['F95', 'VNDB', 'ITCHIO', 'STEAM', 'IGDB'])
 
 function portableReference(ref, kind) {
   const provider = ref?.provider

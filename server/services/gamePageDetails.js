@@ -29,7 +29,7 @@ function syntheticGameTitle(game) {
 function verifiedGameSource(row) {
     const title = clean(row?.metadata?.title)
     if (!title || title.length > 500 || placeholder.test(title) || !row.lastSuccessAt ||
-        !Number.isFinite(+new Date(row.lastSuccessAt)) || !['VNDB','F95','STEAM'].includes(row.source)) return false
+        !Number.isFinite(+new Date(row.lastSuccessAt)) || !['VNDB','F95','STEAM','IGDB'].includes(row.source)) return false
     let identity
     try { identity = sourceIdentity(row.source,row.externalId) } catch { return false }
     return identity.externalId === row.externalId && identity.url === row.url &&
@@ -128,6 +128,9 @@ function gameEvidenceProjection() {
         {$or:[
             {$and:[{$eq:['$source','VNDB']},{$regexMatch:{input:id,regex:/^v[1-9]\d*$/}},
                 {$eq:['$url',{$concat:['https://vndb.org/',id]}]}]},
+            {$and:[{$eq:['$source','IGDB']},{$regexMatch:{input:id,regex:/^[1-9]\d{0,9}$/}},
+                {$lte:[{$convert:{input:id,to:'long',onError:null}},4294967295]},
+                {$eq:['$url',{$concat:['https://api.igdb.com/v4/games/',id]}]}]},
             {$and:[{$eq:['$source','STEAM']},{$regexMatch:{input:id,regex:/^[1-9]\d{0,14}$/}},
                 {$eq:['$url',{$concat:['https://store.steampowered.com/app/',id,'/']}]}]},
             {$and:[{$eq:['$source','F95']},{$regexMatch:{input:id,regex:/^[1-9]\d{0,14}$/}},
