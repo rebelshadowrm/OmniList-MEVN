@@ -2,14 +2,6 @@
   <section>
     <header>
       <h1>{{ classification === 'VN' ? 'Visual novels' : 'Games' }}</h1>
-      <label v-if="classification==='GAME'" class="catalog">Catalog
-        <select v-model="catalog" @change="changeCatalog">
-          <option value="all">OmniList + Steam</option>
-          <option value="saved">OmniList</option>
-          <option value="STEAM">Steam</option>
-          <option v-if="hasIgdb" value="IGDB">IGDB</option>
-        </select>
-      </label>
       <label><input type="checkbox" v-model="includeAdult" @change="changeVisibility"> Include adult and unrated games (18+)</label>
     </header>
     <MediaBrowseControls :search="query" :sort-types="sortTypes" :sort-value="sort"
@@ -17,18 +9,15 @@
       supports-genre-filters :genres="genres" :included-genres="included" :excluded-genres="excluded"
       @cycle-genre="cycle" @isolate-genre="filter([$event],[])" @clear-genre-filters="filter([],[])" />
     <p v-if="saveError" role="alert">{{ saveError }}</p>
-    <div v-if="results.length" class="browse-items">
-      <template v-for="(game,index) in results" :key="game.id">
-      <h2 v-if="catalog==='all' && game.preview && !results[index-1]?.preview">{{ provider === 'STEAM' ? 'Steam' : provider }}</h2>
-      <BrowseItem :id="game.id" :title="game.title.userPreferred"
+    <BrowseGrid v-if="results.length" :items="results" :more="!done && !paused && !error" v-slot="{items}">
+      <BrowseItem v-for="game in items" :key="game.id" :id="game.id" :title="game.title.userPreferred"
         :entity-ref="game.entityRef" media-path="games" :img="game.coverImage?.large" :description="game.description"
         :score="game.averageScore" :genres="game.genres" :selected-genres="included" :excluded-genres="excluded"
         :progress-label="version(game) ? 'Version' : 'Developer'" :progress-value="version(game) || game.developer"
         active-status="playing" active-status-label="Playing" :is-logged-in="loggedIn" :list-item="library[game.id]"
         :is-adding="pending || saving.has(game.id)" @genre-clicked="cycle" @genre-isolated="filter([$event],[])"
         @quick-add="save(game,$event,true)" @list-entry-change="save(game,$event)" @remove-from-list="remove(game)" />
-      </template>
-    </div>
+    </BrowseGrid>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-else-if="!results.length && !loading && done">No matches found.</p>
     <BrowseMore v-if="!done" :busy="loading" :automatic="!paused" :retry="!!error" @load="loadMore" />
@@ -41,6 +30,7 @@ import MediaListService from '../services/MediaListService'
 import {includeAdultGames,browseAdultGames,setBrowseAdultGames} from '../utils/gameVisibility'
 import BrowseItem from '../components/BrowseItem.vue'
 import MediaBrowseControls from '../components/media/MediaBrowseControls.vue'
+import BrowseGrid from '../components/media/BrowseGrid.vue'
 import BrowseMore from '../components/media/BrowseMore.vue'
 
 function preview(row) {
@@ -50,22 +40,49 @@ function preview(row) {
     coverImage:{large:m.image},genres:[...new Set([...(m.genres || []),...(m.tags || [])])],
     averageScore:m.rating?.average!=null ? Math.round(100*m.rating.average/(m.rating.scale||100)) : null}
 }
+// Keep durable pages and distinct editions. Only cross-match previews by
+// an explicit Steam app link, never by title or by the order they arrive.
+function appendGames(results,items,term,sort){
+  const ids=new Set(), sources=new Set(), linkedApps=new Set()
+  function remember(game){
+    ids.add(game.id)
+    for(const row of game.preview ? [game.preview] : game.sources||[]){
+      sources.add(row.source+':'+row.externalId)
+      if(row.source==='IGDB' && row.metadata?.steamAppId) linkedApps.add(String(row.metadata.steamAppId))
+    }
+  }
+  results.forEach(remember)
+  const next=[]
+  for(const game of [...items.filter(g=>!g.preview),...items.filter(g=>g.preview)]){
+    const row=game.preview
+    if(ids.has(game.id) || (row && sources.has(row.source+':'+row.externalId)))continue
+    if(row?.source==='STEAM' && linkedApps.has(String(row.externalId)))continue
+    if(row?.source==='IGDB' && sources.has('STEAM:'+row.metadata.steamAppId))continue
+    next.push(game)
+    remember(game)
+  }
+  const title=g=>g.title?.userPreferred || ''
+  const exact=g=>Number(!!term && title(g).toLowerCase()===term.toLowerCase())
+  next.sort((a,b)=>exact(b)-exact(a) || (sort==='title' ? title(a).localeCompare(title(b))
+    : sort==='score' ? (b.averageScore??-1)-(a.averageScore??-1) : 0))
+  results.push(...next)
+}
+
 export default {
-  components:{BrowseItem,MediaBrowseControls,BrowseMore},
+  components:{BrowseGrid,BrowseItem,MediaBrowseControls,BrowseMore},
   props:{classification:{type:String,default:'GAME'}},
   setup() {
     const {getUser,getIsLoggedIn}=useUser()
     return {session:getUser(),loggedIn:getIsLoggedIn()}
   },
   data:()=>({
-    catalog:'all',hasIgdb:false,includeAdult:browseAdultGames() ?? includeAdultGames(),query:'',term:'',sort:'added',lastSort:'',
+    includeAdult:browseAdultGames() ?? includeAdultGames(),query:'',term:'',sort:'added',lastSort:'',
     sortTypes:[{name:'Recently added',value:'added'},{name:'Score',value:'score'},{name:'Title',value:'title'}],
-    results:[],genres:[],included:[],excluded:[],page:1,paused:false,external:false,done:false,loading:false,error:'',searchRun:0,
+    results:[],genres:[],included:[],excluded:[],pages:{},paused:false,done:false,loading:false,error:'',searchRun:0,
     pending:false,library:{},saving:new Set(),listRun:0,saveError:'',
   }),
   computed:{
     viewer(){return [this.session?.user?._id,this.session?.user?.showAdultGames].join(':')},
-    provider(){return this.classification==='VN'?'VNDB':this.catalog==='IGDB'?'IGDB':'STEAM'},
   },
   watch:{
     viewer(){
@@ -73,7 +90,7 @@ export default {
       this.includeAdult=includeAdultGames()
       this.changeVisibility()
     },
-    classification(){this.catalog='all';this.changeCatalog()},
+    classification(){this.genres=[];this.filter([],[])},
     '$route.query.search'(value){this.query=typeof value==='string'?value:'';this.applyFilters()},
   },
   mounted(){
@@ -83,7 +100,6 @@ export default {
   },
   beforeUnmount(){this.searchRun++;this.listRun++},
   methods:{
-    changeCatalog(){this.genres=[];this.filter([],[])},
     changeVisibility(){
       setBrowseAdultGames(this.includeAdult)
       this.genres=[]
@@ -105,12 +121,12 @@ export default {
       this.searchRun++
       this.term=this.query.trim()
       this.lastSort=this.sort
-      this.results=[];this.paused=false;this.external=['STEAM','IGDB'].includes(this.catalog);this.done=false;this.page=1;this.loading=false
+      this.results=[];this.paused=false;this.done=false;this.loading=false
+      this.pages=this.classification==='VN' ? {saved:1,VNDB:1} : {saved:1,IGDB:1,STEAM:1}
       return this.loadMore()
     },
-    async discoverPage(params,run){
-      const provider=this.provider
-      const query={...params,direct:this.catalog!=='all'}
+    async discoverPage(provider,params,run){
+      const query={...params,direct:true}
       try{return await GameService.discoverGames(provider,query)}
       catch(error){
         // A second search can land inside the shared three-second provider budget.
@@ -123,32 +139,56 @@ export default {
     },
     async loadMore(){
       if(this.loading || this.done)return
-      const run=this.searchRun
+      const run=this.searchRun, pages=this.pages
       this.loading=true;this.error=''
+      const params={search:this.term,includeAdult:this.includeAdult,sort:this.lastSort,genre:this.included,exclude:this.excluded}
+      const failures=[]
+      const fetchPage=async source=>{
+        const page=pages[source]
+        if(!page || run!==this.searchRun)return
+        try{
+          const data=source==='saved'
+            ? await GameService.search({...params,page,classification:this.classification})
+            : await this.discoverPage(source,{...params,page},run)
+          if(run!==this.searchRun)return
+          pages[source]=data.more && page<1000 ? page+1 : 0
+          return data
+        }catch{
+          failures.push(source)
+        }
+      }
       try{
-        const params={search:this.term,includeAdult:this.includeAdult,page:this.page,sort:this.lastSort,genre:this.included,exclude:this.excluded}
-        const data=this.external ? await this.discoverPage(params,run)
-          : await GameService.search({...params,classification:this.classification})
+        const saved=await fetchPage('saved')
         if(run!==this.searchRun)return
-        if(!this.external)this.hasIgdb=!!data.igdb
-        const known=new Set(this.results.flatMap(g=>(g.sources||[]).map(s=>s.source+':'+s.externalId)))
-        const items=this.external ? data.results.filter(r=>!known.has(r.source+':'+r.externalId)).map(row=>row.catalogEntityId ? row : preview(row)) : data.results
-        const priorCount=this.results.length
-        const ids=new Set(this.results.map(g=>g.id))
-        for(const item of items) if(!ids.has(item.id)){this.results.push(item);ids.add(item.id)}
-        this.genres=[...new Set([...this.genres,...(data.genres||[]),...items.flatMap(i=>i.genres||[])])].sort()
-        this.paused=this.external && this.results.length===priorCount && !!data.more
-        if(data.more) this.page++
-        else if(!this.external && this.catalog!=='saved'){
-          this.external=true;this.page=1
-          if(!this.results.length){
-            this.loading=false
-            return await this.loadMore()
+        const batches=[saved]
+        if(this.classification==='VN'){
+          if(!pages.saved || !saved) batches.push(await fetchPage('VNDB'))
+        }else{
+          if(saved && !saved.igdb)pages.IGDB=0
+          // Query both for searches (Steam may have an exact match). For
+          // browsing, a full IGDB page needs no extra store request.
+          const search=!!this.term || this.included.length>0 || this.excluded.length>0
+          const primary=fetchPage('IGDB')
+          const secondary=search ? fetchPage('STEAM') : null
+          const igdb=await primary
+          if(run!==this.searchRun)return
+          batches.push(igdb)
+          if(secondary || !igdb || igdb.results.length<20 || !pages.IGDB){
+            batches.push(await (secondary || fetchPage('STEAM')))
           }
         }
-        else this.done=true
-      }catch(e){if(run===this.searchRun)this.error=this.external ? 'Could not load more games from '+this.provider+'.' : errorMessage(e)}
-      finally{if(run===this.searchRun)this.loading=false}
+        if(run!==this.searchRun)return
+        const before=this.results.length
+        const available=batches.filter(Boolean)
+        const items=available.flatMap(data=>data.results.map(row=>row.id ? row : preview(row)))
+        appendGames(this.results,items,this.term,this.lastSort)
+        this.genres=[...new Set([...this.genres,...available.flatMap(data=>data.genres||[]),...items.flatMap(i=>i.genres||[])])].sort()
+        this.done=!Object.values(pages).some(Boolean)
+        this.paused=!this.done && this.results.length===before
+        if(failures.length && (this.paused || !Object.keys(pages).some(key=>pages[key] && !failures.includes(key)))){
+          this.error='Some games could not be loaded. Retry to check for more.'
+        }
+      }finally{if(run===this.searchRun)this.loading=false}
     },
     async readLibrary(){
       const run=++this.listRun
@@ -173,7 +213,7 @@ export default {
           if(run!==this.listRun)return
           id=result.id
           this.saving.add(id)
-          Object.assign(game,{id,preview:null,sources:[{source,externalId}]})
+          Object.assign(game,{id,preview:null,sources:[{source,externalId,metadata}]})
         }
         let current=add ? await GameService.state(id) : null
         if(run!==this.listRun)return
@@ -198,11 +238,6 @@ export default {
 }
 </script>
 <style scoped>
-header, .browse-items { display:flex; flex-wrap:wrap; gap:1.5rem; justify-content:center; margin:2rem; }
-header { align-items:center; justify-content:space-between; margin-bottom:0; }
-.catalog { display:flex; align-items:center; gap:.6rem; margin-inline-start:auto; }
-.catalog select { font:inherit; max-width:100%; padding:.4rem .6rem; }
-@media(max-width:640px){.catalog {margin-inline-start:0}}
-h2 {flex: 1 0 100%; text-align:center; font-size:var(--txt-med)}
+header { display:flex; flex-wrap:wrap; gap:1.5rem; align-items:center; justify-content:space-between; margin:2rem 2rem 0; }
 p { text-align:center; margin:1rem 2rem; }
 </style>

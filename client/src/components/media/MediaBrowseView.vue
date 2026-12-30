@@ -29,8 +29,8 @@
     <div v-else-if="data.length === 0" class="browse-message">
       <h1>No results found.</h1>
     </div>
-    <div v-else class="browse-items">
-      <BrowseItem v-for="item in data" :key="item.id"
+    <BrowseGrid v-else :items="data" :more="!ended && !pageError" v-slot="{items}">
+      <BrowseItem v-for="item in items" :key="item.id"
                   :description="item.description"
                   :id="item.id"
                   :work-id="item.workId"
@@ -56,7 +56,7 @@
                   @list-entry-change="updateListEntry(item, $event)"
                   @remove-from-list="removeFromList(item)"
       />
-    </div>
+    </BrowseGrid>
     <template v-if="data.length && !loading && !isRefreshing && !errorMessage && !ended">
       <p v-if="pageError" role="alert">Could not load more titles.</p>
       <BrowseMore :busy="paging" :retry="pageError" @load="nextPage" />
@@ -67,6 +67,7 @@
 <script>
 import {axiosAuth} from "../../axiosInterceptor"
 import BrowseMore from "./BrowseMore.vue"
+import BrowseGrid from "./BrowseGrid.vue"
 import BrowseItem from "../BrowseItem.vue"
 import MediaBrowseControls from "./MediaBrowseControls.vue"
 import CatalogService from "../../services/CatalogService"
@@ -79,7 +80,7 @@ import {buildLibraryEntryPayload, libraryEntryKey, mediaExternalId} from "../../
 export default {
   name: "MediaBrowseView",
   components: {
-    BrowseItem, BrowseMore,
+    BrowseItem, BrowseMore, BrowseGrid,
     MediaBrowseControls,
   },
   props: {
@@ -752,14 +753,6 @@ export default {
 h1 {
   text-align: center;
   margin-top: 2rem;
-}
-
-.browse-items {
-  display: flex;
-  flex-flow: row wrap;
-  gap: 1.5rem;
-  margin: 2rem;
-  justify-content: center;
 }
 
 .browse-message {

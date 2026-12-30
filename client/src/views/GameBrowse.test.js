@@ -3,6 +3,7 @@ import {createSSRApp} from 'vue'
 import {renderToString} from 'vue/server-renderer'
 import {createMemoryHistory,createRouter} from 'vue-router'
 import GameBrowse from './GameBrowse.vue'
+import BrowseGrid from '../components/media/BrowseGrid.vue'
 import BrowseItem from '../components/BrowseItem.vue'
 import GameService from '../services/GameService'
 import MediaBrowseView from '../components/media/MediaBrowseView.vue'
@@ -12,7 +13,7 @@ import {mediaConfig} from '../config/mediaTypes'
 afterEach(()=>vi.restoreAllMocks())
 const id='a'.repeat(24)
 function browse(){
-  return {...GameBrowse.data(),...GameBrowse.methods,classification:'GAME',provider:'STEAM'}
+  return {...GameBrowse.data(),...GameBrowse.methods,classification:'GAME'}
 }
 
 test('game cover and title link to the detail page while the common add button and genre chips remain available',async()=>{
@@ -46,30 +47,88 @@ test('new filters discard stale results and load external previews after saved p
   expect(GameService.discoverGames).toHaveBeenCalledWith('STEAM',expect.objectContaining({search:'Portal',page:1}))
 })
 
-test('a blank local catalog immediately discovers Steam games, and IGDB can return existing OmniList pages',async()=>{
+const hit=(source,externalId,title,steamAppId)=>({source,externalId,metadata:{title,steamAppId}})
+const page=(results=[],more=false)=>({results,more,igdb:true})
+
+test('search combines saved, IGDB and Steam hits, keeping distinct editions and prioritizing exact matches',async()=>{
   const view=browse()
-  vi.spyOn(GameService,'search').mockResolvedValue({results:[],more:false,igdb:true})
-  const discover=vi.spyOn(GameService,'discoverGames').mockResolvedValueOnce({results:[
-    {source:'STEAM',externalId:'620',metadata:{title:'Portal 2'}}],more:false})
+  view.query='Portal'
+  view.includeAdult=false
+  vi.spyOn(GameService,'search').mockResolvedValue(page([{id,catalogEntityId:id,sources:[{source:'STEAM',externalId:'620'}]}]))
+  const discover=vi.spyOn(GameService,'discoverGames').mockImplementation(async source=>source==='IGDB'
+    ? page([hit('IGDB','1','Portal 2','620'),hit('IGDB','2','Portal','400'),hit('IGDB','3','Portal')])
+    : page([hit('STEAM','400','Portal'),hit('STEAM','5','Portal Stories')]))
   await view.reset()
-  expect(view.hasIgdb).toBe(true)
-  expect(view.results[0].id).toBe('steam-620')
-  view.catalog=view.provider='IGDB'
-  discover.mockResolvedValueOnce({results:[{id,catalogEntityId:id},
-    {source:'IGDB',externalId:'13',metadata:{title:'Console'}}],more:false})
+  expect(view.results.map(g=>g.id)).toEqual(['igdb-2','igdb-3',id,'steam-5'])
+  for(const source of ['IGDB','STEAM'])expect(discover).toHaveBeenCalledWith(source,
+    expect.objectContaining({direct:true,search:'Portal',includeAdult:false,page:1}))
+  expect(view.done).toBe(true)
+})
+
+test('full IGDB batches skip Steam until needed, then page independently without duplicates',async()=>{
+  const view=browse()
+  vi.spyOn(GameService,'search').mockResolvedValue(page())
+  const discover=vi.spyOn(GameService,'discoverGames')
+    .mockResolvedValueOnce(page(Array.from({length:20},(_,i)=>hit('IGDB',String(i+1),'Game '+i,String(i+100))),true))
+    .mockResolvedValueOnce(page([hit('IGDB','21','Console')]))
+    .mockResolvedValueOnce(page([hit('STEAM','100','Game 0'),hit('STEAM','6','Other')],true))
+    .mockResolvedValueOnce(page([hit('STEAM','7','Last')]))
   await view.reset()
-  expect(discover).toHaveBeenLastCalledWith('IGDB',expect.objectContaining({direct:true}))
-  expect(view.results.map(g=>g.id)).toEqual([id,'igdb-13'])
-  view.catalog='saved'
+  expect(discover).toHaveBeenCalledTimes(1)
+  await view.loadMore()
+  await view.loadMore()
+  expect(discover.mock.calls.map(([source,params])=>[source,params.page])).toEqual([
+    ['IGDB',1],['IGDB',2],['STEAM',1],['STEAM',2]])
+  expect(view.results).toHaveLength(23)
+  expect(view.results.slice(-3).map(g=>g.id)).toEqual(['igdb-21','steam-6','steam-7'])
+  expect(view.done).toBe(true)
+})
+
+test('Steam covers an IGDB outage and retry only requests the failed page',async()=>{
+  const view=browse()
+  vi.spyOn(GameService,'search').mockResolvedValue(page())
+  const discover=vi.spyOn(GameService,'discoverGames').mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce(page([hit('STEAM','6','Other')]))
+    .mockResolvedValueOnce(page([hit('IGDB','2','Other','6'),hit('IGDB','7','Console')]))
   await view.reset()
-  expect(discover).toHaveBeenCalledTimes(2)
+  expect(view.results.map(g=>g.id)).toEqual(['steam-6'])
+  expect(view.error).toBeTruthy()
+  await view.loadMore()
+  expect(discover).toHaveBeenLastCalledWith('IGDB',expect.objectContaining({page:1}))
+  expect(view.results.map(g=>g.id)).toEqual(['steam-6','igdb-7'])
+  expect(view.done).toBe(true)
+})
+
+test('visual novels continue from saved titles into VNDB only',async()=>{
+  const view=browse()
+  view.classification='VN'
+  vi.spyOn(GameService,'search').mockResolvedValueOnce(page([{id}],true)).mockResolvedValueOnce(page())
+  const discover=vi.spyOn(GameService,'discoverGames').mockResolvedValue(page([hit('VNDB','v1','Example')]))
+  await view.reset()
+  expect(discover).not.toHaveBeenCalled()
+  await view.loadMore()
+  expect(discover).toHaveBeenCalledTimes(1)
+  expect(discover).toHaveBeenCalledWith('VNDB',expect.objectContaining({page:1}))
+  expect(view.results.map(g=>g.id)).toEqual([id,'v1'])
+})
+
+test('rows are complete across batch boundaries and reflow without losing the final partial row',()=>{
+  const items=Array.from({length:19},(_,i)=>i)
+  const visible=(columns,more=true)=>BrowseGrid.computed.visibleItems.call({items,columns,more})
+  expect(visible(3)).toEqual(items.slice(0,18))
+  expect(visible(4)).toEqual(items.slice(0,16))
+  expect(visible(2)).toEqual(items.slice(0,18))
+  expect(visible(1)).toEqual(items)
+  items.push(19,20,21)
+  expect(visible(3)).toEqual(items.slice(0,21))
+  expect(visible(3,false)).toEqual(items)
 })
 
 test('short provider cooldowns retry once and abandon stale searches',async()=>{
   vi.useFakeTimers()
   try{
     const view=browse()
-    view.catalog='STEAM'
+    vi.spyOn(GameService,'search').mockResolvedValue({results:[],more:false,igdb:false})
     const error={response:{status:429,headers:{'retry-after':'2'}}}
     const call=vi.spyOn(GameService,'discoverGames').mockRejectedValueOnce(error)
       .mockResolvedValueOnce({results:[],more:false}).mockRejectedValueOnce(error)
@@ -78,6 +137,7 @@ test('short provider cooldowns retry once and abandon stale searches',async()=>{
     await done
     expect(call).toHaveBeenCalledTimes(2)
     const abandoned=view.reset()
+    await vi.advanceTimersByTimeAsync(0)
     view.searchRun++
     await vi.advanceTimersByTimeAsync(2000)
     await abandoned
