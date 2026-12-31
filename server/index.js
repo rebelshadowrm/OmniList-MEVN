@@ -10,6 +10,13 @@ dotenv.config()
 const app = express()
 
 app.use(cors())
+// Keep credential exchanges, event streams, backup files and artwork out
+// of compression. Catalog JSON and static bundles are highly repetitive.
+const compression = require('compression')
+app.use(compression({level:4, threshold:2048, filter(req,res) {
+    return req.method === 'GET' && /^\/(?:assets\/|api\/(?:catalog|profile|media-list)\/)/.test(req.originalUrl) &&
+        compression.filter(req,res)
+}}))
 app.get('/api/companion/v1/capabilities', (req, res) => {
     const available = companion.available()
     const savedWork = require('./services/savedWorkCapabilities').describe(available)
@@ -83,6 +90,7 @@ app.use('/api/logout', logout)
 if (process.env.NODE_ENV !== 'dev') {
 
     // Static folder
+    app.use('/assets', express.static(__dirname + '/public/assets/', {immutable:true,maxAge:'1y'}))
     app.use(express.static(__dirname + '/public/'))
 
     // Handle SPA

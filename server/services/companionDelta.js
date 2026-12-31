@@ -2,6 +2,7 @@
 // must not transfer every list item, saved projection and catalog snapshot to
 // the web process. All reads use the same owner-fenced transaction.
 const {Types} = require('mongoose')
+const {listProgress} = require('../utils/readingPosition')
 const {Change, Reference} = require('../models/companion')
 const Item = require('../models/mediaListItem')
 const Entity = require('../models/catalogEntity')
@@ -39,7 +40,6 @@ const sameTracking = [
     eq(or('$catalogEntityId','$mediaIdentityId'),'$mediaIdentityId'),
     eq('$old.status',or('$status','planning')),
     eq('$old.rating',natural('$rating')),
-    eq('$old.progress',natural('$progress')),
     same('$old.progressVolumes',natural('$progressVolumes')),
     eq('$old.progressTotal',natural(or('$progressTotal','$totalEpisodes'))),
     eq('$old.progressUnit',or('$progressUnit',unit)),
@@ -92,29 +92,50 @@ function pendingPipeline(owner) {
         ]}},
         {$lookup:{from:Entity.collection.name,as:'work',localField:'mediaIdentityId',foreignField:'_id'}},
         {$set:{old:{$first:'$old.value'},work:{$first:'$work'}}},
-        {$lookup:{from:Reference.collection.name,as:'refs',localField:'mediaIdentityId',foreignField:'mediaId',pipeline:[
-            {$sort:{key:1}},{$project:{_id:0,provider:'$provider',domain:'$domain',externalId:'$externalId'}},
-        ]}},
-        {$lookup:{from:Source.collection.name,as:'providers',localField:'mediaIdentityId',foreignField:'entityId',pipeline:[
-            {$sort:{source:1,externalId:1}},{$project:{_id:0,provider:'$source',domain:{$literal:'GAME'},externalId:'$externalId',title:'$metadata.title',evidence:gameEvidenceProjection()}},
-        ]}},
-        {$match:{$expr:{$not:[{$and:[
+        {$lookup:{from:Reference.collection.name,as:'refs',localField:'mediaIdentityId',foreignField:'mediaId'}},
+        {$lookup:{from:Source.collection.name,as:'providers',localField:'mediaIdentityId',foreignField:'entityId'}},
+        {$set:{
+            refs:{$map:{input:{$sortArray:{input:'$refs',sortBy:{key:1}}},as:'r',
+                in:{provider:'$$r.provider',domain:'$$r.domain',externalId:'$$r.externalId'}}},
+            providers:{$map:{input:{$sortArray:{input:'$providers',sortBy:{source:1,externalId:1}}},as:'p',
+                in:{provider:'$$p.source',domain:{$literal:'GAME'},externalId:'$$p.externalId',
+                    title:'$$p.metadata.title',evidence:gameEvidenceProjection('$$p.')}}},
+        }},
+        {$set:{unchanged:{$and:[
             ...sameTracking,...sameMedia,{$in:[or('$work.provisionalOwner'),[null,user]]},
-        ]}]}}},
-        {$project:{_id:1}},
+        ]}}},
+        // Numeric resume chapters can supply progress even when the raw
+        // list field is blank. Use the same parser as the website and sync.
+        {$match:{$expr:{$or:[
+            {$not:['$unchanged']},{$ne:['$old.progress',natural('$progress')]},
+            {$and:[eq('$progressUnit','chapters'),{$or:['$companion.completedChapter','$companion.resumeChapter']},
+                {$or:[eq('$companion.progressOrigin','reader'),{$not:[{$gt:['$progress',0]}]}]}]},
+        ]}}},
+        {$project:{unchanged:1,prior:'$old.progress',progress:1,progressUnit:1,
+            'companion.progressOrigin':1,'companion.completedChapter':1,'companion.resumeChapter':1}},
     ]
 }
 
 async function trackingDelta({owner,session}) {
     const user = objectId(owner)
-    const pending = await Item.aggregate(pendingPipeline(user)).session(session)
+    const candidates = await Item.aggregate(pendingPipeline(user)).session(session)
+    const pending = [], positions = []
+    for (const item of candidates) {
+        if (!item.unchanged) {
+            pending.push(item._id)
+            continue
+        }
+        const value = listProgress(item)
+        const progress = value >= 0 ? value : null
+        if (progress !== item.prior) positions.push({id:item._id,progress})
+    }
     const removed = await Change.aggregate([
         {$match:{owner:user,type:'tracking',deleted:false}},
         {$lookup:{from:Item.collection.name,localField:'resourceId',foreignField:'_id',as:'live'}},
         {$match:{'live.user':{$ne:user}}},
         {$project:{_id:0,resourceId:1}},
     ]).session(session)
-    return {pending:pending.map(item=>item._id),removed}
+    return {pending,positions,removed}
 }
 
 module.exports = {trackingDelta}

@@ -271,14 +271,20 @@ async function searchWebsiteSnapshots(domain,term,options={}) {
     ]).option({maxTimeMS:3500})
     if (!hits.length) return []
     const docs=await Entity.find({...query,_id:{$in:hits.map(row=>row._id)}}).lean()
-    const catalog=await Catalog.describeAll(docs,null)
+    // The list grid does not need the complete cast, staff, image registry,
+    // recommendations or episode histories. Project in Mongo, before transfer.
+    const pagesQuery = Page.find({mediaId:{$in:docs.map(row=>row._id)},savedAt:{$ne:null}}).sort({savedAt:-1})
+    if (options.cards==='1') pagesQuery.select('mediaId reference savedAt revision detail.title detail.description '+
+        'detail.coverImage detail.averageScore detail.genres detail.format detail.progressUnit detail.progressDisplay '+
+        'detail.progressTotal detail.episodes detail.chapters detail.volumes detail.pages detail.seasons detail.runtime '+
+        'detail.nextAiringEpisode detail.requiresAgeGate detail.synonyms')
+    const [catalog,archived] = await Promise.all([Catalog.describeAll(docs,null),pagesQuery.lean()])
     const results=hits.flatMap(({_id})=>{
         const work=catalog.get(String(_id))
         if (!work) return []
         const media=docs.find(row=>String(row._id)===String(_id))
         return [{work,media,ref:detailReference(work)}]
     })
-    const archived=await Page.find({mediaId:{$in:docs.map(row=>row._id)},savedAt:{$ne:null}}).sort({savedAt:-1}).lean()
     return results.map(({work,media,ref})=>{
         const detail=savedProjection(media,work,ref,archived)
         // Other providers' numbers must never be routed or saved as AniList IDs.

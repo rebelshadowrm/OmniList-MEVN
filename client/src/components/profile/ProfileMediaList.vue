@@ -56,14 +56,21 @@
                          :options="genreOptions" :included="genres"
                          @genre-clicked="toggleGenre" @genre-isolated="genres = [$event]" @clear="genres = []"/>
     </div>
-    <small class="total" role="status">{{ filtered.length.toLocaleString() }} {{ filtered.length === 1 ? 'title' : 'titles' }}</small>
-    <div v-if="!filtered.length" class="no-content">
-      <h2>{{ rows.length ? 'No entries match these filters.' : 'No visible list entries.' }}</h2>
+    <small v-if="busy" class="total" role="status">Loading titles…</small>
+    <small v-else-if="pageFailed" class="total" role="alert">Unable to load titles.
+      <button type="button" @click="loadPage(page + 1)">Retry</button>
+    </small>
+    <small v-else class="total" role="status">{{ count.toLocaleString() }} {{ count === 1 ? 'title' : 'titles' }}</small>
+    <div v-if="!filtered.length && !busy && !pageFailed" class="no-content">
+      <h2>{{ username || rows.length ? 'No entries match these filters.' : 'No visible list entries.' }}</h2>
     </div>
-    <template v-else>
-      <ListComponent :media-list="filtered.slice(0, limit)" :profile-owner-id="ownerId" :compact="compact"
+    <template v-else-if="filtered.length">
+      <ListComponent :media-list="username ? filtered : filtered.slice(0, limit)" :profile-owner-id="ownerId" :compact="compact"
                      :show-type="medium === 'all'" profile-list show-status :sort="sort" @sort="sortBy"/>
-      <button v-if="limit < filtered.length" type="button" @click="limit += 100">
+      <button v-if="username && result?.more && !pageFailed" type="button" :disabled="busy" @click="loadPage(page+1)">
+        Show more ({{ filtered.length }} of {{ count }})
+      </button>
+      <button v-else-if="!username && limit < filtered.length" type="button" @click="limit += 100">
         Show more ({{ limit }} of {{ filtered.length }})
       </button>
     </template>
@@ -71,6 +78,8 @@
 </template>
 
 <script>
+import {axiosAuth} from '../../axiosInterceptor'
+import {includeAdultGames} from '../../utils/gameVisibility'
 import GenreFilterSelect from "../GenreFilterSelect.vue";
 import ListComponent from "../ListComponent.vue";
 import ProfileNav from "./ProfileNav.vue";
@@ -125,14 +134,24 @@ export default {
   name: 'ProfileMediaList',
   components: {GenreFilterSelect, ListComponent, ProfileNav},
   props: {
-    rows: {type: Array, required: true},
+    username: String,
+    rows: {type: Array, default:()=>[]},
     ownerId: String,
     loading: Boolean,
     failed: Boolean,
     compact: Boolean,
   },
-  data: () => ({query:'',genres:[],limit:100,secondary:'',withTotal:false}),
+  data: () => ({query:'',genres:[],limit:100,secondary:'',withTotal:false,
+    result:null,page:0,busy:false,pageFailed:false,sequence:0,timer:null,request:null}),
+  beforeUnmount(){this.cancel()},
   computed: {
+    pageFilters(){
+      if(!this.username || this.loading || this.failed)return null
+      return {medium:this.medium,status:this.status,rating:this.rating,links:this.links,source:this.source,
+        sort:this.sort,secondary:this.secondary,search:this.query,withTotal:this.withTotal,
+        genre:this.genres,includeAdult:includeAdultGames()}
+    },
+    count(){return this.username ? this.result?.count ?? 0 : this.filtered.length},
     medium() {
       const value = this.$route.query.medium
       if (value === 'avn') return 'vn'
@@ -157,6 +176,7 @@ export default {
       return allowedRatings.includes(value) ? value : 'any'
     },
     mediaTabs() {
+      if(this.username)return tabs
       return tabs.filter(([id]) => !['vn', 'avn'].includes(id) || this.medium === id ||
         this.rows.some(row => matchesMedium(row, id)))
     },
@@ -167,6 +187,7 @@ export default {
         [row.title, ...(row.genres ?? [])].some(text => typeof text === 'string' && normalize(text).includes(search))))
     },
     genreOptions() {
+      if(this.username)return this.result?.genres ?? []
       return this.medium === 'all' ? [] : [...new Set(this.scopedRows.flatMap(row => row.genres ?? []))]
     },
     matching() {
@@ -184,7 +205,8 @@ export default {
       })
     },
     statusTabs() {
-      const ids = new Set(this.matching.map(row => groupId(row.status)))
+      const available=this.username ? this.result?.statuses??[] : this.matching.map(row=>row.status)
+      const ids = new Set(available.map(groupId))
       return [['all', 'All statuses'], ...[...statusGroups, ['other', 'Other']]
         .filter(([id]) => ids.has(id) || id === this.status).map(([id, label]) => [id, label])]
     },
@@ -194,6 +216,7 @@ export default {
       return statusGroups.find(([, , statuses]) => statuses.includes(id))?.[0] ?? 'all'
     },
     filtered() {
+      if(this.username)return this.result?.rows ?? []
       const rows = this.matching.filter(row => this.status === 'all' || groupId(row.status) === this.status)
       const [key, direction] = this.sort.split('-')
       return rows.sort((a, b) => {
@@ -218,6 +241,19 @@ export default {
     },
   },
   watch: {
+    pageFilters:{
+      immediate:true,
+      handler(filters,prior){
+        this.cancel()
+        this.page=0
+        if(this.result)this.result={...this.result,rows:[],more:false}
+        this.pageFailed=false
+        if(!filters){this.result=null;return}
+        this.busy=true
+        if(prior && filters.search!==prior.search)this.timer=setTimeout(()=>this.loadPage(1),250)
+        else this.loadPage(1)
+      },
+    },
     query() { this.limit = 100 },
     sort() { this.limit = 100 },
     status() { this.limit = 100 },
@@ -231,6 +267,36 @@ export default {
     rows() { this.genres = [] },
   },
   methods: {
+    cancel(){
+      this.sequence++
+      clearTimeout(this.timer)
+      this.request?.abort()
+      this.request=null
+    },
+    async loadPage(page){
+      const filters=this.pageFilters
+      if(!filters)return
+      const sequence=++this.sequence
+      this.request=new AbortController()
+      this.busy=true
+      this.pageFailed=false
+      try{
+        const {data}=await axiosAuth.get('/api/profile/'+encodeURIComponent(this.username),
+          {params:{...filters,page},signal:this.request.signal})
+        if(sequence!==this.sequence)return
+        if((data.isOwner ? data.profile._id : null)!==(this.ownerId??null))throw new Error('Account changed')
+        if(page>1){
+          const seen=new Set(this.result.rows.map(row=>row._id))
+          data.rows=this.result.rows.concat(data.rows.filter(row=>!seen.has(row._id)))
+        }
+        this.result=data
+        this.page=page
+      }catch{
+        if(sequence===this.sequence)this.pageFailed=true
+      }finally{
+        if(sequence===this.sequence){this.busy=false;this.request=null}
+      }
+    },
     sortBy(key) {
       this.setFilter('sort', this.sort === key ? alternateSort[key] : key)
     },

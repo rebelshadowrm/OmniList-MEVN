@@ -208,6 +208,13 @@ test('saved game discovery separates visual novels, ranks before paging and resp
     assert.equal(recent.more,true)
     assert.deepEqual(recent.genres,['Comedy','Drama'])
     assert.equal(recent.results[0].id,String(games[20]._id))
+    // The ratings branch must never add a missing, hidden or out-of-category
+    // title back into a scoped search, even with the highest possible score.
+    await Item.create({user,catalogEntityId:new mongoose.Types.ObjectId(),mediaType:'GAME',title:'Orphan',rating:10})
+    await Item.create({user,catalogEntityId:games[21]._id,mediaType:'GAME',title:'Other category',rating:10})
+    const scoped=await browse('classification=GAME&sort=score&genre=comedy')
+    assert.deepEqual(scoped.results.map(row=>row.id),[String(games[20]._id)])
+    assert.deepEqual(scoped.genres,['Comedy','Drama'])
     const scores=await browse('classification=GAME&sort=score&includeAdult=true')
     assert.equal(scores.results[0].id,String(games[1]._id))
     assert.equal(scores.results[0].averageScore,95)

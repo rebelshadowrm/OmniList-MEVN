@@ -230,6 +230,9 @@ test('series-only imports keep owner edits, then accept only the first real chap
     assert.ok(shelf.rows[0].sources[0].positions.some(p=>p.url===root+'/chapter-18'))
     const tagged='https://mangak.io/titles/ABcd1234-paper-kite/Gx4hYz21-chapter-9'
     assert.ok(positionMatches(tagged,'9',{series:'ABcd1234-paper-kite'}))
+    assert.ok(positionMatches(tagged.replace('chapter-9','chaper-9.5'),'9.5'))
+    assert.ok(!positionMatches(tagged.replace('chapter-9','chaper-ad'),'ad'))
+    assert.ok(!positionMatches(tagged.replace('chapter-9','chaper-9-extra'),'9-extra'))
     assert.ok(positionMatches(tagged,'Gx4hYz21-chapter-9',{series:'ABcd1234-paper-kite'}))
     assert.ok(!positionMatches(tagged,'9',{series:'abcd1234-paper-kite'}))
     assert.ok(!positionMatches(tagged.split('/Gx')[0],'9'))

@@ -14,7 +14,7 @@
       <p v-if="loading && $route.query.section === 'compare'" role="status">Loading profile…</p>
       <ProfileOverview v-else-if="section === 'overview'"/>
       <ProfileCompare v-if="section === 'compare'" :key="username" :username="username"/>
-      <ProfileMediaList v-if="section === 'mediaList'" :rows="mediaList" :owner-id="ownerId"
+      <ProfileMediaList v-if="section === 'mediaList'" :username="username" :owner-id="ownerId" :key="loadVersion"
                         :loading="loading" :failed="failed" :compact="compact"/>
       <ProfileFavorites v-if="section === 'favorites'"/>
       <ProfileSocials v-if="section === 'socials'"/>
@@ -37,7 +37,6 @@ import ProfileSocials from "../components/profile/ProfileSocials.vue";
 import ProfileReviews from "../components/profile/ProfileReviews.vue";
 import useTheme from "../composables/theme";
 import useUser from "../composables/user";
-import {includeAdultGames} from "../utils/gameVisibility";
 import {imageOrFallback} from "../utils/fallbackImages";
 
 export default {
@@ -58,7 +57,6 @@ export default {
   },
   data() {
     return {
-      mediaList: [],
       ownerId: null,
       loading: true,
       failed: false,
@@ -113,13 +111,11 @@ export default {
       const version = ++this.loadVersion
       this.loading = true
       this.failed = false
-      this.mediaList = []
       this.ownerId = null
       try {
         const {data} = await axiosAuth.get('/api/profile/' + encodeURIComponent(username),
-          {params: {includeAdult: this.signedIn && includeAdultGames()}})
+          {params: {header:1}})
         if (version !== this.loadVersion) return
-        this.mediaList = data.rows
         this.ownerId = data.isOwner ? data.profile._id : null
         this.updateProfile(data.profile)
       } catch {

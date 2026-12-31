@@ -2,13 +2,13 @@ import axios from 'axios'
 import type {
   AxiosError,
   AxiosInstance,
-  AxiosRequestConfig,
   AxiosResponse,
   InternalAxiosRequestConfig,
 } from 'axios'
 import TokenService from './services/TokenService'
+import {pinia} from './stores/pinia'
+import {useSessionStore} from './stores/sessionStore'
 
-type SubscriberCallback = (accessToken: string) => void
 type RefreshResponse = {
   accessToken?: string | null
 }
@@ -47,74 +47,61 @@ axiosAuth.interceptors.response.use(
   },
   async (error: AxiosError) => {
     const authConfig = error?.config as AuthAxiosRequestConfig | undefined
-    if (authConfig?.skipAuthRefresh) {
-      return Promise.reject(error)
-    }
+    const body = error.response?.data as {code?: string} | undefined
+    if (!authConfig || authConfig.skipAuthRefresh || error.response?.status !== 403 ||
+        body?.code !== 'invalid_session') throw error
 
-    if (error.response?.status === 403) {
-      const retry = await resetTokenAndReattemptRequest(error)
-      return retry
-    }
-
-    return Promise.reject(error)
+    const previous = authConfig.headers.get('Authorization')
+    if (typeof previous !== 'string' || !previous.startsWith('Bearer ')) throw error
+    const stale = previous.slice(7)
+    const current = TokenService.getAccessToken()
+    if (!current) throw error
+    // A slower response may arrive after a sibling already renewed this session.
+    const token = stale === current ? await refreshAccess(stale) : current
+    if (token !== TokenService.getAccessToken() || !sameSession(stale, token)) throw error
+    // Retry once through the normal interceptors so successful writes still
+    // notify the companion, even when the first attempt hit an expired token.
+    authConfig.skipAuth = true
+    authConfig.headers.set('Authorization', 'Bearer ' + token)
+    authConfig.skipAuthRefresh = true
+    return axiosAuth.request(authConfig)
   }
 )
 
-let isAlreadyFetchingAccessToken = false
-let subscribers: SubscriberCallback[] = []
-
-async function resetTokenAndReattemptRequest(error: AxiosError): Promise<AxiosResponse> {
+// The server verifies credentials. Here we only reject replay across a logout
+// or a switch of the shared browser cookie to a different account or session.
+function sameSession(previous: string, next: string): boolean {
+  const payload = (value: string) => JSON.parse(atob(value.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')))
   try {
-    const originalConfig = error.config
-    if (!originalConfig) {
-      return Promise.reject(error)
-    }
+    const a = payload(previous), b = payload(next)
+    return !!a.user?._id && a.user._id === b.user?._id &&
+      a.websiteSessionId === b.websiteSessionId && a.sessionVersion === b.sessionVersion
+  } catch { return false }
+}
 
-    const retryOriginalRequest = new Promise<AxiosResponse>((resolve, reject) => {
-      addSubscriber((accessToken: string) => {
-        originalConfig.headers.set('Authorization', `Bearer ${accessToken}`)
-        axios(originalConfig as AxiosRequestConfig)
-          .then(resolve)
-          .catch(reject)
-      })
-    })
+let pending: {previous: string; promise: Promise<string>} | undefined
 
-    if (!isAlreadyFetchingAccessToken) {
-      isAlreadyFetchingAccessToken = true
-
-      const response = await axios.post<RefreshResponse>(
-        '/api/refresh',
-        undefined,
-        { withCredentials: true }
-      )
-
-      const newToken = response.data?.accessToken ?? null
-      if (!newToken) {
-        TokenService.clearTokens()
-        isAlreadyFetchingAccessToken = false
-        subscribers = []
-        return Promise.reject(error)
+function refreshAccess(previous: string): Promise<string> {
+  if (pending?.previous === previous) return pending.promise
+  const promise = axios.post<RefreshResponse>('/api/refresh', undefined, {withCredentials: true, timeout: 15000})
+    .then(({data}) => {
+      const next = data?.accessToken
+      if (!next || !sameSession(previous, next) || TokenService.getAccessToken() !== previous) {
+        throw new Error('Session changed. Sign in again.')
       }
-
-      TokenService.setAccessToken(newToken)
-      isAlreadyFetchingAccessToken = false
-      onAccessTokenFetched(newToken)
-    }
-
-    return retryOriginalRequest
-  } catch (err) {
-    TokenService.clearTokens()
-    isAlreadyFetchingAccessToken = false
-    subscribers = []
-    return Promise.reject(err)
-  }
-}
-
-function onAccessTokenFetched(accessToken: string): void {
-  subscribers.forEach((callback) => callback(accessToken))
-  subscribers = []
-}
-
-function addSubscriber(callback: SubscriberCallback): void {
-  subscribers.push(callback)
+      TokenService.setAccessToken(next)
+      return next
+    }).catch((failure) => {
+      // A network outage must not erase a still-recoverable session.
+      if (TokenService.getAccessToken() === previous &&
+          (!axios.isAxiosError(failure) || [401, 403].includes(failure.response?.status ?? 0))) {
+        TokenService.clearTokens()
+        useSessionStore(pinia).clearUser()
+      }
+      throw failure
+    }).finally(() => {
+      if (pending?.promise === promise) pending = undefined
+    })
+  pending = {previous, promise}
+  return promise
 }

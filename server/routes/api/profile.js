@@ -13,6 +13,7 @@ const {visibleGameRecords} = require('../../utils/gameVisibility')
 const {compareProfiles} = require('../../services/profileComparison')
 const {gamePageDetails,gameDescriptionProjection,reviewedDescriptionExpression,verifiedGameSource} = require('../../services/gamePageDetails')
 
+const profilePage = require('../../services/profilePage')
 const router = express.Router()
 const imageHosts = new Set(['s4.anilist.co', 's3.anilist.co', 'image.tmdb.org', 'covers.openlibrary.org',
     'media.kitsu.io','media.kitsu.app','images.mangaupdates.com','cdn.mangaupdates.com','cdn.myanimelist.net','cdn.mangabaka.dev'])
@@ -80,7 +81,13 @@ router.get('/:username', async (req, res) => {
     const signedIn = Boolean(req.user)
     const isOwner = req.user?.user?._id === String(profile._id)
     if (!isOwner && profile.profilePrivate) return res.status(404).json({message:'Profile unavailable'})
-    const rows = await Item.find({user:profile._id, ...(!isOwner && {companionPrivate:{$ne:true}})})
+    const header = {profile:profileHeader(profile), isOwner}
+    if (req.query.header === '1') return res.json(header)
+    const includeAdult = signedIn && req.query.includeAdult === 'true'
+    const filter = {user:profile._id, ...(!isOwner && {companionPrivate:{$ne:true}})}
+    const {ids,...paging} = req.query.page ? await profilePage(filter,isOwner,includeAdult,req.query) : {}
+    if (ids) filter._id = {$in:ids}
+    const rows = await Item.find(filter)
         .select(publicFields + ' companion.completedChapter companion.progressOrigin' +
             (isOwner ? ' +mediaIdentityId companion.resumeChapter' : '')).lean()
     // Older companion imports can have a shared identity but no website catalogEntityId.
@@ -92,7 +99,10 @@ router.get('/:username', async (req, res) => {
         mergedInto:null, kind:{$in:['ANIME','MANGA']}}).select('kind').lean() : []
     const sharedKinds = new Map(fallbackWorks.map(work => [String(work._id), work.kind]))
     const games = rows.filter(row => ['GAME','VN','AVN'].includes(row.mediaType))
-    const includeAdult = signedIn && req.query.includeAdult === 'true'
+    if (ids) {
+        const order = new Map(ids.map((id,i)=>[String(id),i]))
+        rows.sort((a,b)=>order.get(String(a._id))-order.get(String(b._id)))
+    }
     const publicGames = await visibleGameRecords(games, isOwner || includeAdult)
     const allowedGames = new Set(publicGames)
     const privateIds = isOwner ? games.filter(row => row.companionPrivate && !row.catalogEntityId && row.mediaIdentityId)
@@ -179,7 +189,7 @@ router.get('/:username', async (req, res) => {
                 (aniListType ? aniListId : Boolean(game) || provider !== 'OMNILIST')}),
         }]
     })
-    res.json({profile:profileHeader(profile), isOwner, rows:entries})
+    res.json({...header, ...paging, rows:entries})
 })
 
 module.exports = router

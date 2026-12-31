@@ -167,6 +167,22 @@ router.get('/:id', authenticateToken, checkProfile, async (req, res) => {
             .select('_id externalId catalogEntityId status progress').lean())
     }
 
+    if (req.query.cards === 'true' && req.user.user._id === req.params.id &&
+        ['ANIME','MANGA','BOOK','MOVIE','TV'].includes(query.mediaType)) {
+        // Other providers can already be bound to a saved OmniList page.
+        // Keep their provider identity distinct and expose only the owner badge.
+        const types = query.mediaType === 'MANGA' ? ['MANGA','MANHWA','MANHUA','WEBCOMIC'] :
+            query.mediaType === 'ANIME' ? ['ANIME',null] : [query.mediaType]
+        const rows = await MediaListItemModel.find({user:query.user,mediaType:{$in:types}})
+            .select('mediaType source externalId mediaId sourceId animeId entityRef.key catalogEntityId +mediaIdentityId '+
+                'status progress progressUnit companion.progressOrigin companion.completedChapter companion.resumeChapter').lean()
+        return res.json(rows.map(row=>({
+            _id:row._id,mediaType:row.mediaType ?? 'ANIME',source:row.source,
+            entityRef:row.entityRef,externalId:row.externalId ?? row.sourceId ?? row.mediaId ?? row.animeId,
+            catalogEntityId:row.catalogEntityId ?? row.mediaIdentityId,status:row.status,progress:listProgress(row),
+        })))
+    }
+
     if (query.mediaType === defaultMediaType && query.source === defaultSource) {
         res.send(await readList(req, MediaListItemModel
             .find({
@@ -283,7 +299,8 @@ router.put('/:userId/:mediaType/:mediaId', authenticateToken, async (req, res) =
                 res.sendStatus(400)
             }
         } catch(err) {
-            console.log(err.message)
+            if (err.name==='ValidationError' || err.name==='CastError') return res.status(400).json({message:'Invalid list entry'})
+            throw err
         }
     }
 
@@ -323,7 +340,8 @@ router.put('/:userId/:animeId', authenticateToken, async (req, res) => {
                 res.sendStatus(400)
             }
         } catch(err) {
-            console.log(err.message)
+            if (err.name==='ValidationError' || err.name==='CastError') return res.status(400).json({message:'Invalid list entry'})
+            throw err
         }
     }
 })

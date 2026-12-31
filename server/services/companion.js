@@ -232,7 +232,19 @@ async function reconcile(context, selection, delta) {
 }
 
 async function refreshChanges(context) {
-    return reconcile(context, undefined, await trackingDelta(context))
+    const delta = await trackingDelta(context)
+    if (delta.positions.length) {
+        // The delta checked all other fields against the same transaction
+        // snapshot. Refresh only the derived position, with one revision per
+        // entry, so a legacy shelf doesn't require hundreds of round trips.
+        const writes = delta.positions.map(({id,progress})=>({updateOne:{
+            filter:{owner:context.owner,type:'tracking',resourceId:id,deleted:false},
+            update:{$set:{'value.progress':progress,sequence:++context.sequence}},
+        }}))
+        const result = await Change.bulkWrite(writes,{session:context.session})
+        if (result.matchedCount !== writes.length) throw new Error('Tracking projection changed during sync')
+    }
+    return reconcile(context, undefined, delta)
 }
 
 // Mutations need specific records and duplicate checks, not all personal
@@ -1424,20 +1436,30 @@ async function gameLinkCoverage({owner,session}) {
     const ids = await Item.distinct('catalogEntityId',{user:owner,mediaType:{$in:gameKinds},
         catalogEntityId:{$ne:null}}).session(session)
     const rows = ids.length ? await Source.aggregate([
-        {$match:{entityId:{$in:ids},source:{$in:['F95','VNDB']},lastSuccessAt:{$ne:null}}},
-        {$project:{entityId:1,source:1,verified:gameEvidenceProjection().title}},
-        {$match:{verified:true}},
+        {$match:{entityId:{$in:ids},source:{$in:['F95','VNDB']}}},
+        {$project:{entityId:1,source:1,verified:gameEvidenceProjection().title,
+            externalId:1,historical:'$metadata.historical',errorCode:'$error.code'}},
     ]).session(session) : []
     const lookups = ids.length ? await Entity.find({_id:{$in:ids},provisionalOwner:null,mergedInto:null,
         workState:'details-under-review','vndbLookup.state':{$exists:true}})
         .select('_id vndbLookup.state').session(session).lean() : []
     const providers = new Map()
+    const f95Issues = {}
     for (const row of rows) {
         const id = String(row.entityId)
+        // A failed refresh can coexist with a valid archival snapshot.
+        // This diagnostic never grants a verified identity or a cleanup permission.
+        if (row.source==='F95' && /^[1-9]\d{0,14}$/.test(row.externalId)) {
+            const issue = row.historical===true ? 'historical' : row.errorCode==='not_found' ? 'not-found' :
+                row.errorCode ? 'failed' : !row.verified ? 'unverified' : null
+            if (issue) (f95Issues[id] ??= []).push({thread:row.externalId,issue})
+        }
+        if (!row.verified) continue
         if (!providers.has(id)) providers.set(id,new Set())
         providers.get(id).add(row.source)
     }
     return {revision:1,ownerId:String(owner),...(chosenPlans.length && {chosenPlans:chosenPlans.map(String)}),
+        f95Issues,
         ...(lookups.length && {vndbLookups:Object.fromEntries(lookups.map(game=>[String(game._id),game.vndbLookup.state]))}),
         byMedia:Object.fromEntries(
         [...providers].map(([id,links])=>[id,[...links].sort()]))}

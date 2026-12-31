@@ -20,6 +20,7 @@
         @isolate-genre="isolateGenre"
         @clear-genre-filters="clearGenreFilters"
     />
+    <p v-if="listError" role="alert">{{ listError }}</p>
     <div v-if="loading" class="loading">
       <h1>Loading...</h1>
     </div>
@@ -100,6 +101,7 @@ export default {
       sortBy: null,
       loading: true,
       libraryPending: false,
+      listError:'',
       loadId: 0,
       errorMessage: '',
       isRefreshing: false,
@@ -110,11 +112,13 @@ export default {
       addingKeys: {},
     }
   },
+  beforeUnmount(){this.loadId++;this.pageRun++;this.fetchRequestId++},
   async created() {
     this.loading = true
     await this.startBrowse(true)
   },
   computed: {
+    owner(){return this.currentUser()?._id},
     media() {
       return mediaConfig(this.mediaType)
     },
@@ -131,6 +135,7 @@ export default {
     },
   },
   watch: {
+    owner(){this.startBrowse(true)},
     async mediaType() {
       this.data = []
       this.errorMessage = ''
@@ -168,7 +173,7 @@ export default {
       const store = this.libraryStore()
       const key = this.itemKey(item)
 
-      return key ? store.itemsByKey[key] ?? null : null
+      return (item.workId && store.itemsByKey['work:'+item.workId]) || (key && store.itemsByKey[key]) || null
     },
     isAdding(item) {
       const key = this.itemKey(item)
@@ -188,11 +193,12 @@ export default {
     },
     setLibraryItem(item) {
       const key = libraryEntryKey(item, item?.mediaType ?? this.media.type)
-      if (key) {
-        this.libraryStore().setItem(key, item)
-      }
+      if (item.catalogEntityId) this.libraryStore().setItem('work:'+item.catalogEntityId,item)
+      if (key && (item.entityRef?.key || !item.source || item.source===this.media.source)) this.libraryStore().setItem(key,item)
     },
     async startBrowse(useCache) {
+      this.listError=''
+      this.libraryStore().clear()
       const id = ++this.loadId
       this.fetchRequestId++
       this.libraryPending = true
@@ -217,10 +223,10 @@ export default {
       }
 
       try {
-        const list = await MediaListService.getUserMediaList(user._id, this.media.type)
+        const list = await MediaListService.mediaCardStates(user._id, this.media.type)
         if (id === this.loadId && this.currentUser()?._id === user._id) list.forEach(item => this.setLibraryItem(item))
-      } catch (err) {
-        console.log(err.message)
+      } catch {
+        if(id===this.loadId)this.listError='Unable to load your list. Reload before making changes.'
       }
     },
     updateSortValue(value) {
@@ -516,7 +522,7 @@ export default {
       this.errorMessage = ''
 
       try {
-        const params = {page,search, genre:genres, exclude:excludedGenres, sort, year}
+        const params = {page,search, genre:genres, exclude:excludedGenres, sort, year, cards:1}
         const domain = this.media.catalogPath
         // Trending and new releases include titles nobody has saved yet.
         if (!search) {
@@ -543,7 +549,7 @@ export default {
         baseRevision:0,patch:{status:values.status ?? this.media.activeStatus,progress:values.progress ?? 0},
       },{headers:{'X-OmniList-Owner':owner}})).data.binding
       if(this.currentUser()?._id===owner)this.libraryStore().setItem(this.itemKey(item),
-        {...binding.tracking,_id:binding.trackingId,workId:item.workId})
+        {...binding.tracking,_id:binding.trackingId,workId:item.workId,catalogEntityId:item.workId,entityRef:item.entityRef})
     },
     async quickAddToList(item, values = {}) {
       const user = this.currentUser()
@@ -551,6 +557,7 @@ export default {
         return
       }
 
+      this.listError=''
       this.setAdding(item, true)
       try {
         if(item.workId && item.workId===item.id)return await this.addSavedWork(item, values, user._id)
@@ -564,11 +571,11 @@ export default {
           progress: values.progress ?? 0,
         }
         const res = await MediaListService.createMediaListItem(payload)
-        if ([200, 201].includes(res?.status) && res.data) {
+        if (this.owner===user._id && [200, 201].includes(res?.status) && res.data) {
           this.setLibraryItem(res.data)
-        }
-      } catch (err) {
-        console.log(err.message)
+        } else if(this.owner===user._id)this.listError='Unable to add this title. Try again.'
+      } catch {
+        if(this.owner===user._id)this.listError='Unable to add this title. Try again.'
       } finally {
         this.setAdding(item, false)
       }
@@ -581,31 +588,31 @@ export default {
         return
       }
 
-      let progress = Number.parseInt(values.progress, 10)
-      if (Number.isNaN(progress) || progress < 0) {
-        progress = 0
-      }
+      const progress = Number(values.progress ?? listItem.progress ?? 0)
+      if (!Number.isFinite(progress))return
 
       const data = {
         status: values.status ?? listItem.status,
-        progress,
+        ...(progress>=0 && progress!==listItem.progress && {progress}),
       }
 
+      this.listError=''
       try {
-        if(item.workId && item.workId===item.id){
-          const path='/api/work-tracking/'+item.workId
+        if(item.workId || listItem.catalogEntityId){
+          const workId=item.workId || listItem.catalogEntityId
+          const path='/api/work-tracking/'+workId
           const {data:state}=await axiosAuth.get(path,{params:{summary:1}})
-          if(state.ownerId!==user._id || state.binding?.trackingId!==listItem._id)return
-          await axiosAuth.put(path,{baseRevision:state.binding.trackingRevision,patch:data},{headers:{'X-OmniList-Owner':user._id}})
-          this.libraryStore().setItem(this.itemKey(item),{...listItem,...data})
+          if(this.owner!==user._id || state.ownerId!==user._id || state.binding?.trackingId!==listItem._id)throw new Error('List changed')
+          const {data:result}=await axiosAuth.put(path,{baseRevision:state.binding.trackingRevision,patch:data},{headers:{'X-OmniList-Owner':user._id}})
+          if(this.owner===user._id)this.setLibraryItem({...listItem,...result.binding.tracking,catalogEntityId:workId})
           return
         }
         const res = await MediaListService.updateMediaListItem(user._id, this.media.type, externalId, data)
-        if (res?.status === 200) {
+        if (this.owner===user._id && res?.status === 200) {
           this.setLibraryItem({...listItem, ...data})
-        }
-      } catch (err) {
-        console.log(err.message)
+        } else if(this.owner===user._id)this.listError='Unable to save this change. Try again.'
+      } catch {
+        if(this.owner===user._id)this.listError='Unable to save. Check your latest entry and try again.'
       }
     },
     async removeFromList(item) {
@@ -614,16 +621,28 @@ export default {
         return
       }
 
+      const owner=this.owner
+      this.listError=''
       try {
-        const res = await MediaListService.deleteMediaListItem(listItem._id)
-        if (res?.status === 204) {
+        const work=item.workId || listItem.catalogEntityId
+        let res
+        if(work){
+          const path='/api/work-tracking/'+work
+          const {data}=await axiosAuth.get(path,{params:{summary:1}})
+          if(data.ownerId!==owner || data.binding?.trackingId!==listItem._id || this.owner!==owner)throw new Error('List changed')
+          res=await axiosAuth.delete(path,{data:{baseRevision:data.binding.trackingRevision},headers:{'X-OmniList-Owner':owner}})
+        }else res=await MediaListService.deleteMediaListItem(listItem._id)
+        if (res?.status === 204 && owner===this.owner) {
+          if(work)this.libraryStore().removeItem('work:'+work)
+          const storedKey=libraryEntryKey(listItem,this.media.type)
+          if(storedKey)this.libraryStore().removeItem(storedKey)
           const key = this.itemKey(item)
           if (key) {
             this.libraryStore().removeItem(key)
           }
-        }
-      } catch (err) {
-        console.log(err.message)
+        } else if(owner===this.owner)this.listError='Unable to remove this entry. Try again.'
+      } catch {
+        if(owner===this.owner)this.listError='Unable to remove this entry. Check your latest entry and try again.'
       }
     },
     async fetchData({useCache = true, quiet = false} = {}) {

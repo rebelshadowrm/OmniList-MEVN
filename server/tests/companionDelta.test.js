@@ -72,6 +72,53 @@ test('unchanged sync loads no tracking or catalog documents, even for the saved-
     assert.equal(cleared.changes[0].value.rating,8)
 })
 
+test('F95 availability updates on an empty sync without changing list membership or verification',async()=>{
+    const owner=id(), {work}=await add(owner,'Archive')
+    const url='https://f95zone.to/threads/77089/'
+    const source=await Source.create({entityId:work._id,source:'F95',externalId:'77089',url,
+        metadata:{title:'Archive',threadId:'77089',threadUrl:url},lastSuccessAt:new Date()})
+    const first=await sync(owner,0,100,1,1)
+    const check=async (patch,issue,verified=true)=>{
+        await Source.updateOne({_id:source._id},patch)
+        const page=await sync(owner,first.cursor,100,1,1)
+        assert.deepEqual(page.changes,[])
+        assert.deepEqual(page.gameLinks.f95Issues,issue ? {[work.id]:[{thread:'77089',issue}]} : {})
+        assert.deepEqual(page.gameLinks.byMedia[work.id],verified ? ['F95'] : undefined)
+    }
+    await check({$set:{error:{code:'not_found',message:'Sensitive provider response'}}},'not-found')
+    assert.deepEqual((await sync(id(),0,100,1,1)).gameLinks.f95Issues,{})
+    await check({$set:{error:{code:'rate_limited'}}},'failed')
+    await check({$unset:{error:1}},null)
+    await check({$unset:{lastSuccessAt:1}},'unverified',false)
+    await check({$set:{'metadata.historical':true,'error.code':'not_found'}},'historical',false)
+})
+
+test('stale chapter projections catch up once without overriding manual progress or other fields',async()=>{
+    const owner=id()
+    const a=await add(owner,'Reader A','MANGA'),b=await add(owner,'Reader B','MANGA')
+    const manual=await add(owner,'Manual','MANGA')
+    for (const {item} of [a,b,manual]) await Item.updateOne({_id:item._id},{$set:{
+        progress:item===manual.item?0:-1,rating:8.5,notes:'Retain',companion:{resumeChapter:'Ch. 23.5',
+            ...(item===manual.item&&{progressOrigin:'manual'})},
+    }})
+    const start=await sync(owner,0,100)
+    await Change.updateMany({owner,resourceId:{$in:[a.item._id,b.item._id]}},{$set:{'value.progress':null}})
+    const first=await sync(owner,start.cursor,1)
+    assert.equal(first.hasMore,true)
+    const next=await sync(owner,first.cursor,1)
+    assert.equal(next.hasMore,false)
+    for (const row of [...first.changes,...next.changes]){
+        assert.equal(row.value.progress,23.5)
+        assert.equal(row.value.rating,8.5)
+        assert.equal(row.value.notes,'Retain')
+        assert.notEqual(row.id,manual.item.id)
+    }
+    assert.equal(next.cursor,start.cursor+2)
+    assert.deepEqual((await sync(owner,next.cursor,100)).changes,[])
+    assert.equal((await Item.findById(a.item._id)).progress,-1)
+    assert.equal((await Change.findOne({owner,resourceId:manual.item._id})).value.progress,0)
+})
+
 test('direct list edits, catalog-only changes, new rows and tombstones resume exactly once across pages',async()=>{
     const owner=id(), other=id()
     const a=await add(owner,'A'), b=await add(owner,'B'), c=await add(owner,'C','MANGA')

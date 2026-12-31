@@ -17,6 +17,12 @@ function normalizeEntryDates<T extends TimestampedRecord>(record: T): T {
 }
 
 class MediaListService {
+  static async mediaCardStates(id: string, mediaType: string) {
+    const config = mediaConfig(mediaType)
+    const res = await axios.get<LibraryEntry[]>(url + id, {params:{mediaType:config.type,source:config.source,cards:true}})
+    return res.data ?? []
+  }
+
   static async gameCardStates(id: string) {
     const {type: mediaType, source} = mediaConfig('GAME')
     const res = await axios.get<Pick<LibraryEntry, '_id' | 'externalId' | 'catalogEntityId' | 'status' | 'progress'>[]>(

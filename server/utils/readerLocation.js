@@ -38,12 +38,12 @@ function readerRoute(url) {
     }
     if (url.origin==='https://mangak.io' && url.pathname.startsWith('/titles/')) {
         if (url.search||url.hash) return
-        const match=/^\/titles\/([a-z0-9]{8}-[a-z0-9][a-z0-9_-]{0,170})(?:\/([a-z0-9]{8}-(?:vol-\d+-)?(?:chapter-|ch-|extra-)([a-z0-9._-]+)))?\/?$/i.exec(url.pathname)
+        const match=/^\/titles\/([a-z0-9]{8}-[a-z0-9][a-z0-9_-]{0,170})(?:\/([a-z0-9]{8}-(?:vol-\d+-)?(?:chapter-|ch-|extra-|chaper-(?=[0-9]+(?:[.][0-9]+)?\/?$))([a-z0-9._-]+)))?\/?$/i.exec(url.pathname)
         if (!match) return
         return {series:match[1],chapter:match[3],token:match[2],landing:url.origin+'/titles/'+match[1]}
     }
     if (['mangak.io','mangabuddy.com'].includes(url.hostname)) {
-        const match=/^\/((?:manga\/)?([a-z0-9][a-z0-9_-]{0,179}))(?:\/((?:vol-\d+-)?(?:chapter-|ch-|extra-)([a-z0-9._-]+)))?\/?$/i.exec(url.pathname)
+        const match=/^\/((?:manga\/)?([a-z0-9][a-z0-9_-]{0,179}))(?:\/((?:vol-\d+-)?(?:chapter-|ch-|extra-|chaper-(?=[0-9]+(?:[.][0-9]+)?\/?$))([a-z0-9._-]+)))?\/?$/i.exec(url.pathname)
         if (!match) return
         return {series:match[2],chapter:match[4],token:match[3],landing:url.origin+'/'+match[1]}
     }

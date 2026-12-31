@@ -50,13 +50,17 @@ function gameFacets(game,sources,rating) {
         averageScore:score ? Math.round(score.average*100/score.scale) : null}
 }
 
-async function communityRatings(ids) {
-    if (ids && !ids.length) return new Map()
-    const rows = await Item.aggregate([
+function ratingStages(ids) {
+    return [
         {$match:{catalogEntityId:ids ? {$in:ids} : {$type:'objectId'},rating:{$gt:0,$lte:10},companionPrivate:{$ne:true}}},
         {$group:{_id:{game:'$catalogEntityId',user:'$user'},rating:{$max:'$rating'}}},
         {$group:{_id:'$_id.game',average:{$avg:'$rating'},count:{$sum:1}}},
-    ])
+    ]
+}
+
+async function communityRatings(ids) {
+    if (ids && !ids.length) return new Map()
+    const rows = await Item.aggregate(ratingStages(ids))
     return new Map(rows.map(row=>[String(row._id),row]))
 }
 
@@ -87,8 +91,7 @@ function category(classification) {
 
 // Sort and paginate inside Mongo. Never transfer the entire set of provider
 // tags, descriptions or rating histories to the web process for a 20-card page.
-function providerScore(ratings) {
-    const rows = [...ratings.values()]
+function providerScore() {
     const valid = {$filter:{input:'$providers',as:'p',cond:{$and:[
         {$isNumber:'$$p.metadata.rating.average'},{$isNumber:'$$p.metadata.rating.scale'},
         {$gt:['$$p.metadata.rating.scale',0]},{$gte:['$$p.metadata.rating.average',0]},
@@ -96,12 +99,22 @@ function providerScore(ratings) {
     ]}}}
     const fallback = {$divide:[{$multiply:['$$best.metadata.rating.average',100]},'$$best.metadata.rating.scale']}
     return {$let:{vars:{
-        index:{$indexOfArray:[rows.map(row=>row._id),'$_id']},
         best:{$first:{$sortArray:{input:valid,sortBy:{priority:1}}}},
-    },in:{$cond:[
-        {$gte:['$$index',0]},{$arrayElemAt:[rows.map(r=>Math.round(r.average*10)),'$$index']},
-        {$cond:['$$best',{$floor:{$add:[0.5,fallback]}},-1]},
-    ]}}}
+    },in:{$cond:['$$best',{$floor:{$add:[0.5,fallback]}},-1]}}}
+}
+
+// Join public averages to eligible candidates on the database. This keeps
+// the score query independent of the number of ratings sent over the wire.
+// Only rows from the catalog branch carry tags (including the empty array).
+function scoreStages() {
+    return [
+        {$project:{tags:1,keys:1,providerScore:providerScore()}},
+        {$unionWith:{coll:Item.collection.name,pipeline:ratingStages()}},
+        {$group:{_id:'$_id',tags:{$max:'$tags'},keys:{$max:'$keys'},providerScore:{$max:'$providerScore'},
+            average:{$max:'$average'},count:{$max:'$count'}}},
+        {$match:{tags:{$type:'array'}}},
+        {$set:{score:{$cond:['$count',{$floor:{$add:[0.5,{$multiply:['$average',10]}]}},'$providerScore']}}},
+    ]
 }
 
 // The grid needs a short synopsis and source identifiers, not full changelogs,
@@ -120,7 +133,6 @@ function cardSources(ids) {
 }
 
 async function browseGames(query,classification,page,{genre,exclude,sort,cards=false}) {
-    const ratings = sort==='score' ? await communityRatings() : null
     const order = sort==='score' ? {score:-1} : sort==='title' ? {name:1} : {added:-1}
     const matchTags = [
         ...(genre.length ? [{$match:{keys:{$all:genre}}}] : []),
@@ -146,10 +158,11 @@ async function browseGames(query,classification,page,{genre,exclude,sort,cards=f
             as:'t',in:{$trim:{input:'$$t'}}}}}},
         {$set:{keys:{$map:{input:'$tags',as:'t',in:{$toLower:'$$t'}}}}},
         ...(classification ? [{$match:{$expr:category(classification)}}] : []),
+        ...(sort==='score' ? scoreStages() : []),
         {$facet:{
             names:[{$unwind:'$tags'},{$group:{_id:'$tags'}}],
-            rows:[...matchTags,...(ratings ? [{$set:{score:providerScore(ratings)}}] : []),
-                {$sort:{...order,_id:1}},{$skip:(page-1)*20},{$limit:21},{$project:{_id:1}}],
+            rows:[...matchTags,
+                {$sort:{...order,_id:1}},{$skip:(page-1)*20},{$limit:21},{$project:{_id:1,average:1,count:1}}],
         }},
     ])
     const ids=result.rows.slice(0,20).map(r=>r._id)
@@ -158,10 +171,10 @@ async function browseGames(query,classification,page,{genre,exclude,sort,cards=f
     const [games,sources,scores] = ids.length ? await Promise.all([
         Entity.find({...query,_id:{$in:ids}}).select('+packageCover +workIntakeKey').lean(),
         cards ? cardSources(ids) : Source.find({entityId:{$in:ids}}).lean(),
-        ratings ?? communityRatings(ids),
+        sort==='score' ? new Map(result.rows.filter(row=>row.count).map(row=>[String(row._id),row])) : communityRatings(ids),
     ]) : [[],[],new Map()]
     const byId = new Map(games.map(game=>[String(game._id),game]))
     return {games:ids.map(id=>byId.get(String(id))).filter(Boolean),sources,ratings:scores,
         more:result.rows.length>20,genres:[...names.values()].sort((a,b)=>a.localeCompare(b))}
 }
-module.exports = {browseOptions,gameFacets,browseGames,communityRatings}
+module.exports = {browseCategory:category,browseOptions,gameFacets,browseGames,communityRatings}

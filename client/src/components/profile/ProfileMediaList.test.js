@@ -1,4 +1,5 @@
-import {expect, test} from 'vitest'
+import {expect, test, vi} from 'vitest'
+import {axiosAuth} from '../../axiosInterceptor'
 import {createSSRApp} from 'vue'
 import {renderToString} from 'vue/server-renderer'
 import {createMemoryHistory, createRouter} from 'vue-router'
@@ -144,4 +145,42 @@ test('game and visual novel filters are disjoint, and a decimal score qualifies 
     {_id:'2',title:'Second',mediaType:'GAME',rating:7,status:'playing'}]
   expect(titles(await listPage({rows},{medium:'vn',rating:'8-plus'}))).toEqual(['First'])
   expect(titles(await listPage({rows},{medium:'game'}))).toEqual(['Second'])
+})
+
+test('paginated profile sends full filters, appends pages once and ignores an older page after switching tabs',async()=>{
+  const view={...ProfileMediaList.data(),...ProfileMediaList.methods,username:'example',ownerId:null}
+  view.pageFilters={search:'example',sort:'rating',status:'completed',medium:'manga',genre:['Action']}
+  const reply=(ids,more=false)=>({data:{rows:ids.map(_id=>({_id})),more,count:3,statuses:['completed'],isOwner:false}})
+  let late
+  const api=vi.spyOn(axiosAuth,'get').mockResolvedValueOnce(reply(['one','two'],true))
+    .mockResolvedValueOnce(reply(['two','three']))
+    .mockImplementationOnce(()=>new Promise(resolve=>{late=resolve}))
+    .mockResolvedValueOnce(reply(['new']))
+  try{
+    ProfileMediaList.watch.pageFilters.handler.call(view,view.pageFilters)
+    await vi.waitFor(()=>expect(view.busy).toBe(false))
+    expect(api).toHaveBeenCalledWith('/api/profile/example',expect.objectContaining({params:{...view.pageFilters,page:1}}))
+    expect(ProfileMediaList.computed.count.call(view)).toBe(3)
+    await view.loadPage(2)
+    expect(view.result.rows.map(row=>row._id)).toEqual(['one','two','three'])
+    const earlier=view.loadPage(3)
+    view.pageFilters={...view.pageFilters,medium:'game'}
+    ProfileMediaList.watch.pageFilters.handler.call(view,view.pageFilters)
+    late(reply(['unwanted']))
+    await earlier
+    expect(view.result.rows.map(row=>row._id)).toEqual(['new'])
+    expect(view.page).toBe(1)
+  }finally{view.cancel();api.mockRestore()}
+})
+
+test('a desktop profile renders the received page, total and matching status tabs',async()=>{
+  const router=createRouter({history:createMemoryHistory(),routes:[{path:'/:pathMatch(.*)',component:ProfileMediaList}]})
+  await router.push('/profile/example?section=list&medium=anime')
+  const paged={...ProfileMediaList,watch:{},data:()=>({...ProfileMediaList.data(),page:1,
+    result:{count:81,more:true,statuses:['completed'],genres:['Action'],rows:[row('Paged title',{rating:9.5})]}})}
+  const html=await renderToString(createSSRApp(paged,{username:'example'}).use(router))
+  expect(html).toContain('81 titles')
+  expect(html).toContain('Show more (1 of 81)')
+  expect(html).toContain('Paged title')
+  expect(html).toContain('Completed')
 })

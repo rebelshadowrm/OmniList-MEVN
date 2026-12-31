@@ -3,6 +3,7 @@ import {effectScope, nextTick} from 'vue'
 import {useMediaTracking} from './useMediaTracking'
 import useUser from '../../composables/user'
 import {axiosAuth} from '../../axiosInterceptor'
+import MediaBrowseView from './MediaBrowseView.vue'
 
 vi.mock('../../axiosInterceptor', () => ({axiosAuth:{get:vi.fn(),post:vi.fn(),put:vi.fn(),delete:vi.fn()}}))
 const user = {_id:'a'.repeat(24)}
@@ -61,4 +62,21 @@ test('an account mismatch never displays another owner’s personal fields or en
   expect(form.entry.value).toBeNull()
   await form.save()
   expect(axiosAuth.put).not.toHaveBeenCalled()
+})
+
+test('catalog card edits and removal use the canonical revision and preserve fractional reader progress',async()=>{
+  const item={id:'17',workId}, listItem={_id:saved.trackingId,catalogEntityId:workId,status:'reading',progress:96.5}
+  const store={removeItem:vi.fn()}
+  const view={...MediaBrowseView.methods,currentUser:()=>user,owner:user._id,listItemFor:()=>listItem,
+    setLibraryItem:vi.fn(),media:{type:'MANGA'},libraryStore:()=>store}
+  axiosAuth.get.mockResolvedValue({data:{ownerId:user._id,binding:saved}})
+  axiosAuth.put.mockResolvedValue({data:{binding:saved}})
+  await view.updateListEntry(item,{progress:96.5,status:'on-hold'})
+  expect(axiosAuth.put.mock.calls[0][1].patch).toEqual({status:'on-hold'})
+  await view.updateListEntry(item,{progress:97.5,status:'reading'})
+  expect(axiosAuth.put.mock.calls[1][1].patch.progress).toBe(97.5)
+  axiosAuth.delete.mockResolvedValueOnce({status:204})
+  await view.removeFromList(item)
+  expect(axiosAuth.delete).toHaveBeenCalledWith(path,{data:{baseRevision:5},headers:{'X-OmniList-Owner':user._id}})
+  expect(store.removeItem).toHaveBeenCalledWith('work:'+workId)
 })
