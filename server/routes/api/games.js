@@ -65,7 +65,8 @@ router.get('/games/search', wrap(async (req, res) => {
             ...(legacy.length ? [{_id:{$in:legacy.map(row=>row._id)}}] : [])]
     }
     const page = pageNumber(req.query.page)
-    const {games,sources,ratings,genres,more} = await browseGames(query,classification,page,browseOptions(req.query))
+    const cards = req.query.paginated === 'true' && req.query.cards === 'true'
+    const {games,sources,ratings,genres,more} = await browseGames(query,classification,page,{...browseOptions(req.query),cards})
     const results = games.map(game=>catalog.summarize(game,sources.filter(row=>String(row.entityId)===String(game._id)),
         {includeAdult:req.query.includeAdult==='true',rating:ratings.get(String(game._id))}))
     // Shared thread search expects an array; browse requests explicitly ask for a page.
@@ -74,7 +75,12 @@ router.get('/games/search', wrap(async (req, res) => {
     // exposing titles or artwork to viewers who haven't opted in.
     const hidden = !!(query.adult && !games.length && page === 1 &&
         await catalog.Entity.exists({...query,adult:{$ne:'non-adult'}}))
-    res.json({results,more,genres,hidden,igdb:require('../../providers/igdb').enabled()})
+    const items = cards ? results.map(({id,entityRef,title,description,developer,coverImage,genres,averageScore,sources})=>({
+        id,entityRef,title,description:description.slice(0,600),developer,coverImage,genres,averageScore,
+        sources:sources.map(({source,externalId,metadata})=>({source,externalId,
+            metadata:{currentVersion:metadata.currentVersion,steamAppId:metadata.steamAppId}})),
+    })) : results
+    res.json({results:items,more,genres,hidden,igdb:require('../../providers/igdb').enabled()})
 }))
 router.post('/games/import', authenticateToken, wrap(async (req, res) => {
     await require('../../providers/budget').reserve(`GAME_WRITE:${owner(req)}`)

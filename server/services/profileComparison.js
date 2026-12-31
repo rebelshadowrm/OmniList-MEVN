@@ -37,7 +37,7 @@ async function compareProfiles(viewer, profile, includeAdult) {
     const pageIds = works.filter(work => !games.has(work.kind)).map(work => work._id)
     const [sources, pages] = await Promise.all([
         gameIds.length ? Source.find({entityId:{$in:gameIds}})
-            .select('entityId source externalId url lastSuccessAt metadata.title metadata.developer metadata.threadId metadata.threadUrl metadata.genres metadata.tags').lean() : [],
+            .select('entityId source externalId url lastSuccessAt metadata.title metadata.developer metadata.threadId metadata.threadUrl metadata.sourceType metadata.genres metadata.tags').lean() : [],
         pageIds.length ? Page.find({mediaId:{$in:pageIds}})
             .select('mediaId detail.genres detail.tags.name detail.creators.name detail.staff.edges.role detail.staff.edges.node.name.userPreferred').lean() : [],
     ])

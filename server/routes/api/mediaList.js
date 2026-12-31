@@ -159,6 +159,14 @@ router.get('/:id', authenticateToken, checkProfile, async (req, res) => {
         source: normalizeSource(source),
     }
 
+    // Only the viewer's own card controls need this index. Avoid fetching
+    // profile images, companion records and full titles on every browse.
+    if (req.query.cards === 'true' && req.user.user._id === req.params.id &&
+        query.mediaType === 'GAME' && query.source === 'OMNILIST') {
+        return res.json(await MediaListItemModel.find(query)
+            .select('_id externalId catalogEntityId status progress').lean())
+    }
+
     if (query.mediaType === defaultMediaType && query.source === defaultSource) {
         res.send(await readList(req, MediaListItemModel
             .find({

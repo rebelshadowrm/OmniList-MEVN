@@ -90,6 +90,12 @@ test('game catalog lifecycle, concurrency, ownership and outage recovery', async
         assert.equal(publicRows[0].notes, undefined)
         assert.equal(publicRows[0].installedVersion, undefined)
         assert.equal(publicRows[0].personalTags, undefined)
+        const indexPath = '/api/media-list/'+user+'?mediaType=GAME&source=OMNILIST&cards=true'
+        const index = (await request(indexPath)).body
+        assert.equal(index[0].catalogEntityId,id)
+        assert.equal(index[0].status,'playing')
+        assert.ok(Object.keys(index[0]).every(key=>['_id','externalId','catalogEntityId','status','progress'].includes(key)))
+        assert.deepEqual((await request(indexPath,{as:other})).body,[])
         for (const classification of ['VN', 'AVN']) {
             const results = (await request(`/api/catalog/games/search?classification=${classification}&includeAdult=true`)).body
             assert.ok(results.some(game => game.id === id))
@@ -232,4 +238,44 @@ test('saved game discovery separates visual novels, ranks before paging and resp
     assert.equal((await cover(path+'?includeAdult=true&w=160',200)).headers.get('cache-control'),'private, no-store')
     await Entity.updateOne({_id:games[22]._id},{$set:{provisionalOwner:user}})
     await cover(path+'?includeAdult=true',404)
+})
+
+test('card browsing keeps category and age independent and ignores unverified provider evidence',async()=>{
+    const cases=[
+        {tags:['Male Protagonist'],vn:true},
+        {tags:['Male Protagonist','RPG']},
+        {tags:['Male Protagonist'],store:true},
+        {tags:['Male Protagonist'],reviewed:true},
+        {tags:['visual novel'],invalid:true},
+        {tags:['RPG'],explicit:true,vn:true},
+        {tags:['Kinetic Novel'],safe:true,vn:true},
+        {tags:['Puzzle'],safe:true},
+    ]
+    const games=await Entity.insertMany(cases.map((row,i)=>({
+        title:'TabFixture '+i,kind:'GAME',classifications:row.explicit?['VN']:[],
+        adult:row.safe?'non-adult':i%2?'unknown':'adult',identityRevision:row.reviewed?2:1,
+    })))
+    await Source.insertMany(games.flatMap((game,i)=>{
+        const ref=sourceIdentity('F95',String(876501+i))
+        const {tags,invalid,store}=cases[i]
+        const entry={entityId:game._id,lastSuccessAt:new Date()}
+        return [{...entry,...ref,metadata:{title:game.title,threadId:invalid?'0':ref.externalId,threadUrl:ref.url,
+            sourceType:'14',tags,currentVersion:'2.0',description:'x'.repeat(1500)}},
+            ...(store?[{...entry,...sourceIdentity('STEAM','876512'),metadata:{title:game.title}}]:[])]
+    }))
+    for(const adult of [false,true])for(const vn of [false,true]){
+        const path='/api/catalog/games/search?paginated=true&search=TabFixture&sort=title&classification='+
+            (vn?'VN':'GAME')+'&includeAdult='+adult
+        const card=await request(path+'&cards=true')
+        assert.equal(card.status,200)
+        const expected=games.filter((_,i)=>!!cases[i].vn===vn && (adult||cases[i].safe)).map(g=>String(g._id))
+        assert.deepEqual(card.body.results.map(g=>g.id),expected)
+        const full=await request(path)
+        assert.deepEqual(full.body.results.map(g=>g.id),expected)
+        for(const row of full.body.results)assert.equal(row.classifications.includes('VN'),vn)
+        assert.equal(card.body.results[0].description.length,600)
+        assert.equal(full.body.results[0].description.length,1500)
+        assert.equal(card.body.results[0].sources[0].metadata.currentVersion,'2.0')
+        assert.ok(!card.body.genres.includes('visual novel'))
+    }
 })

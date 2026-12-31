@@ -1,12 +1,12 @@
 const Entity = require('../models/catalogEntity')
 const Source = require('../models/entitySource')
 const Item = require('../models/mediaListItem')
-const {verifiedGameSource} = require('./gamePageDetails')
+const {verifiedGameSource,gameEvidenceProjection} = require('./gamePageDetails')
 const {GameError, text} = require('../utils/gameInput')
 
 const normalize = value => value.trim().normalize('NFKC').toLowerCase()
 const array = value => Array.isArray(value) ? value : []
-const typeTags = new Set(['vn','visual novel','visual novels','avn','adult visual novel'])
+const typeTags = new Set(['vn','visual novel','visual novels','avn','adult visual novel','kinetic novel'])
 const priority = ['F95','VNDB','STEAM','IGDB']
 
 function browseOptions(query) {
@@ -38,6 +38,9 @@ function gameFacets(game,sources,rating) {
         if (!kinds.size && !(game.identityRevision>1) &&
             (source==='VNDB' || [...names.keys()].some(name=>typeTags.has(name)))) kinds.add('VN')
     }
+    if (!kinds.size && !(game.identityRevision>1) && !verified.some(row=>['STEAM','IGDB','VNDB'].includes(row.source)) &&
+        verified.some(row=>row.source==='F95' && row.metadata.sourceType==='14') &&
+        narrative.some(tag=>names.has(tag)) && !gameplay.some(tag=>names.has(tag))) kinds.add('VN')
     const communityRating = {source:'OMNILIST',average:rating?.average ?? null,count:rating?.count ?? 0,scale:10}
     const provider = verified.find(({metadata:{rating}})=>Number.isFinite(rating?.average) &&
         Number.isFinite(rating.scale) && rating.scale>0 && rating.average>=0 && rating.average<=rating.scale)
@@ -48,88 +51,117 @@ function gameFacets(game,sources,rating) {
 }
 
 async function communityRatings(ids) {
-    if (!ids.length) return new Map()
+    if (ids && !ids.length) return new Map()
     const rows = await Item.aggregate([
-        {$match:{catalogEntityId:{$in:ids},rating:{$gt:0,$lte:10},companionPrivate:{$ne:true}}},
+        {$match:{catalogEntityId:ids ? {$in:ids} : {$type:'objectId'},rating:{$gt:0,$lte:10},companionPrivate:{$ne:true}}},
         {$group:{_id:{game:'$catalogEntityId',user:'$user'},rating:{$max:'$rating'}}},
         {$group:{_id:'$_id.game',average:{$avg:'$rating'},count:{$sum:1}}},
     ])
     return new Map(rows.map(row=>[String(row._id),row]))
 }
 
-// Cache only public provider facets, never list ratings, search results or
-// eligibility. Check current entity visibility and source revisions on every
-// request, including pages loaded by the intersection observer.
-const facetCache = new Map()
-const facetLimit = 4096
-const facetLifetime = 45_000
+// Old desktop imports often have only an F95 engine and descriptive tags.
+// This is a browse fallback, never a change to the work or its age rating.
+const narrative = ['male protagonist','female protagonist','multiple protagonist','futa/trans protagonist']
+const gameplay = ['platformer','puzzle','rpg','shooter','strategy','turn based combat','side-scroller','management','simulator']
+const intersects = (field, values) => ({$gt:[{$size:{$setIntersection:[field,values]}},0]})
+const list = path => ({$cond:[{$isArray:path},path,[]]})
 
-async function browseRecords(query) {
-    const games = await Entity.find(query).select('title kind classifications identityRevision createdAt updatedAt').lean()
-    if (!games.length) return games
-    const sourceVersions = await Source.find({entityId:{$in:games.map(game=>game._id)}})
-        .select('entityId updatedAt').lean()
-    const versions = new Map()
-    for (const row of sourceVersions) {
-        const id = String(row.entityId)
-        if (!versions.has(id)) versions.set(id,[])
-        versions.get(id).push(row._id+':'+(+row.updatedAt))
-    }
-    const missing = new Map()
-    const now = Date.now()
-    for (const record of games) {
-        const id = String(record._id)
-        const stamp = JSON.stringify([+record.updatedAt,record.identityRevision,record.kind,record.classifications,
-            versions.get(id)?.sort()])
-        const entry = facetCache.get(id)
-        if (entry?.stamp === stamp && entry.expires > now) record.facets = entry.facets
-        else missing.set(id,{record,stamp,sources:[]})
-    }
-    if (missing.size) {
-        const rows = await Source.find({entityId:{$in:[...missing.keys()]}})
-            .select('entityId source externalId url lastSuccessAt metadata.title metadata.genres metadata.tags '+
-                'metadata.threadId metadata.threadUrl metadata.rating').lean()
-        for (const row of rows) missing.get(String(row.entityId)).sources.push(row)
-        for (const [id,{record,stamp,sources}] of missing) {
-            const {genres,classifications,averageScore} = gameFacets(record,sources)
-            record.facets = {genres,keys:genres.map(normalize),classifications,averageScore}
-            facetCache.delete(id)
-            if (facetCache.size>=facetLimit) facetCache.delete(facetCache.keys().next().value)
-            facetCache.set(id,{stamp,facets:record.facets,expires:now+facetLifetime})
-        }
-    }
-    return games
+function category(classification) {
+    const visual = {$or:[
+        {$in:['$kind',['VN','AVN']]},intersects(list('$classifications'),['VN','AVN']),
+        {$and:[
+            {$not:[{$gt:['$identityRevision',1]}]},
+            {$or:[{$in:['VNDB','$providers.source']},intersects('$keys',[...typeTags])]},
+        ]},
+        {$and:[
+            {$not:[{$gt:['$identityRevision',1]}]},
+            {$not:[intersects('$providers.source',['STEAM','IGDB','VNDB'])]},
+            {$in:['14','$providers.metadata.sourceType']},
+            intersects('$keys',narrative),{$not:[intersects('$keys',gameplay)]},
+        ]},
+    ]}
+    if (classification==='AVN') return {$or:[{$eq:['$kind','AVN']},{$in:['AVN',list('$classifications')]}]}
+    return classification==='VN' ? visual : {$not:[visual]}
 }
 
-async function browseGames(query,classification,page,{genre,exclude,sort}) {
-    const records = await browseRecords(query)
-    const options = new Map()
-    const candidates = []
-    for (const record of records) {
-        const {genres,classifications,averageScore,keys} = record.facets
-        const vn = classifications.some(kind=>kind==='VN' || kind==='AVN')
-        if (classification==='GAME' && vn || classification==='VN' && !vn ||
-            classification==='AVN' && !classifications.includes('AVN')) continue
-        genres.forEach((tag,i)=>options.set(keys[i],tag))
-        if (genre.some(tag=>!keys.includes(tag)) || exclude.some(tag=>keys.includes(tag))) continue
-        candidates.push({id:record._id,title:record.title ?? '',score:averageScore ?? -1,
-            added:+(record.createdAt ?? record._id.getTimestamp())})
-    }
-    const ratings = sort==='score' ? await communityRatings(candidates.map(item=>item.id)) : null
-    if (ratings) for (const row of candidates) {
-        const rating = ratings.get(String(row.id))
-        if (rating) row.score = Math.round(rating.average*10)
-    }
-    candidates.sort((a,b)=>(sort==='score' ? b.score-a.score : sort==='title' ?
-        a.title.localeCompare(b.title,'en',{sensitivity:'base'}) : b.added-a.added) || String(a.id).localeCompare(String(b.id)))
-    const ids = candidates.slice((page-1)*20,page*20).map(item=>item.id)
-    const [games,sources,scores] = await Promise.all([
-        Entity.find({...query,_id:{$in:ids}}).select('+packageCover +workIntakeKey').lean(),
-        Source.find({entityId:{$in:ids}}).lean(),
-        ratings ?? communityRatings(ids),
+// Sort and paginate inside Mongo. Never transfer the entire set of provider
+// tags, descriptions or rating histories to the web process for a 20-card page.
+function providerScore(ratings) {
+    const rows = [...ratings.values()]
+    const valid = {$filter:{input:'$providers',as:'p',cond:{$and:[
+        {$isNumber:'$$p.metadata.rating.average'},{$isNumber:'$$p.metadata.rating.scale'},
+        {$gt:['$$p.metadata.rating.scale',0]},{$gte:['$$p.metadata.rating.average',0]},
+        {$lte:['$$p.metadata.rating.average','$$p.metadata.rating.scale']},
+    ]}}}
+    const fallback = {$divide:[{$multiply:['$$best.metadata.rating.average',100]},'$$best.metadata.rating.scale']}
+    return {$let:{vars:{
+        index:{$indexOfArray:[rows.map(row=>row._id),'$_id']},
+        best:{$first:{$sortArray:{input:valid,sortBy:{priority:1}}}},
+    },in:{$cond:[
+        {$gte:['$$index',0]},{$arrayElemAt:[rows.map(r=>Math.round(r.average*10)),'$$index']},
+        {$cond:['$$best',{$floor:{$add:[0.5,fallback]}},-1]},
+    ]}}}
+}
+
+// The grid needs a short synopsis and source identifiers, not full changelogs,
+// release history or provider payloads. Detail and legacy search are unchanged.
+function cardSources(ids) {
+    const description = '$metadata.description'
+    return Source.aggregate([
+        {$match:{entityId:{$in:ids}}},
+        {$project:{entityId:1,source:1,externalId:1,url:1,lastSuccessAt:1,
+            'metadata.title':1,'metadata.threadId':1,'metadata.threadUrl':1,'metadata.sourceType':1,
+            'metadata.tags':1,'metadata.genres':1,'metadata.rating':1,'metadata.developer':1,
+            'metadata.image':1,'metadata.historical':1,'metadata.currentVersion':1,'metadata.steamAppId':1,
+            'metadata.description':{$cond:[{$eq:[{$type:description},'string']},{$substrCP:[description,0,600]},'']},
+        }},
     ])
+}
+
+async function browseGames(query,classification,page,{genre,exclude,sort,cards=false}) {
+    const ratings = sort==='score' ? await communityRatings() : null
+    const order = sort==='score' ? {score:-1} : sort==='title' ? {name:1} : {added:-1}
+    const matchTags = [
+        ...(genre.length ? [{$match:{keys:{$all:genre}}}] : []),
+        ...(exclude.length ? [{$match:{keys:{$nin:exclude}}}] : []),
+    ]
+    const tags = {$reduce:{input:'$providers',initialValue:[],in:{$setUnion:[
+        '$$value',list('$$this.metadata.genres'),list('$$this.metadata.tags'),
+    ]}}}
+    const [result] = await Entity.aggregate([
+        {$match:query},
+        {$project:{name:{$toLower:'$title'},kind:1,classifications:1,identityRevision:1,added:{$ifNull:['$createdAt',{$toDate:'$_id'}]}}},
+        // Keep a plain indexed equality join. A correlated subpipeline forces
+        // a separate metadata query for every eligible game on Atlas.
+        {$lookup:{from:Source.collection.name,localField:'_id',foreignField:'entityId',as:'records'}},
+        {$set:{providers:{$map:{
+            input:{$filter:{input:'$records',as:'record',cond:gameEvidenceProjection('$$record.').title}},
+            as:'record',in:{source:'$$record.source',priority:{$indexOfArray:[priority,'$$record.source']},
+                metadata:{tags:'$$record.metadata.tags',genres:'$$record.metadata.genres',
+                    rating:'$$record.metadata.rating',sourceType:'$$record.metadata.sourceType'}},
+        }}}},
+        {$unset:'records'},
+        {$set:{tags:{$map:{input:{$filter:{input:tags,as:'t',cond:{$eq:[{$type:'$$t'},'string']}}},
+            as:'t',in:{$trim:{input:'$$t'}}}}}},
+        {$set:{keys:{$map:{input:'$tags',as:'t',in:{$toLower:'$$t'}}}}},
+        ...(classification ? [{$match:{$expr:category(classification)}}] : []),
+        {$facet:{
+            names:[{$unwind:'$tags'},{$group:{_id:'$tags'}}],
+            rows:[...matchTags,...(ratings ? [{$set:{score:providerScore(ratings)}}] : []),
+                {$sort:{...order,_id:1}},{$skip:(page-1)*20},{$limit:21},{$project:{_id:1}}],
+        }},
+    ])
+    const ids=result.rows.slice(0,20).map(r=>r._id)
+    const names=new Map()
+    for(const {_id:name} of result.names) if(name && name.length<=100) names.set(normalize(name),name)
+    const [games,sources,scores] = ids.length ? await Promise.all([
+        Entity.find({...query,_id:{$in:ids}}).select('+packageCover +workIntakeKey').lean(),
+        cards ? cardSources(ids) : Source.find({entityId:{$in:ids}}).lean(),
+        ratings ?? communityRatings(ids),
+    ]) : [[],[],new Map()]
     const byId = new Map(games.map(game=>[String(game._id),game]))
     return {games:ids.map(id=>byId.get(String(id))).filter(Boolean),sources,ratings:scores,
-        more:candidates.length>page*20,genres:[...options.values()].sort((a,b)=>a.localeCompare(b))}
+        more:result.rows.length>20,genres:[...names.values()].sort((a,b)=>a.localeCompare(b))}
 }
 module.exports = {browseOptions,gameFacets,browseGames,communityRatings}

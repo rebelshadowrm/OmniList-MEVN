@@ -62,9 +62,12 @@ function appendGames(results,items,term,sort){
     remember(game)
   }
   const title=g=>g.title?.userPreferred || ''
+  // With no search, lead with new store releases instead of a whole
+  // page of recently imported titles. Saved editions still win duplicates.
+  const store=g=>Number((g.preview ? [g.preview] : g.sources||[]).some(s=>s.source==='IGDB'||s.source==='STEAM'))
   const exact=g=>Number(!!term && title(g).toLowerCase()===term.toLowerCase())
   next.sort((a,b)=>exact(b)-exact(a) || (sort==='title' ? title(a).localeCompare(title(b))
-    : sort==='score' ? (b.averageScore??-1)-(a.averageScore??-1) : 0))
+    : sort==='score' ? (b.averageScore??-1)-(a.averageScore??-1) : term ? 0 : store(b)-store(a)))
   results.push(...next)
 }
 
@@ -79,7 +82,7 @@ export default {
     includeAdult:browseAdultGames() ?? includeAdultGames(),query:'',term:'',sort:'added',lastSort:'',
     sortTypes:[{name:'Recently added',value:'added'},{name:'Score',value:'score'},{name:'Title',value:'title'}],
     results:[],genres:[],included:[],excluded:[],pages:{},paused:false,done:false,loading:false,error:'',searchRun:0,
-    pending:false,library:{},saving:new Set(),listRun:0,saveError:'',
+    igdbEnabled:false,pending:false,library:{},saving:new Set(),listRun:0,saveError:'',
   }),
   computed:{
     viewer(){return [this.session?.user?._id,this.session?.user?.showAdultGames].join(':')},
@@ -87,6 +90,7 @@ export default {
   watch:{
     viewer(){
       setBrowseAdultGames()
+      this.readLibrary()
       this.includeAdult=includeAdultGames()
       this.changeVisibility()
     },
@@ -103,7 +107,6 @@ export default {
     changeVisibility(){
       setBrowseAdultGames(this.includeAdult)
       this.genres=[]
-      this.readLibrary()
       this.filter([],[])
     },
     version(game){return game.sources?.find(row=>row.metadata?.currentVersion)?.metadata.currentVersion},
@@ -148,7 +151,7 @@ export default {
         if(!page || run!==this.searchRun)return
         try{
           const data=source==='saved'
-            ? await GameService.search({...params,page,classification:this.classification})
+            ? await GameService.search({...params,page,cards:true,classification:this.classification})
             : await this.discoverPage(source,{...params,page},run)
           if(run!==this.searchRun)return
           pages[source]=data.more && page<1000 ? page+1 : 0
@@ -158,19 +161,24 @@ export default {
         }
       }
       try{
+        // Once the server has advertised IGDB, overlap it with the catalog on
+        // filter changes and subsequent pages. VNDB remains a VN-only fallback.
+        const early=this.classification==='GAME' && this.igdbEnabled ? fetchPage('IGDB') : null
         const saved=await fetchPage('saved')
         if(run!==this.searchRun)return
         const batches=[saved]
         if(this.classification==='VN'){
           if(!pages.saved || !saved) batches.push(await fetchPage('VNDB'))
         }else{
-          if(saved && !saved.igdb)pages.IGDB=0
+          if(saved)this.igdbEnabled=!!saved.igdb
           // Query both for searches (Steam may have an exact match). For
           // browsing, a full IGDB page needs no extra store request.
           const search=!!this.term || this.included.length>0 || this.excluded.length>0
-          const primary=fetchPage('IGDB')
+          const primary=early || (!saved || saved.igdb ? fetchPage('IGDB') : null)
           const secondary=search ? fetchPage('STEAM') : null
-          const igdb=await primary
+          const response=await primary
+          const igdb=saved && !saved.igdb ? null : response
+          if(saved && !saved.igdb)pages.IGDB=0
           if(run!==this.searchRun)return
           batches.push(igdb)
           if(secondary || !igdb || igdb.results.length<20 || !pages.IGDB){
@@ -196,7 +204,7 @@ export default {
       if(!this.loggedIn || !this.session.user?._id)return
       this.pending=true
       try{
-        const rows=await MediaListService.getUserMediaList(this.session.user._id,'GAME',this.includeAdult)
+        const rows=await MediaListService.gameCardStates(this.session.user._id)
         if(run===this.listRun)this.library=Object.fromEntries(rows.map(r=>[r.catalogEntityId||r.externalId,r]))
       }catch{if(run===this.listRun)this.saveError='List status unavailable. Existing entries will be checked before adding.'}
       finally{if(run===this.listRun)this.pending=false}

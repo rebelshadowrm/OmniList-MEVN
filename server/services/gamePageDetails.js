@@ -120,25 +120,25 @@ function reviewedDescriptionExpression(work) {
 
 // Project inside the EntitySource lookup. Use the indexed entityId join, so
 // evidence for a different work cannot contribute to a page.
-function gameEvidenceProjection() {
-    const id = trimmed('$externalId')
+function gameEvidenceProjection(prefix = '$') {
+    const id = trimmed(prefix+'externalId')
     const title = {$and:[
-        {$eq:[{$type:'$lastSuccessAt'},'date']},validTitle('$metadata.title'),
-        {$lte:[{$strLenCP:trimmed('$metadata.title')},500]},{$eq:['$externalId',id]},{$lte:[{$strLenCP:id},500]},
+        {$eq:[{$type:prefix+'lastSuccessAt'},'date']},validTitle(prefix+'metadata.title'),
+        {$lte:[{$strLenCP:trimmed(prefix+'metadata.title')},500]},{$eq:[prefix+'externalId',id]},{$lte:[{$strLenCP:id},500]},
         {$or:[
-            {$and:[{$eq:['$source','VNDB']},{$regexMatch:{input:id,regex:/^v[1-9]\d*$/}},
-                {$eq:['$url',{$concat:['https://vndb.org/',id]}]}]},
-            {$and:[{$eq:['$source','IGDB']},{$regexMatch:{input:id,regex:/^[1-9]\d{0,9}$/}},
+            {$and:[{$eq:[prefix+'source','VNDB']},{$regexMatch:{input:id,regex:/^v[1-9]\d*$/}},
+                {$eq:[prefix+'url',{$concat:['https://vndb.org/',id]}]}]},
+            {$and:[{$eq:[prefix+'source','IGDB']},{$regexMatch:{input:id,regex:/^[1-9]\d{0,9}$/}},
                 {$lte:[{$convert:{input:id,to:'long',onError:null}},4294967295]},
-                {$eq:['$url',{$concat:['https://api.igdb.com/v4/games/',id]}]}]},
-            {$and:[{$eq:['$source','STEAM']},{$regexMatch:{input:id,regex:/^[1-9]\d{0,14}$/}},
-                {$eq:['$url',{$concat:['https://store.steampowered.com/app/',id,'/']}]}]},
-            {$and:[{$eq:['$source','F95']},{$regexMatch:{input:id,regex:/^[1-9]\d{0,14}$/}},
-                {$eq:['$url',{$concat:['https://f95zone.to/threads/',id,'/']}]},
-                {$eq:['$metadata.threadId',id]},{$eq:['$metadata.threadUrl','$url']}]},
+                {$eq:[prefix+'url',{$concat:['https://api.igdb.com/v4/games/',id]}]}]},
+            {$and:[{$eq:[prefix+'source','STEAM']},{$regexMatch:{input:id,regex:/^[1-9]\d{0,14}$/}},
+                {$eq:[prefix+'url',{$concat:['https://store.steampowered.com/app/',id,'/']}]}]},
+            {$and:[{$eq:[prefix+'source','F95']},{$regexMatch:{input:id,regex:/^[1-9]\d{0,14}$/}},
+                {$eq:[prefix+'url',{$concat:['https://f95zone.to/threads/',id,'/']}]},
+                {$eq:[prefix+'metadata.threadId',id]},{$eq:[prefix+'metadata.threadUrl',prefix+'url']}]},
         ]},
     ]}
-    return {title,description:validDescription('$metadata.description')}
+    return {title,description:validDescription(prefix+'metadata.description')}
 }
 
 function manualGameTitle(work) {

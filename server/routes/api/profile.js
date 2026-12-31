@@ -108,7 +108,7 @@ router.get('/:username', async (req, res) => {
                 'overrides.title':1,'overrides.description':gameDescriptionProjection(reviewedDescriptionExpression('$$ROOT'))}}]),
         Source.aggregate([{$match:{entityId:{$in:gameIds}}},
             {$project:{entityId:1,source:1,externalId:1,url:1,lastSuccessAt:1,'metadata.title':1,
-                'metadata.image':1,'metadata.historical':1,'metadata.genres':1,'metadata.tags':1,'metadata.threadId':1,'metadata.threadUrl':1,
+                'metadata.image':1,'metadata.historical':1,'metadata.genres':1,'metadata.tags':1,'metadata.sourceType':1,'metadata.threadId':1,'metadata.threadUrl':1,
                 'metadata.description':gameDescriptionProjection('$metadata.description')}}]),
     ]) : [[], []]
     const sourcesByGame = new Map()

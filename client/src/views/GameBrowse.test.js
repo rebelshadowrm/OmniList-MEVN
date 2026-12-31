@@ -6,6 +6,7 @@ import GameBrowse from './GameBrowse.vue'
 import BrowseGrid from '../components/media/BrowseGrid.vue'
 import BrowseItem from '../components/BrowseItem.vue'
 import GameService from '../services/GameService'
+import MediaListService from '../services/MediaListService'
 import MediaBrowseView from '../components/media/MediaBrowseView.vue'
 import TrackingControls from '../components/media/TrackingControls.vue'
 import {mediaConfig} from '../config/mediaTypes'
@@ -189,4 +190,53 @@ test('adding a preview uses the raw Steam ID and preserves the enrolled tracking
   expect(view.library[id]._id).toBe('tracked')
   expect(game.id).toBe(id)
   expect(view.saving.size).toBe(0)
+})
+
+test('changing visibility reuses the owner status index and a viewer change clears it',async()=>{
+  const view=browse()
+  view.loggedIn=true
+  view.session={user:{_id:'viewer'}}
+  view.filter=vi.fn()
+  const read=vi.spyOn(MediaListService,'gameCardStates').mockResolvedValue([{_id:'entry',catalogEntityId:id,status:'playing'}])
+  await view.readLibrary()
+  view.includeAdult=true
+  view.changeVisibility()
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(view.library[id].status).toBe('playing')
+  view.loggedIn=false
+  GameBrowse.watch.viewer.call(view)
+  expect(view.library).toEqual({})
+})
+
+test('adult filter starts enabled game discovery alongside saved cards and keeps stale data out',async()=>{
+  const view=browse()
+  view.includeAdult=false
+  let resolve
+  const saved=vi.spyOn(GameService,'search').mockResolvedValueOnce(page())
+    .mockImplementationOnce(()=>new Promise(done=>{resolve=done})).mockResolvedValueOnce(page())
+  const discover=vi.spyOn(GameService,'discoverGames').mockImplementation(async (source,params)=>
+    page([hit(source,params.includeAdult?'2':'1','Fixture')]))
+  await view.reset()
+  view.includeAdult=true
+  const pending=view.reset()
+  expect(saved).toHaveBeenLastCalledWith(expect.objectContaining({includeAdult:true,cards:true}))
+  expect(discover).toHaveBeenLastCalledWith('IGDB',expect.objectContaining({includeAdult:true}))
+  view.includeAdult=false
+  await view.reset()
+  resolve(page([{id}]))
+  await pending
+  expect(view.results.map(g=>g.id)).toEqual(['igdb-1','steam-1'])
+})
+
+test('default game discovery leads with store releases and score still sorts across catalogs',async()=>{
+  const view=browse()
+  view.includeAdult=true
+  vi.spyOn(GameService,'search').mockResolvedValue(page([{id,averageScore:95,sources:[{source:'F95'}]}]))
+  vi.spyOn(GameService,'discoverGames').mockImplementation(async source=>source==='IGDB'
+    ? page([hit('IGDB','7','New release')]) : page())
+  await view.reset()
+  expect(view.results.map(g=>g.id)).toEqual(['igdb-7',id])
+  view.sort='score'
+  await view.reset()
+  expect(view.results.map(g=>g.id)).toEqual([id,'igdb-7'])
 })
