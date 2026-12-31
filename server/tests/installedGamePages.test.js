@@ -67,7 +67,7 @@ test('Desktop game pages are private, repeatable and upgrade in place only with 
         assert.equal(after.filter(r => r.gameLinks?.review).length,1)
         const coverage = (token,from=0) => send(api+'/sync?savedWorkRevision=1&gameLinks=1&after='+from,token)
         const latest = await coverage(a.desktop)
-        assert.deepEqual(latest.gameLinks,{ownerId:a.owner,revision:1,byMedia:{[game.id]:['F95']}})
+        assert.deepEqual(latest.gameLinks,{ownerId:a.owner,revision:1,f95Issues:{},byMedia:{[game.id]:['F95']}})
         assert.deepEqual((await coverage(b.desktop)).gameLinks.byMedia,{})
         assert.equal((await send(api+'/sync?savedWorkRevision=1',a.desktop)).gameLinks,undefined)
         const vn = await Source.create({entityId:game._id,source:'VNDB',externalId:'v12005',
